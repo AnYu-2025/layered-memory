@@ -35,6 +35,27 @@ ALL = frozenset({
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _require_posix_bash(case: unittest.TestCase) -> str:
+    """Return usable POSIX bash executable; never skips on POSIX hosts."""
+    if os.name != "nt":
+        return "bash"
+    bash_bin = shutil.which("bash")
+    if not bash_bin:
+        case.skipTest("POSIX bash not on PATH on Windows")
+    try:
+        probe = subprocess.run(
+            [bash_bin, "-c", "true"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except OSError as exc:
+        case.skipTest(f"POSIX bash unavailable on Windows: {exc}")
+    if probe.returncode != 0:
+        case.skipTest("POSIX bash runtime unusable in current Windows environment")
+    return bash_bin
+
+
 class PublicEdges(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -244,7 +265,9 @@ class CliPackagingAndBenchEdges(unittest.TestCase):
         self.assertIn("read-only", text)
 
     def test_audit_db_path_with_uri_special_chars(self):
-        db_path = Path(self.temp.name) / "mem?or#y.db"
+        # NTFS forbids '?' in filenames on Windows; test URI-reserved '#', '%', '&', spaces, and UTF-8 there.
+        filename = "mem%20or#y & 猪脚饭.db" if os.name == "nt" else "mem?or#y.db"
+        db_path = Path(self.temp.name) / filename
         access = Access("u", "s", "p", ALL)
         svc = MemoryService(db_path)
         point = svc.record_point(access, "q", "a", source_key="uri", now=self.t)
@@ -501,6 +524,7 @@ class VersionHelpAndMainTests(unittest.TestCase):
         self.assertTrue(_looks_like_option("--now"))
 
     def test_packaging_script_refuses_unsafe_scratch_dirs(self):
+        bash_bin = _require_posix_bash(self)
         script = ROOT / "scripts" / "check_packaging.sh"
         canary = Path(tempfile.mkdtemp(prefix="lm-packaging-canary-"))
         keep = canary / "keep-me"
@@ -516,7 +540,7 @@ class VersionHelpAndMainTests(unittest.TestCase):
                 env = os.environ.copy()
                 env.update(extra)
                 proc = subprocess.run(
-                    ["bash", str(script)],
+                    [bash_bin, str(script)],
                     cwd=str(ROOT),
                     env=env,
                     capture_output=True,
@@ -584,6 +608,7 @@ class VersionHelpAndMainTests(unittest.TestCase):
             os.unlink(db.name)
 
     def test_packaging_guard_realpath_and_tmpdir_tree_branches(self):
+        bash_bin = _require_posix_bash(self)
         script_src = (ROOT / "scripts" / "check_packaging.sh").read_text(encoding="utf-8")
         tmp = Path(tempfile.mkdtemp(prefix="lm-packaging-tree-"))
         try:
@@ -591,7 +616,7 @@ class VersionHelpAndMainTests(unittest.TestCase):
                 env = os.environ.copy()
                 env.update(extra)
                 return subprocess.run(
-                    ["bash", str(script_path)],
+                    [bash_bin, str(script_path)],
                     cwd=str(cwd),
                     env=env,
                     capture_output=True,
@@ -660,14 +685,14 @@ class PackageMarkerTests(unittest.TestCase):
         from pathlib import Path
         typed = Path(layered_memory.__file__).with_name("py.typed")
         self.assertTrue(typed.is_file(), typed)
-        self.assertEqual(typed.read_text(), "")
+        self.assertEqual(typed.read_text(encoding="utf-8"), "")
 
     def test_baseline_hash_pins_match_tree(self):
         import hashlib
         import re
         from pathlib import Path
         root = Path(__file__).resolve().parents[1]
-        text = (root / "scripts" / "baseline_hashes.sh").read_text()
+        text = (root / "scripts" / "baseline_hashes.sh").read_text(encoding="utf-8")
         up = re.search(r'UPSTREAM_SHA="([0-9a-f]{64})"', text).group(1)
         svc = re.search(r'SERVICE_SHA="([0-9a-f]{64})"', text).group(1)
         def sha(path: Path) -> str:

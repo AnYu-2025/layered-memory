@@ -148,7 +148,7 @@ class BatchTests(unittest.TestCase):
 
         path = Path(self.temp.name) / "out.jsonl"
         write_jsonl(path, rows)
-        loaded = [json.loads(line) for line in path.read_text().splitlines()]
+        loaded = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(loaded[0]["memory_id"], adm.memory_id)
 
     def test_cli_import_and_export_roundtrip(self):
@@ -195,7 +195,7 @@ class BatchTests(unittest.TestCase):
                 "--query", "面馆", "-o", str(export_path),
             ])
         self.assertEqual(code, 0, err.getvalue())
-        rows = [json.loads(line) for line in export_path.read_text().splitlines()]
+        rows = [json.loads(line) for line in export_path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(rows[0]["fields"].get("phone"), "1")
 
 
