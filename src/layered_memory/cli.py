@@ -20,7 +20,6 @@ import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from layered_memory import __version__
 from layered_memory.service import (
@@ -548,9 +547,9 @@ def cmd_append(ns: argparse.Namespace) -> int:
 
 
 def _audit_connect(path: Path) -> sqlite3.Connection:
-    # Percent-encode the path so ?, #, etc. cannot break the URI.
-    resolved = Path(path).resolve().as_posix()
-    db = sqlite3.connect(f"file:{quote(resolved, safe='/')}?mode=ro", uri=True)
+    # Percent-encode the path via Path.as_uri() so ?, #, %, spaces, and Windows drives work cleanly.
+    uri = f"{Path(path).resolve().as_uri()}?mode=ro"
+    db = sqlite3.connect(uri, uri=True)
     db.row_factory = sqlite3.Row
     return db
 
