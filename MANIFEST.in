@@ -17,7 +17,7 @@ recursive-include docs *.md
 recursive-include upstream *
 recursive-include examples *.sh *.py
 recursive-include examples *.md
-recursive-include scripts *.sh
+recursive-include scripts *.sh *.py
 recursive-include scripts *.md
 recursive-include tests *.py
 recursive-include src/layered_memory py.typed

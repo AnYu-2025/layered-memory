@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Cross-platform morning & CI verification gate for layered-memory.
+
+Runs cleanly on Windows, macOS, and Linux without requiring POSIX bash,
+shellcheck, or '/workspace/layered-memory-morning-snapshot'.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SECRET_RE = re.compile(
+    r"BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY|"
+    r"AKIA[0-9A-Z]{16}|"
+    r"ghp_[A-Za-z0-9]{36}|"
+    r"github_pat_[A-Za-z0-9_]{40,}"
+)
+
+
+def _venv_bin(venv_dir: Path, name: str) -> Path:
+    if os.name == "nt":
+        scripts_dir = venv_dir / "Scripts"
+        for suffix in (".exe", ".cmd", ".bat", ""):
+            candidate = scripts_dir / f"{name}{suffix}"
+            if candidate.exists():
+                return candidate
+        return scripts_dir / f"{name}.exe"
+    return venv_dir / "bin" / name
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_baseline_hashes(root: Path = ROOT) -> tuple[str, str]:
+    text = (root / "scripts" / "baseline_hashes.sh").read_text(encoding="utf-8")
+    up_match = re.search(r'UPSTREAM_SHA="([0-9a-f]{64})"', text)
+    svc_match = re.search(r'SERVICE_SHA="([0-9a-f]{64})"', text)
+    if not up_match or not svc_match:
+        raise RuntimeError("Could not parse UPSTREAM_SHA / SERVICE_SHA from baseline_hashes.sh")
+    return up_match.group(1), svc_match.group(1)
+
+
+def check_baseline_hashes(root: Path = ROOT, *, verify_service_sha: bool = True) -> None:
+    print("== [1/9] upstream & service SHA-256 baseline pins ==")
+    expected_up, expected_svc = load_baseline_hashes(root)
+    upstream_file = root / "upstream" / "layered_memory.py"
+    service_file = root / "src" / "layered_memory" / "service.py"
+    if not upstream_file.is_file():
+        raise RuntimeError(f"Missing baseline file: {upstream_file}")
+    if not service_file.is_file():
+        raise RuntimeError(f"Missing live service file: {service_file}")
+
+    got_up = _sha256(upstream_file)
+    if got_up != expected_up:
+        raise RuntimeError(f"upstream/layered_memory.py SHA mismatch: expected {expected_up}, got {got_up}")
+
+    got_svc = _sha256(service_file)
+    if upstream_file.read_bytes() == service_file.read_bytes():
+        raise RuntimeError("service.py unexpectedly identical to upstream; 0.4.1+ fixes missing")
+    if verify_service_sha and got_svc != expected_svc:
+        raise RuntimeError(f"service.py SHA mismatch: expected {expected_svc}, got {got_svc}")
+    print(f"  upstream={got_up[:16]}... OK")
+    print(f"  service ={got_svc[:16]}... (diverged & pinned) OK")
+
+
+def check_spdx_headers(root: Path = ROOT) -> None:
+    print("== [2/9] SPDX MIT license headers ==")
+    required = [
+        root / "src" / "layered_memory" / "__init__.py",
+        root / "src" / "layered_memory" / "__main__.py",
+        root / "src" / "layered_memory" / "batch.py",
+        root / "src" / "layered_memory" / "cli.py",
+        root / "examples" / "api_optin_042.py",
+        root / "scripts" / "verify_all.py",
+    ]
+    web_mod = root / "src" / "layered_memory" / "web.py"
+    if web_mod.is_file():
+        required.append(web_mod)
+
+    for path in required:
+        text = path.read_text(encoding="utf-8")
+        if "SPDX-License-Identifier: MIT" not in text:
+            raise RuntimeError(f"Missing SPDX-License-Identifier: MIT in {path.relative_to(root)}")
+
+    svc_text = (root / "src" / "layered_memory" / "service.py").read_text(encoding="utf-8")
+    if "SPDX-License-Identifier" in svc_text:
+        raise RuntimeError("service.py unexpectedly carries SPDX header (would break SHA pin)")
+    print(f"  checked {len(required)} files OK")
+
+
+def check_version_sync(root: Path = ROOT) -> str:
+    print("== [3/9] package version synchronization ==")
+    pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.M)
+    if not m:
+        raise RuntimeError("Missing version in pyproject.toml")
+    ver = m.group(1)
+
+    src_dir = str(root / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+    import layered_memory
+
+    if layered_memory.__version__ != ver:
+        raise RuntimeError(f"layered_memory.__version__ ({layered_memory.__version__}) != pyproject ({ver})")
+
+    cff_text = (root / "CITATION.cff").read_text(encoding="utf-8")
+    if not re.search(rf"^version:\s*{re.escape(ver)}\s*$", cff_text, re.M):
+        raise RuntimeError(f"CITATION.cff version does not match {ver}")
+
+    for doc_name in ("README.md", "CHANGELOG.md", "ACCEPTANCE-DRAFT.md", "REVIEW-INDEX.md"):
+        doc_text = (root / doc_name).read_text(encoding="utf-8")
+        if ver not in doc_text:
+            raise RuntimeError(f"{doc_name} does not mention version {ver}")
+    print(f"  version {ver} synchronized across package & docs OK")
+    return ver
+
+
+def check_doc_counts(root: Path = ROOT) -> int:
+    print("== [4/9] live test count vs documentation sync ==")
+    src_dir = str(root / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+    suite = unittest.defaultTestLoader.discover(str(root / "tests"))
+    count = suite.countTestCases()
+    if count < 1:
+        raise RuntimeError(f"Invalid discovered test count: {count}")
+
+    pattern = re.compile(
+        rf"{count} tests|全量 \*\*{count}\*\*|单元测试 \*\*{count}\*\*|· \*\*{count} tests\*\*"
+    )
+    for rel in ("README.md", "ACCEPTANCE-DRAFT.md", "REVIEW-INDEX.md", "docs/PRINCIPLES.md"):
+        text = (root / rel).read_text(encoding="utf-8")
+        if not pattern.search(text):
+            raise RuntimeError(f"{rel} does not cite live test count {count}")
+
+    acc_text = (root / "ACCEPTANCE-DRAFT.md").read_text(encoding="utf-8")
+    nums = [int(m.group(1)) for m in re.finditer(r"^\| (\d+) \| `tests/", acc_text, re.M)]
+    table_sum = sum(nums)
+    if table_sum != count:
+        raise RuntimeError(f"ACCEPTANCE-DRAFT.md per-file table sums to {table_sum}, expected {count}")
+    print(f"  live test count={count}, ACCEPTANCE table rows={len(nums)} OK")
+    return count
+
+
+def check_secret_hygiene(root: Path = ROOT) -> None:
+    print("== [5/9] repository secret & db hygiene ==")
+    skip_dirs = {
+        ".git", ".venv", "venv", "env", "build", "dist", "dist-local",
+        "__pycache__", ".mypy_cache", ".pytest_cache", "html",
+    }
+    scanned = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in skip_dirs and not d.endswith(".egg-info")
+        ]
+        rel_dir = Path(dirpath).relative_to(root)
+        for fname in filenames:
+            if rel_dir == Path("notes") and (
+                (fname.startswith("qwen") and fname.endswith(("-out.txt", "-err.txt")))
+            ):
+                continue
+            if fname in {".env", "credentials.json"} or fname.endswith((".db", ".pem", ".key")):
+                raise RuntimeError(f"Unexpected sensitive or database file in tree: {rel_dir / fname}")
+            fpath = Path(dirpath) / fname
+            if fpath.suffix.lower() in {".zip", ".whl", ".gz", ".png", ".jpg", ".pyc"}:
+                continue
+            try:
+                content = fpath.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            scanned += 1
+            hit = SECRET_RE.search(content)
+            if hit:
+                raise RuntimeError(f"Secret-like pattern ({hit.group(0)[:16]}...) in {rel_dir / fname}")
+    print(f"  scanned {scanned} text files cleanly OK")
+
+
+def check_py_compile(root: Path = ROOT) -> None:
+    print("== [6/9] bytecode compilation (py_compile) ==")
+    targets: list[Path] = []
+    for sub in ("src/layered_memory", "tests", "examples", "scripts"):
+        folder = root / sub
+        if folder.is_dir():
+            targets.extend(sorted(folder.rglob("*.py")))
+    for py_file in targets:
+        py_compile.compile(str(py_file), doraise=True)
+    print(f"  compiled {len(targets)} Python files OK")
+
+
+def check_unit_tests(root: Path = ROOT) -> None:
+    print("== [7/9] unit test suite ==")
+    env = os.environ.copy()
+    src_dir = str(root / "src")
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
+    env["PYTHONUTF8"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
+        cwd=str(root),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout + "\n" + proc.stderr + "\n")
+        raise RuntimeError(f"unittest exited with code {proc.returncode}")
+    summary = [ln for ln in (proc.stderr + "\n" + proc.stdout).splitlines() if ln.strip()]
+    tail = " | ".join(summary[-2:]) if summary else "OK"
+    print(f"  {tail}")
+
+
+def check_types(root: Path = ROOT, *, require: bool = False) -> None:
+    print("== [8/9] static typing (mypy) ==")
+    if importlib.util.find_spec("mypy") is None:
+        if require:
+            raise RuntimeError("mypy is not installed in the active interpreter")
+        print("  mypy not installed (skipped; pass --require-types to enforce)")
+        return
+    proc = subprocess.run(
+        [sys.executable, "-m", "mypy", "src/layered_memory"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout + "\n" + proc.stderr + "\n")
+        raise RuntimeError("mypy check failed")
+    last = (proc.stdout.strip().splitlines() or ["Success"])[-1]
+    print(f"  {last}")
+
+
+def check_examples(root: Path = ROOT) -> None:
+    print("== [9/9] cross-platform Python & CLI walkthroughs ==")
+    env = os.environ.copy()
+    src_dir = str(root / "src")
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
+    env["PYTHONUTF8"] = "1"
+
+    for script_rel in ("examples/api_optin_042.py", "examples/bench_record_search_decay.py"):
+        proc = subprocess.run(
+            [sys.executable, str(root / script_rel)],
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stdout + "\n" + proc.stderr + "\n")
+            raise RuntimeError(f"Example {script_rel} failed with exit {proc.returncode}")
+
+    # Cross-platform CLI roundtrip mirroring operator_walkthrough + batch_roundtrip + footgun + optin_042
+    from layered_memory.cli import main as cli_main
+    from io import StringIO
+    from contextlib import redirect_stdout, redirect_stderr
+
+    def run_cli(args: list[str]) -> tuple[int, str, str]:
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli_main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    with tempfile.TemporaryDirectory(prefix="lm-verify-ex-") as tmp:
+        db = str(Path(tmp) / "walk.db")
+        base = ["--db", db, "--owner", "u", "--session", "s", "--project", "p", "--now", "8640000"]
+        code, out, err = run_cli(
+            base + [
+                "record", "--question", "meal", "--answer", "猪脚饭",
+                "--source-key", "meal", "--summary", "猪脚饭",
+                "--field", "address=新港西路",
+            ]
+        )
+        if code != 0:
+            raise RuntimeError(f"CLI record failed: {err}")
+        mid = json.loads(out)["admission"]["memory_id"]
+
+        # Read fields in-process via CLI + confirm + permanent-read
+        code, out, err = run_cli(base + ["read-fields", mid, "--version", "1", "--field", "address"])
+        if code != 0 or json.loads(out)["values"]["address"] != "新港西路":
+            raise RuntimeError(f"CLI read-fields failed: {out} {err}")
+
+        # Seed a permission-locked memory via public API, then verify CLI correct-summary enforces permission
+        from layered_memory import Access, Draft, MemoryService
+
+        svc = MemoryService(db)
+        acc = Access("u", "s", "p", frozenset({"conversation:write", "memory:write", "memory:confirm"}))
+        locked_pt = svc.record_point(acc, "secret-q", "secret-a", source_key="sec", now=8640000)
+        locked_adm = svc.consolidate(
+            acc,
+            locked_pt,
+            Draft("受保护摘要", "sec", permission="memory:confirm", observed_at=8600000),
+            admission_score=1,
+            now=8640000,
+        )
+        assert locked_adm.memory_id is not None
+        code, out, _ = run_cli(
+            base + [
+                "--perm", "memory:write",
+                "correct-summary", locked_adm.memory_id, "--version", "1", "--summary", "篡改",
+            ]
+        )
+        if code != 1 or json.loads(out)["version"] is not None:
+            raise RuntimeError("Expected summary permission rejection on correct-summary")
+
+        # Export via get_memory + forget --erase-text
+        exp_file = Path(tmp) / "out.jsonl"
+        code, _, err = run_cli(base + ["export", "--all-owner", "-o", str(exp_file)])
+        if code != 0:
+            raise RuntimeError(f"CLI export failed: {err}")
+        exported = [json.loads(ln) for ln in exp_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if len(exported) != 2 or not any(r["memory_id"] == mid for r in exported):
+            raise RuntimeError(f"Unexpected export payload: {exported}")
+
+        code, _, err = run_cli(base + ["forget", mid, "--erase-text"])
+        if code != 0:
+            raise RuntimeError(f"CLI forget --erase-text failed: {err}")
+
+    print("  api_optin_042 + bench + cross-platform CLI walkthrough OK")
+
+
+def assert_safe_scratch_dir(
+    label: str,
+    raw_value: str | Path,
+    *,
+    root: Path = ROOT,
+    temp_root: str | Path | None = None,
+) -> Path:
+    """Validate scratch path before rm -rf (mirrors check_packaging.sh realpath guard)."""
+    raw_str = str(raw_value).strip()
+    if not raw_str:
+        raise ValueError(f"{label} is empty; refusing to rm -rf")
+
+    resolved = Path(os.path.realpath(os.path.abspath(os.path.expanduser(raw_str))))
+    tmp_raw = str(temp_root) if temp_root is not None else tempfile.gettempdir()
+    tmp_resolved = Path(os.path.realpath(os.path.abspath(os.path.expanduser(tmp_raw))))
+    root_resolved = Path(os.path.realpath(os.path.abspath(str(root))))
+
+    if resolved == tmp_resolved:
+        raise ValueError(f"{label} resolves to temp root ({resolved}); refusing to rm -rf")
+    try:
+        resolved.relative_to(tmp_resolved)
+    except ValueError as exc:
+        raise ValueError(f"{label} must be under {tmp_resolved} (got {resolved}); refusing to rm -rf") from exc
+
+    base = resolved.name
+    if base != "lm-wheel" and not base.startswith("lm-wheel-"):
+        raise ValueError(f"{label} basename must be lm-wheel or lm-wheel-* (got {base}); refusing to rm -rf")
+
+    if resolved == root_resolved or root_resolved in resolved.parents:
+        raise ValueError(f"{label} ({resolved}) is inside the project tree; refusing to rm -rf")
+    if resolved in root_resolved.parents:
+        raise ValueError(f"{label} ({resolved}) is the project root or a parent; refusing to rm -rf")
+
+    return resolved
+
+
+def check_packaging(
+    root: Path = ROOT,
+    *,
+    wheel_dir_raw: str | Path | None = None,
+    venv_dir_raw: str | Path | None = None,
+) -> None:
+    print("== [packaging] offline wheel, sdist & throwaway venv smoke ==")
+    tmp_base = Path(tempfile.gettempdir())
+    wheel_dir = assert_safe_scratch_dir(
+        "WHEEL_DIR",
+        wheel_dir_raw if wheel_dir_raw is not None else (tmp_base / "lm-wheel"),
+        root=root,
+    )
+    venv_dir = assert_safe_scratch_dir(
+        "VENV_DIR",
+        venv_dir_raw if venv_dir_raw is not None else (tmp_base / "lm-wheel-venv"),
+        root=root,
+    )
+
+    shutil.rmtree(wheel_dir, ignore_errors=True)
+    shutil.rmtree(venv_dir, ignore_errors=True)
+    wheel_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        # Build wheel offline (--no-build-isolation --no-deps)
+        cmd_wheel = [
+            sys.executable, "-m", "pip", "wheel", str(root),
+            "-w", str(wheel_dir), "--no-deps", "--no-build-isolation", "-q",
+        ]
+        proc_w = subprocess.run(cmd_wheel, capture_output=True, text=True)
+        if proc_w.returncode != 0:
+            raise RuntimeError(f"pip wheel failed:\n{proc_w.stdout}\n{proc_w.stderr}")
+
+        wheels = sorted(wheel_dir.glob("layered_memory-*.whl"))
+        if not wheels:
+            raise RuntimeError(f"No wheel built in {wheel_dir}")
+        wheel_path = wheels[0]
+
+        # Build sdist offline if `build` is available
+        if importlib.util.find_spec("build") is not None:
+            proc_s = subprocess.run(
+                [sys.executable, "-m", "build", "--sdist", "--no-isolation", "-o", str(wheel_dir)],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+            )
+            if proc_s.returncode != 0:
+                raise RuntimeError(f"sdist build failed:\n{proc_s.stdout}\n{proc_s.stderr}")
+            sdists = sorted(wheel_dir.glob("layered_memory-*.tar.gz"))
+            if not sdists:
+                raise RuntimeError("No sdist archive created")
+            with tarfile.open(sdists[0], "r:gz") as tar:
+                members = tar.getnames()
+            for required_item in (
+                "LICENSE",
+                "RELEASING.md",
+                "CITATION.cff",
+                "docs/PRINCIPLES.md",
+                "docs/MIGRATION.md",
+                "upstream/layered_memory.py",
+                ".github/workflows/ci.yml",
+                "scripts/baseline_hashes.sh",
+                "scripts/verify_all.py",
+                "examples/api_optin_042.py",
+                "src/layered_memory/py.typed",
+            ):
+                if not any(m.endswith(f"/{required_item}") for m in members):
+                    raise RuntimeError(f"sdist missing {required_item}")
+
+        # Throwaway venv install & CLI/API smoke
+        proc_v = subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], capture_output=True, text=True)
+        if proc_v.returncode != 0:
+            raise RuntimeError(f"venv creation failed:\n{proc_v.stderr}")
+
+        v_py = _venv_bin(venv_dir, "python")
+        proc_i = subprocess.run(
+            [str(v_py), "-m", "pip", "install", "-q", "--no-deps", str(wheel_path)],
+            capture_output=True,
+            text=True,
+        )
+        if proc_i.returncode != 0:
+            raise RuntimeError(f"wheel install failed:\n{proc_i.stderr}")
+
+        v_cli = _venv_bin(venv_dir, "layered-memory")
+        installed_ver = subprocess.check_output(
+            [str(v_py), "-c", "from layered_memory import __version__; print(__version__)"],
+            text=True,
+        ).strip()
+        if not wheel_path.name.startswith(f"layered_memory-{installed_ver}-"):
+            raise RuntimeError(f"Wheel filename {wheel_path.name} does not match {installed_ver}")
+
+        ver_out = subprocess.check_output([str(v_cli), "version"], text=True).strip()
+        if ver_out != f"layered-memory {installed_ver}":
+            raise RuntimeError(f"Unexpected CLI version output: {ver_out}")
+
+        oops = subprocess.run([str(v_cli), "version", "--oops"], capture_output=True, text=True)
+        if oops.returncode == 0 or f"layered-memory {installed_ver}" in (oops.stdout + oops.stderr):
+            raise RuntimeError("version --oops unexpectedly succeeded or printed version")
+
+        smoke_code = (
+            "import tempfile; from pathlib import Path; "
+            "import layered_memory; "
+            "from layered_memory import DAY, Access, Draft, MemoryService; "
+            "assert Path(layered_memory.__file__).with_name('py.typed').is_file(); "
+            "acc = Access('u','s','p',frozenset({'conversation:read','conversation:write',"
+            "'conversation:erase','memory:write','memory:forget'})); "
+            "tmp = tempfile.TemporaryDirectory(); "
+            "svc = MemoryService(Path(tmp.name)/'m.db'); "
+            "pid = svc.record_point(acc,'q','a',source_key='k',now=100*DAY); "
+            "adm = svc.consolidate(acc,pid,Draft('sum','k'),admission_score=1,now=100*DAY); "
+            "hit = svc.get_memory(acc,adm.memory_id,now=100*DAY); "
+            "assert hit is not None and hit.level == 'ID'; "
+            "assert svc.forget_memory(acc,adm.memory_id,now=100*DAY,erase_text=True) is True; "
+            "tmp.cleanup(); print('PACKAGING SMOKE OK')"
+        )
+        smoke_out = subprocess.check_output([str(v_py), "-c", smoke_code], text=True).strip()
+        if smoke_out != "PACKAGING SMOKE OK":
+            raise RuntimeError(f"Unexpected smoke output: {smoke_out}")
+
+        print(f"  wheel={wheel_path.name} + sdist + isolated CLI/API smoke OK")
+    finally:
+        shutil.rmtree(wheel_dir, ignore_errors=True)
+        shutil.rmtree(venv_dir, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Cross-platform verification gate for layered-memory.")
+    parser.add_argument("--no-service-sha", action="store_true", help="Allow unpinned service.py SHA (still checks upstream).")
+    parser.add_argument("--require-types", action="store_true", help="Fail if mypy is not installed.")
+    parser.add_argument("--packaging", action="store_true", help="Also build wheel/sdist and verify isolated install.")
+    args = parser.parse_args(argv)
+
+    check_baseline_hashes(ROOT, verify_service_sha=not args.no_service_sha)
+    check_spdx_headers(ROOT)
+    check_version_sync(ROOT)
+    check_doc_counts(ROOT)
+    check_secret_hygiene(ROOT)
+    check_py_compile(ROOT)
+    check_unit_tests(ROOT)
+    check_types(ROOT, require=args.require_types)
+    check_examples(ROOT)
+    if args.packaging:
+        check_packaging(ROOT)
+    print("VERIFY ALL OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
