@@ -1,6 +1,20 @@
 # Changelog — layered memory (overnight packaging)
 
-From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), plus morning footgun fixes.
+From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform + local operator React Web Acceptance Console polish.
+
+## Cross-platform & operator Web Acceptance Console (0.4.2 polish)
+
+Packaging / CI / opt-in local verification tooling only; **`upstream/` and `service.py` SHA-256 pins and reserved defaults unchanged**.
+
+### Fixed
+- `tests/test_main_module.py`: resolved hardcoded `/workspace/layered-memory` paths dynamically so public GitHub Actions and non-authoring clones pass.
+- `tests/test_batch.py`, `tests/test_more_edges.py`, `scripts/check_doc_counts.sh`, `scripts/check_version_sync.sh`: explicit `encoding="utf-8"` file reads for Windows CP936/GBK locales; platform-aware NTFS filename URI test and POSIX bash probe.
+- `src/layered_memory/cli.py` & `src/layered_memory/batch.py`: `_audit_connect` uses `Path.resolve().as_uri()` for RFC 8089 `file:` URI compatibility across Windows drive letters and POSIX special characters.
+
+### Added
+- `scripts/verify_all.py`: unified cross-platform verification gate (SHA baseline pins, SPDX, version sync, doc test counts, secret hygiene, `py_compile`, unit tests, `mypy`, examples, and offline wheel/sdist/venv packaging smoke).
+- `.github/workflows/ci.yml`: bumped `actions/checkout@v7` & `actions/setup-python@v7` and added `windows-latest` verification job.
+- `src/layered_memory/web.py` + `src/layered_memory/web_ui.html` (`layered-memory-web`): zero-Node-dependency local loopback (`127.0.0.1`) React operator acceptance console with server-constructed `Access`, CSRF token guard, live 5s ticket vault, and 6 guided ReAct acceptance scenarios (**153** tests).
 
 ## Closing polish (2026-12-05 ~13:23–14:02 Asia/Shanghai)
 

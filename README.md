@@ -31,9 +31,15 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels 等表征测试。全量 **145** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁与可选 Web 验收控制台等表征测试。全量 **153** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
-一门闸：
+跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
+
+```bash
+python scripts/verify_all.py --require-types --packaging
+```
+
+POSIX 一门闸：
 
 ```bash
 bash scripts/check_morning.sh
@@ -132,15 +138,25 @@ bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042 + api_opt
 
 ```
 upstream/                 # 基线原件（保留）
-src/layered_memory/       # service / cli / batch
-tests/                    # 回归 + 表征
+src/layered_memory/       # service / cli / batch / web (可选本地验收台)
+tests/                    # 回归 + 表征 + Web/跨平台门禁测试
 docs/PRINCIPLES.md        # 原理说明（本文）
 DESIGN.md PERMISSIONS.md
-examples/ scripts/
+examples/ scripts/        # 含跨平台 scripts/verify_all.py
+```
+
+## 可选本地 React 可视化验收控制台
+
+核心 `MemoryService`（`service.py`）保持纯 SQLite 零外部依赖；仓库另提供**可选本机回环操作者验收控制台**（默认仅绑定 `127.0.0.1`、`Access` 严格在服务端构造、含 CSRF 令牌保护、同进程 5s 票据倒计时与 6 大 ReAct 一键验收剧本）：
+
+```bash
+layered-memory-web --ephemeral --seed-demo --open-browser
+# 或绑定指定数据库文件：
+python -m layered_memory.web --db memory.db --owner u --session s --project p
 ```
 
 ## 明确边界
 
-不内置 Web 或机器人集成。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+核心引擎不内置远程 Web 或机器人集成（`layered_memory.web` 仅限可信本地操作者回环验收）。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
 
 保留默认行为（勿随手改）：衰减时钟用 `started`；默认非 WAL；L1 `Hit.summary is None`；默认 `forget` 留文案；默认 `run_decay` 为 owner 全局。
