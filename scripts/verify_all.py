@@ -408,7 +408,7 @@ def check_packaging(
             sys.executable, "-m", "pip", "wheel", str(root),
             "-w", str(wheel_dir), "--no-deps", "--no-build-isolation", "-q",
         ]
-        proc_w = subprocess.run(cmd_wheel, capture_output=True, text=True)
+        proc_w = subprocess.run(cmd_wheel, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc_w.returncode != 0:
             raise RuntimeError(f"pip wheel failed:\n{proc_w.stdout}\n{proc_w.stderr}")
 
@@ -424,6 +424,8 @@ def check_packaging(
                 cwd=str(root),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
             )
             if proc_s.returncode != 0:
                 raise RuntimeError(f"sdist build failed:\n{proc_s.stdout}\n{proc_s.stderr}")
@@ -449,7 +451,13 @@ def check_packaging(
                     raise RuntimeError(f"sdist missing {required_item}")
 
         # Throwaway venv install & CLI/API smoke
-        proc_v = subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], capture_output=True, text=True)
+        proc_v = subprocess.run(
+            [sys.executable, "-m", "venv", str(venv_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         if proc_v.returncode != 0:
             raise RuntimeError(f"venv creation failed:\n{proc_v.stderr}")
 
@@ -458,6 +466,8 @@ def check_packaging(
             [str(v_py), "-m", "pip", "install", "-q", "--no-deps", str(wheel_path)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         if proc_i.returncode != 0:
             raise RuntimeError(f"wheel install failed:\n{proc_i.stderr}")
@@ -466,15 +476,22 @@ def check_packaging(
         installed_ver = subprocess.check_output(
             [str(v_py), "-c", "from layered_memory import __version__; print(__version__)"],
             text=True,
+            encoding="utf-8",
         ).strip()
         if not wheel_path.name.startswith(f"layered_memory-{installed_ver}-"):
             raise RuntimeError(f"Wheel filename {wheel_path.name} does not match {installed_ver}")
 
-        ver_out = subprocess.check_output([str(v_cli), "version"], text=True).strip()
+        ver_out = subprocess.check_output([str(v_cli), "version"], text=True, encoding="utf-8").strip()
         if ver_out != f"layered-memory {installed_ver}":
             raise RuntimeError(f"Unexpected CLI version output: {ver_out}")
 
-        oops = subprocess.run([str(v_cli), "version", "--oops"], capture_output=True, text=True)
+        oops = subprocess.run(
+            [str(v_cli), "version", "--oops"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         if oops.returncode == 0 or f"layered-memory {installed_ver}" in (oops.stdout + oops.stderr):
             raise RuntimeError("version --oops unexpectedly succeeded or printed version")
 
@@ -494,7 +511,7 @@ def check_packaging(
             "assert svc.forget_memory(acc,adm.memory_id,now=100*DAY,erase_text=True) is True; "
             "tmp.cleanup(); print('PACKAGING SMOKE OK')"
         )
-        smoke_out = subprocess.check_output([str(v_py), "-c", smoke_code], text=True).strip()
+        smoke_out = subprocess.check_output([str(v_py), "-c", smoke_code], text=True, encoding="utf-8").strip()
         if smoke_out != "PACKAGING SMOKE OK":
             raise RuntimeError(f"Unexpected smoke output: {smoke_out}")
 
