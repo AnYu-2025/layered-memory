@@ -36,24 +36,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _require_posix_bash(case: unittest.TestCase) -> str:
-    """Return usable POSIX bash executable; never skips on POSIX hosts."""
-    if os.name != "nt":
-        return "bash"
-    bash_bin = shutil.which("bash")
-    if not bash_bin:
-        case.skipTest("POSIX bash not on PATH on Windows")
-    try:
-        probe = subprocess.run(
-            [bash_bin, "-c", "true"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except OSError as exc:
-        case.skipTest(f"POSIX bash unavailable on Windows: {exc}")
-    if probe.returncode != 0:
-        case.skipTest("POSIX bash runtime unusable in current Windows environment")
-    return bash_bin
+    """Return POSIX bash executable; skips on Windows where check_packaging.sh (/tmp, /bin, python3) is replaced by scripts/verify_all.py."""
+    if os.name == "nt":
+        case.skipTest("scripts/check_packaging.sh targets POSIX hosts; Windows uses scripts/verify_all.py")
+    return "bash"
 
 
 class PublicEdges(unittest.TestCase):

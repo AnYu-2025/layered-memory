@@ -45,6 +45,8 @@ jobs:
   windows:
     name: windows (py3.12)
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v7
 
