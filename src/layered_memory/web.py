@@ -1,0 +1,1291 @@
+"""Local operator Web Acceptance Console for layered-memory (opt-in).
+
+Security boundary (per SECURITY.md):
+- Binds strictly to 127.0.0.1 by default (requires --allow-remote to override).
+- ``Access`` is ALWAYS constructed server-side from the operator's startup flags;
+  client requests may only narrow permissions to a subset of the operator's
+  allowed permissions for interactive boundary testing, never escalate or spoof owner.
+- Mutating POST endpoints require the startup-generated ``X-LM-Operator-Token``.
+- Holds a single ``MemoryService`` instance in-process so 5-second monotonic
+  detail tickets can be issued and redeemed interactively.
+"""
+
+# SPDX-License-Identifier: MIT
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import re
+import secrets
+import sqlite3
+import tempfile
+import threading
+import time
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from layered_memory import DAY, Access, Detail, Draft, Hit, MemoryService, Ticket, __version__
+from layered_memory.batch import export_memories, import_jsonl
+from layered_memory.cli import DEFAULT_PERMS, _audit_connect, _audit_memory, _audit_point
+
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
+_DIGITS_RE = re.compile(r"^[0-9]+$")
+
+
+def _normalize_host_label(host: str) -> str:
+    h = host.strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    return h
+
+
+def _parse_host_header(raw_host: str) -> tuple[str, int | None] | None:
+    """Strictly parse an HTTP Host header into (normalized_hostname, port)."""
+    value = raw_host.strip()
+    if not value or any(ch in value for ch in (" ", "\t", "\r", "\n", "@", "/", "\\", "?", "#")):
+        return None
+    if value.startswith("["):
+        end = value.find("]")
+        if end <= 1:
+            return None
+        host = value[1:end].lower()
+        rest = value[end + 1 :]
+        if not rest:
+            return host, None
+        if not rest.startswith(":"):
+            return None
+        port_str = rest[1:]
+        if not _DIGITS_RE.fullmatch(port_str):
+            return None
+        port = int(port_str)
+        return (host, port) if 1 <= port <= 65535 else None
+    if ":" in value:
+        if value.count(":") > 1:
+            return None
+        host, port_str = value.split(":", 1)
+        if not host or not _DIGITS_RE.fullmatch(port_str):
+            return None
+        port = int(port_str)
+        return (host.lower(), port) if 1 <= port <= 65535 else None
+    return value.lower(), None
+
+
+def _verify_operator_token(presented: str | None, expected: str) -> bool:
+    """Constant-time token comparison that safely rejects non-ASCII input."""
+    if not presented or not presented.isascii():
+        return False
+    return secrets.compare_digest(presented.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _hit_to_dict(hit: Hit) -> dict[str, Any]:
+    return {
+        "memory_id": hit.memory_id,
+        "level": hit.level,
+        "score": round(hit.score, 4),
+        "version": hit.version,
+        "summary": hit.summary,
+        "permanent": hit.permanent,
+        "summary_redacted_l1": hit.level == "L1" and hit.summary is None,
+    }
+
+
+def _parse_details(items: Any) -> tuple[Detail, ...]:
+    if not items:
+        return ()
+    if isinstance(items, dict):
+        return tuple(Detail(str(k), str(k), str(v)) for k, v in items.items())
+    if not isinstance(items, list):
+        raise ValueError("details must be a list of objects or key/value object")
+    out: list[Detail] = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            raise ValueError("each detail item must be an object")
+        key = str(raw["key"])
+        value = str(raw["value"])
+        label = str(raw.get("label") or key)
+        depth = int(raw.get("depth", 1))
+        perm = str(raw["permission"]) if raw.get("permission") not in (None, "") else None
+        exp_raw = raw.get("expires_at") if "expires_at" in raw else raw.get("expires")
+        expires_at = float(exp_raw) if exp_raw not in (None, "") else None
+        out.append(Detail(key=key, label=label, value=value, depth=depth, permission=perm, expires_at=expires_at))
+    return tuple(out)
+
+
+def _opt_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    return float(val)
+
+
+def _opt_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s if s else None
+
+
+class MemoryWebApp:
+    """Thread-safe local application controller wrapping a single MemoryService."""
+
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        owner: str = "operator",
+        default_session: str = "s-main",
+        default_project: str | None = "p-default",
+        allowed_permissions: frozenset[str] | None = None,
+        operator_token: str | None = None,
+        initial_now: float = float(100 * DAY),
+        allow_reset: bool = False,
+        allowed_hosts: frozenset[str] | None = None,
+        max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+    ) -> None:
+        self.db_path = Path(db_path).resolve()
+        self.owner = owner.strip()
+        self.default_session = default_session.strip()
+        self.default_project = default_project.strip() if default_project else None
+        self.allowed_permissions = (
+            allowed_permissions if allowed_permissions is not None else frozenset(DEFAULT_PERMS)
+        )
+        Access(self.owner, self.default_session, self.default_project, self.allowed_permissions)
+        self.operator_token = operator_token or secrets.token_urlsafe(24)
+        self.current_now = float(initial_now)
+        self.allow_reset = allow_reset
+        self.allowed_hosts = (
+            frozenset(_normalize_host_label(h) for h in allowed_hosts)
+            if allowed_hosts is not None
+            else LOOPBACK_HOSTS
+        )
+        if max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be >= 1")
+        self.max_body_bytes = int(max_body_bytes)
+        self._lock = threading.RLock()
+        self.service = MemoryService(self.db_path)
+
+    def bootstrap_payload(self) -> dict[str, Any]:
+        return {
+            "version": __version__,
+            "db_path": str(self.db_path),
+            "owner": self.owner,
+            "default_session": self.default_session,
+            "default_project": self.default_project,
+            "allowed_permissions": sorted(self.allowed_permissions),
+            "operator_token": self.operator_token,
+            "initial_now": self.current_now,
+            "day_seconds": DAY,
+            "allow_reset": self.allow_reset,
+        }
+
+    def render_index_html(self) -> str:
+        ui_path = Path(__file__).with_name("web_ui.html")
+        template = ui_path.read_text(encoding="utf-8")
+        safe_json = json.dumps(self.bootstrap_payload(), ensure_ascii=False).replace("</", "<\\/")
+        return template.replace("__LM_BOOTSTRAP_JSON__", safe_json)
+
+    def resolve_access(self, payload: dict[str, Any]) -> tuple[Access, list[str]]:
+        """Construct Access server-side; never allows owner spoofing or permission escalation."""
+        session_raw = payload.get("session")
+        session = str(session_raw).strip() if session_raw not in (None, "") else self.default_session
+
+        if "project" in payload:
+            proj_raw = payload.get("project")
+            project = str(proj_raw).strip() if proj_raw not in (None, "") else None
+        else:
+            project = self.default_project
+
+        req_perms = payload.get("active_permissions")
+        dropped: list[str] = []
+        if req_perms is None:
+            effective = self.allowed_permissions
+        else:
+            if not isinstance(req_perms, list):
+                raise ValueError("active_permissions must be a list of strings")
+            cleaned = {str(p).strip() for p in req_perms if str(p).strip()}
+            dropped = sorted(cleaned - self.allowed_permissions)
+            effective = frozenset(cleaned & self.allowed_permissions)
+
+        return Access(self.owner, session, project, effective), dropped
+
+    def _resolve_now(self, payload: dict[str, Any]) -> float:
+        raw = payload.get("now")
+        if raw is not None and raw != "":
+            val = float(raw)
+            self.current_now = val
+            return val
+        return self.current_now
+
+    def get_state(
+        self,
+        *,
+        session: str | None = None,
+        project: str | None = "__default__",
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Return a read-only dashboard snapshot. Passing ``now`` previews visibility without mutating ``current_now``."""
+        with self._lock:
+            eff_now = float(now) if now is not None else self.current_now
+            eff_session = session.strip() if session else self.default_session
+            eff_project = (
+                self.default_project
+                if project == "__default__"
+                else (project.strip() if project else None)
+            )
+            probe_access = Access(self.owner, eff_session, eff_project, self.allowed_permissions)
+
+            memories_out: list[dict[str, Any]] = []
+            points_out: list[dict[str, Any]] = []
+            stats = {
+                "active_memories": 0,
+                "permanent_memories": 0,
+                "forgotten_memories": 0,
+                "total_points": 0,
+                "tombstones": 0,
+                "in_process_tickets": len(getattr(self.service, "_tickets", {})),
+            }
+
+            db = _audit_connect(self.db_path)
+            try:
+                mem_rows = db.execute(
+                    """SELECT * FROM memories WHERE owner = ? ORDER BY started DESC, id""",
+                    (self.owner,),
+                ).fetchall()
+                for row in mem_rows:
+                    mid = row["id"]
+                    forgotten = bool(row["forgotten"])
+                    permanent = bool(row["permanent"])
+                    if forgotten:
+                        stats["forgotten_memories"] += 1
+                    else:
+                        stats["active_memories"] += 1
+                        if permanent:
+                            stats["permanent_memories"] += 1
+
+                    live_hit = None if forgotten else self.service.get_memory(probe_access, mid, now=eff_now)
+                    f_rows = db.execute(
+                        """SELECT key, label, depth, permission, expires, permanent, deleted
+                           FROM fields WHERE memory_id = ? ORDER BY key""",
+                        (mid,),
+                    ).fetchall()
+                    att_count = db.execute(
+                        "SELECT COUNT(*) AS c FROM attestations WHERE memory_id = ? AND revision = ?",
+                        (mid, row["summary_revision"]),
+                    ).fetchone()["c"]
+                    stages = [
+                        int(r["stage"])
+                        for r in db.execute(
+                            "SELECT stage FROM retention_jobs WHERE memory_id = ? ORDER BY stage",
+                            (mid,),
+                        ).fetchall()
+                    ]
+                    memories_out.append({
+                        "id": mid,
+                        "scope": row["scope"],
+                        "scope_ref": row["scope_ref"],
+                        "session_project": row["session_project"],
+                        "kind": row["kind"],
+                        "fact_key": row["fact_key"],
+                        "canonical_key": row["canonical_key"],
+                        "raw_summary": row["summary"],
+                        "public_summary": live_hit.summary if live_hit else None,
+                        "visible_via_get_memory": live_hit is not None,
+                        "permission": row["permission"],
+                        "started": row["started"],
+                        "age_days": round((eff_now - float(row["started"])) / DAY, 2) if row["started"] is not None else 0.0,
+                        "observed": row["observed"],
+                        "expires": row["expires"],
+                        "valid_from": row["valid_from"],
+                        "valid_to": row["valid_to"],
+                        "permanent": permanent,
+                        "forgotten": forgotten,
+                        "confirmed_seq": row["confirmed_seq"],
+                        "version": row["version"],
+                        "revision": row["revision"],
+                        "summary_revision": row["summary_revision"],
+                        "active_attestations": int(att_count),
+                        "decay_stages_done": stages,
+                        "fields_meta": [
+                            {
+                                "key": f["key"],
+                                "label": f["label"],
+                                "depth": f["depth"],
+                                "permission": f["permission"],
+                                "expires": f["expires"],
+                                "permanent": bool(f["permanent"]),
+                                "deleted": f["deleted"],
+                            }
+                            for f in f_rows
+                        ],
+                    })
+
+                tomb_hashes = {
+                    r["source_hash"]
+                    for r in db.execute("SELECT source_hash FROM tombstones").fetchall()
+                }
+                stats["tombstones"] = len(tomb_hashes)
+
+                pt_rows = db.execute(
+                    """SELECT * FROM points WHERE owner = ? ORDER BY id DESC LIMIT 60""",
+                    (self.owner,),
+                ).fetchall()
+                stats["total_points"] = int(
+                    db.execute("SELECT COUNT(*) AS c FROM points WHERE owner = ?", (self.owner,)).fetchone()["c"]
+                )
+                for pt in pt_rows:
+                    q_txt = pt["question"] or ""
+                    a_txt = pt["answer"] or ""
+                    points_out.append({
+                        "id": pt["id"],
+                        "session": pt["session"],
+                        "project": pt["project"],
+                        "question": q_txt,
+                        "answer": a_txt,
+                        "has_text": bool(q_txt or a_txt),
+                        "created": pt["created"],
+                        "hidden": bool(pt["hidden"]),
+                        "tombstoned": pt["source_hash"] in tomb_hashes,
+                    })
+            finally:
+                db.close()
+
+            return {
+                "ok": True,
+                "now": eff_now,
+                "day_index": round(eff_now / DAY, 2),
+                "context": {
+                    "owner": self.owner,
+                    "session": eff_session,
+                    "project": eff_project,
+                },
+                "stats": stats,
+                "memories": memories_out,
+                "points": points_out,
+            }
+
+    def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if path == "/api/clock":
+                now_val = self._resolve_now(payload)
+                return {"ok": True, "now": now_val, "day_index": round(now_val / DAY, 2)}
+
+            if path == "/api/reset-demo":
+                if not self.allow_reset:
+                    raise PermissionError("Database reset is disabled unless started with --allow-reset or --ephemeral")
+                for suffix in ("", "-wal", "-shm", "-journal"):
+                    candidate = Path(str(self.db_path) + suffix)
+                    if candidate.exists():
+                        candidate.unlink()
+                self.current_now = float(payload.get("now", 100 * DAY))
+                self.service = MemoryService(self.db_path)
+                return {"ok": True, "reset": True, "now": self.current_now}
+
+            if path == "/api/scenarios/run":
+                scenario_id = str(payload.get("scenario") or "all")
+                target = str(payload.get("target") or "isolated")
+                return self.run_scenarios(scenario_id, target=target)
+
+            access, dropped = self.resolve_access(payload)
+            now_val = self._resolve_now(payload)
+
+            if path == "/api/record":
+                point_id = self.service.record_point(
+                    access,
+                    str(payload["question"]),
+                    str(payload["answer"]),
+                    source_key=str(payload["source_key"]),
+                    now=now_val,
+                )
+                result: dict[str, Any] = {"ok": True, "point_id": point_id, "dropped_permissions": dropped}
+                summary = _opt_str(payload.get("summary"))
+                if summary is not None:
+                    details = _parse_details(payload.get("details"))
+                    exp_val = _opt_float(
+                        payload.get("expires_at") if "expires_at" in payload else payload.get("expires")
+                    )
+                    draft = Draft(
+                        summary=summary,
+                        fact_key=_opt_str(payload.get("fact_key")) or str(payload["source_key"]),
+                        scope=str(payload.get("scope") or "user"),
+                        kind=str(payload.get("kind") or "fact"),
+                        canonical_key=_opt_str(payload.get("canonical_key")),
+                        permission=_opt_str(payload.get("permission")),
+                        expires_at=exp_val,
+                        valid_from=_opt_float(payload.get("valid_from")),
+                        valid_to=_opt_float(payload.get("valid_to")),
+                        observed_at=_opt_float(payload.get("observed_at")),
+                        details=details,
+                    )
+                    adm = self.service.consolidate(
+                        access,
+                        point_id,
+                        draft,
+                        admission_score=float(payload.get("admission_score", 1.0)),
+                        now=now_val,
+                    )
+                    result["admission"] = {
+                        "status": adm.status,
+                        "accepted": adm.memory_id is not None,
+                        "memory_id": adm.memory_id,
+                        "version": adm.version,
+                        "pending_details": list(adm.pending_details),
+                    }
+                return result
+
+            if path == "/api/search":
+                res = self.service.search(
+                    access,
+                    str(payload.get("query") or ""),
+                    limit=int(payload.get("limit", 10)),
+                    now=now_val,
+                )
+                return {
+                    "ok": True,
+                    "hits": [_hit_to_dict(h) for h in res.hits],
+                    "point_ids": list(res.point_ids),
+                    "constraints": [_hit_to_dict(c) for c in res.constraints],
+                }
+
+            if path == "/api/get-memory":
+                hit = self.service.get_memory(access, str(payload["memory_id"]), now=now_val)
+                return {"ok": True, "hit": _hit_to_dict(hit) if hit else None}
+
+            if path == "/api/catalog":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                max_depth = int(payload.get("max_depth", 10))
+                q_str = str(payload.get("query") or "")
+                cat_res = self.service.field_catalog(
+                    access, q_str, mid, ver, max_depth=max_depth, now=now_val
+                )
+                perm_res = self.service.permanent_field_catalog(
+                    access, mid, max_depth=max_depth, now=now_val
+                )
+                token_out: str | None = None
+                ticket_keys: list[str] = []
+                if cat_res is not None:
+                    _cat_search, token_out = cat_res
+                    t_obj: Ticket | None = getattr(self.service, "_tickets", {}).get(token_out)
+                    if t_obj is not None:
+                        ticket_keys = sorted(t_obj.keys)
+                perm_fields = (
+                    [{"key": k, "label": lbl, "depth": d} for k, lbl, d in perm_res[1]]
+                    if perm_res is not None
+                    else []
+                )
+                return {
+                    "ok": True,
+                    "token": token_out,
+                    "ticket_keys": ticket_keys,
+                    "permanent_version": perm_res[0] if perm_res is not None else None,
+                    "permanent_fields": perm_fields,
+                    "ttl_seconds": 5.0,
+                    "issued_epoch_ms": int(time.time() * 1000),
+                    "in_process_tickets": len(getattr(self.service, "_tickets", {})),
+                }
+
+            if path == "/api/open-details":
+                token = str(payload["token"])
+                keys = [str(k) for k in (payload.get("keys") or [])]
+                values = self.service.open_details(access, token, keys, now=now_val)
+                return {
+                    "ok": True,
+                    "redeemed": values is not None,
+                    "values": values,
+                    "in_process_tickets": len(getattr(self.service, "_tickets", {})),
+                }
+
+            if path == "/api/read-permanent":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                keys = [str(k) for k in (payload.get("keys") or [])]
+                p_depth = int(payload.get("max_depth", 10))
+                values = self.service.read_permanent_details(
+                    access, mid, ver, keys, max_depth=p_depth, now=now_val
+                )
+                return {"ok": True, "values": values}
+
+            if path == "/api/confirm":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                keys_raw = payload.get("keys")
+                field_keys = tuple(str(k) for k in keys_raw) if keys_raw else ()
+                include_summary = bool(payload.get("include_summary", True))
+                new_ver = self.service.confirm_memory(
+                    access,
+                    mid,
+                    ver,
+                    include_summary=include_summary,
+                    field_keys=field_keys,
+                    now=now_val,
+                )
+                return {"ok": True, "confirmed": new_ver is not None, "version": new_ver}
+
+            if path == "/api/append-details":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                details = _parse_details(payload.get("details"))
+                new_ver = self.service.append_details(access, mid, ver, details, now=now_val)
+                return {"ok": True, "updated": new_ver is not None, "version": new_ver}
+
+            if path == "/api/classify-details":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                details = _parse_details(payload.get("details"))
+                cls_res = self.service.classify_details(access, mid, ver, details, now=now_val)
+                return {"ok": True, "classification": cls_res}
+
+            if path == "/api/correct-detail":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                new_ver = self.service.correct_detail(
+                    access,
+                    mid,
+                    ver,
+                    str(payload["key"]),
+                    str(payload["value"]),
+                    now=now_val,
+                )
+                return {"ok": True, "updated": new_ver is not None, "version": new_ver}
+
+            if path == "/api/correct-summary":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                obs = _opt_float(payload.get("observed_at"))
+                new_ver = self.service.correct_summary(
+                    access,
+                    mid,
+                    ver,
+                    str(payload["summary"]),
+                    observed_at=obs,
+                    now=now_val,
+                )
+                return {
+                    "ok": True,
+                    "updated": new_ver is not None,
+                    "version": new_ver,
+                    "observed_preserved": obs is None and new_ver is not None,
+                }
+
+            if path == "/api/attest":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                ev_key = str(payload.get("evidence_key") or payload.get("evidence") or "evidence")
+                ok = self.service.attest(
+                    access,
+                    mid,
+                    ver,
+                    evidence_key=ev_key,
+                    observed_at=float(payload.get("observed_at", now_val)),
+                    now=now_val,
+                )
+                return {"ok": True, "attested": ok}
+
+            if path == "/api/adopt":
+                mid = str(payload["memory_id"])
+                ver = int(payload["version"])
+                ok = self.service.record_adoption(
+                    access, mid, ver, int(payload["point_id"]), now=now_val
+                )
+                return {"ok": True, "adopted": ok}
+
+            if path == "/api/forget":
+                mid = str(payload["memory_id"])
+                erase = bool(payload.get("erase_text", False))
+                ok = self.service.forget_memory(access, mid, now=now_val, erase_text=erase)
+                return {"ok": True, "forgotten": ok, "erase_text": erase}
+
+            if path == "/api/erase-point":
+                ok = self.service.erase_point_text(access, int(payload["point_id"]), now=now_val)
+                return {"ok": True, "erased": ok}
+
+            if path == "/api/decay":
+                only_proj = _opt_str(payload.get("only_project"))
+                only_sess = _opt_str(payload.get("only_session"))
+                actions = self.service.run_decay(
+                    access, now=now_val, project=only_proj, session=only_sess
+                )
+                return {
+                    "ok": True,
+                    "actions": [
+                        {"memory_id": m_id, "action": act, "target": tgt, "key": k}
+                        for m_id, act, tgt, k in actions
+                    ],
+                    "count": len(actions),
+                }
+
+            if path == "/api/audit":
+                mid_opt = _opt_str(payload.get("memory_id"))
+                pid_raw = payload.get("point_id")
+                pid_opt = int(pid_raw) if pid_raw not in (None, "") else None
+                if mid_opt is None and pid_opt is None:
+                    raise ValueError("audit requires memory_id or point_id")
+                db = _audit_connect(self.db_path)
+                try:
+                    out: dict[str, Any] = {"ok": True, "raw_owner_audit": True, "owner": access.owner}
+                    if mid_opt is not None:
+                        out["memory"] = _audit_memory(db, access, mid_opt)
+                    if pid_opt is not None:
+                        out["point"] = _audit_point(db, access, pid_opt)
+                    return out
+                finally:
+                    db.close()
+
+            if path == "/api/batch/export":
+                export_keys = tuple(str(k) for k in (payload.get("field_keys") or []))
+                mid_single = _opt_str(payload.get("memory_id"))
+                rows = export_memories(
+                    self.service,
+                    access,
+                    memory_ids=[mid_single] if mid_single else None,
+                    query=_opt_str(payload.get("query")),
+                    all_owner=bool(payload.get("all_owner", True)),
+                    field_keys=export_keys,
+                    include_details=bool(payload.get("include_details", True)),
+                    now=now_val,
+                )
+                jsonl_text = "\n".join(json.dumps(r, ensure_ascii=False) for r in rows)
+                return {"ok": True, "count": len(rows), "rows": rows, "jsonl": jsonl_text}
+
+            if path == "/api/batch/import":
+                jsonl_src = str(payload.get("jsonl") or "")
+                cont = bool(payload.get("continue_on_error", False))
+                results = import_jsonl(
+                    self.service,
+                    access,
+                    io.StringIO(jsonl_src),
+                    now=now_val,
+                    stop_on_error=not cont,
+                )
+                errs = [r for r in results if "error" in r]
+                return {
+                    "ok": True,
+                    "results": results,
+                    "errors": len(errs),
+                    "applied": len(results) - len(errs),
+                }
+
+            raise KeyError(f"Unknown endpoint: {path}")
+
+    def run_scenarios(self, scenario_id: str = "all", *, target: str = "isolated") -> dict[str, Any]:
+        """Run ReAct acceptance verification scenarios against isolated or live DB."""
+        valid = {"l1_search", "tickets", "evidence_arbitration", "staged_decay", "permissions_erase", "batch_roundtrip"}
+        selected = (
+            ["l1_search", "tickets", "evidence_arbitration", "staged_decay", "permissions_erase", "batch_roundtrip"]
+            if scenario_id == "all"
+            else [scenario_id]
+        )
+        for s in selected:
+            if s not in valid:
+                raise ValueError(f"Unknown scenario: {s}")
+
+        reports: list[dict[str, Any]] = []
+        for s in selected:
+            if target == "live":
+                svc = self.service
+                db_file = self.db_path
+                base_access = Access(self.owner, self.default_session, self.default_project, self.allowed_permissions)
+                prefix = f"{s}-{secrets.token_hex(2)}"
+                rep = _execute_single_scenario(s, svc, db_file, base_access, self.current_now, prefix=prefix)
+                if "final_now" in rep:
+                    self.current_now = float(rep["final_now"])
+                reports.append(rep)
+            else:
+                with tempfile.TemporaryDirectory(prefix=f"lm-scen-{s}-") as tmp:
+                    iso_db = Path(tmp) / "scenario.db"
+                    iso_svc = MemoryService(iso_db)
+                    iso_acc = Access("u", "s", "p", frozenset(DEFAULT_PERMS))
+                    reports.append(_execute_single_scenario(s, iso_svc, iso_db, iso_acc, float(100 * DAY), prefix=s))
+
+        all_passed = all(r["passed"] for r in reports)
+        return {"ok": True, "target": target, "all_passed": all_passed, "scenarios": reports}
+
+
+def _execute_single_scenario(
+    name: str,
+    svc: MemoryService,
+    db_path: Path,
+    access: Access,
+    t0: float,
+    *,
+    prefix: str,
+) -> dict[str, Any]:
+    steps: list[dict[str, Any]] = []
+
+    def step(thought: str, action: str, observation: str, passed: bool) -> None:
+        steps.append({
+            "thought": thought,
+            "action": action,
+            "observation": observation,
+            "passed": passed,
+        })
+        if not passed:
+            raise AssertionError(f"Scenario {name} failed at '{action}': {observation}")
+
+    final_now = t0
+
+    if name == "l1_search":
+        title = "剧本 1：摄入 → 巩固 → L3/L2/L1 分级检索与 L1 摘要剥离"
+        p_fresh = svc.record_point(access, "午餐吃什么", "隆江猪脚饭配卤蛋", source_key=f"{prefix}-fresh", now=t0)
+        adm_fresh = svc.consolidate(
+            access, p_fresh, Draft("猪脚饭 卤蛋 招牌套餐", f"{prefix}-f1"), admission_score=1.0, now=t0
+        )
+        step(
+            "录入高相关新鲜记忆，验证巩固创建成功并分配 memory_id",
+            "record_point + consolidate",
+            f"status={adm_fresh.status}, memory_id={adm_fresh.memory_id}",
+            adm_fresh.memory_id is not None,
+        )
+        p_weak = svc.record_point(access, "聚餐备选", "猪脚饭 烧鹅 叉烧 肠粉", source_key=f"{prefix}-weak", now=t0)
+        adm_weak = svc.consolidate(
+            access, p_weak, Draft("猪脚饭 烧鹅 叉烧 肠粉", f"{prefix}-f2"), admission_score=1.0, now=t0
+        )
+        # CJK unigrams+bigrams: 5/14 overlap ≈ 0.3571 (>=0.30); at +76d aged retention => score < 0.50 => L1!
+        t_aged = t0 + 76 * DAY
+        res = svc.search(access, "猪脚饭 奶茶 咖啡 柠檬", now=t_aged)
+        by_id = {h.memory_id: h for h in res.hits}
+        h_l1 = by_id.get(adm_weak.memory_id or "")
+        step(
+            "推进时钟至 +76d 并以弱重叠词检索触发 score < 0.50 的 L1 命中，验证 Hit.summary 被强制剥离为 None（I18）",
+            "search('猪脚饭 奶茶 咖啡 柠檬', now=started+76d)",
+            f"level={h_l1.level if h_l1 else None}, score={round(h_l1.score, 4) if h_l1 else None}, summary={h_l1.summary if h_l1 else 'MISS'}",
+            h_l1 is not None and h_l1.level == "L1" and h_l1.summary is None,
+        )
+        final_now = t_aged
+
+    elif name == "tickets":
+        title = "剧本 2：5 秒进程内详情票据签发、同位置兑现、跨会话拦截与版本失效"
+        pt = svc.record_point(access, "门店详情", "新港西路 135 号", source_key=f"{prefix}-pt", now=t0)
+        adm = svc.consolidate(
+            access,
+            pt,
+            Draft(
+                "中大猪脚饭门店信息",
+                f"{prefix}-fact",
+                details=(
+                    Detail("address", "地址", "新港西路 135 号", depth=1),
+                    Detail("secret_recipe", "秘方", "八角桂皮卤水", depth=6),
+                ),
+            ),
+            admission_score=1.0,
+            now=t0,
+        )
+        assert adm.memory_id is not None and adm.version is not None
+        cat_res = svc.field_catalog(access, "猪脚饭", adm.memory_id, adm.version, max_depth=3, now=t0)
+        assert cat_res is not None
+        _cat_search, token = cat_res
+        t_obj: Ticket = getattr(svc, "_tickets")[token]
+        step(
+            "以 max_depth=3 申请进程内详情票据，仅覆盖 depth<=3 的非永久字段",
+            "field_catalog(max_depth=3)",
+            f"ticket_keys={sorted(t_obj.keys)}",
+            sorted(t_obj.keys) == ["address"],
+        )
+        no_perm_same_loc = Access(access.owner, access.session, access.project, frozenset())
+        opened = svc.open_details(no_perm_same_loc, token, ["address"], now=t0)
+        denied_deep = svc.open_details(access, token, ["secret_recipe"], now=t0)
+        other_loc = Access(access.owner, f"{access.session}-other", access.project, frozenset())
+        denied_loc = svc.open_details(other_loc, token, ["address"], now=t0)
+        step(
+            "验证持票无需 read_pinned 即可读票面字段，但越界深度与跨 session 位置均被拦截（I20）",
+            "open_details(same_loc / secret_recipe / wrong_session)",
+            f"address={opened}, deep={denied_deep}, wrong_session={denied_loc}",
+            opened == {"address": "新港西路 135 号"} and denied_deep is None and denied_loc is None,
+        )
+        new_v = svc.confirm_memory(
+            access, adm.memory_id, adm.version, include_summary=False, field_keys=("address",), now=t0
+        )
+        void_after_bump = svc.open_details(access, token, ["address"], now=t0)
+        perm_val = svc.read_permanent_details(access, adm.memory_id, new_v or 2, ["address"], now=t0)
+        step(
+            "确认字段导致 version+1 后旧票立即失效（I22），永久字段改走 read_permanent_details 通道",
+            "confirm_memory(address) -> open_details(old_ticket) & read_permanent_details",
+            f"old_ticket={void_after_bump}, permanent_read={perm_val}",
+            void_after_bump is None and perm_val == {"address": "新港西路 135 号"},
+        )
+
+    elif name == "evidence_arbitration":
+        title = "剧本 3：冲突组裁决 — 已确认旧事实 vs 更新证据翻盘 vs 改摘要剥离证据"
+        ckey = f"{prefix}-hq-city"
+        p1 = svc.record_point(access, "总部在哪", "总部在广州", source_key=f"{prefix}-p1", now=t0)
+        m1 = svc.consolidate(
+            access, p1, Draft("总部城市 广州", f"{prefix}-fk1", canonical_key=ckey, observed_at=t0 - 10 * DAY),
+            admission_score=1.0, now=t0,
+        )
+        assert m1.memory_id is not None and m1.version is not None
+        v1_conf = svc.confirm_memory(access, m1.memory_id, m1.version, include_summary=True, now=t0)
+        p2 = svc.record_point(access, "总部搬迁", "总部搬到深圳", source_key=f"{prefix}-p2", now=t0 + 10)
+        m2 = svc.consolidate(
+            access, p2, Draft("总部城市 深圳", f"{prefix}-fk2", canonical_key=ckey, observed_at=t0 - 20 * DAY),
+            admission_score=1.0, now=t0 + 10,
+        )
+        assert m2.memory_id is not None and m2.version is not None
+        w_before = svc.search(access, "总部城市", now=t0 + 20).hits
+        step(
+            "晚摄入但 observed 更早且未确认的新记忆，不能仅凭摄入顺序覆盖已确认事实（I9）",
+            "search('总部城市') before attestation",
+            f"winner={w_before[0].summary if w_before else None}",
+            len(w_before) == 1 and w_before[0].memory_id == m1.memory_id and v1_conf == 2,
+        )
+        att_ok = svc.attest(
+            access, m2.memory_id, m2.version, evidence_key="gov-filing-2026", observed_at=t0 + 5, now=t0 + 20
+        )
+        w_after_att = svc.search(access, "总部城市", now=t0 + 20).hits
+        step(
+            "为未确认记忆挂上 verified_at 晚于确认赢家 state_time 的新证据后，新事实成功翻盘",
+            "attest(m2, observed_at=t0+5) -> search('总部城市')",
+            f"attested={att_ok}, winner={w_after_att[0].summary if w_after_att else None}",
+            att_ok and len(w_after_att) == 1 and w_after_att[0].memory_id == m2.memory_id,
+        )
+        v2_corr = svc.correct_summary(access, m2.memory_id, m2.version, "总部城市 深圳南山", now=t0 + 30)
+        w_after_edit = svc.search(access, "总部城市", now=t0 + 30).hits
+        step(
+            "调用 correct_summary 使 summary_revision+1，旧证据自动脱离，已确认的广州记忆重新胜出（I7/I8）",
+            "correct_summary(m2) -> search('总部城市')",
+            f"new_version={v2_corr}, winner={w_after_edit[0].summary if w_after_edit else None}",
+            v2_corr is not None and len(w_after_edit) == 1 and w_after_edit[0].memory_id == m1.memory_id,
+        )
+
+    elif name == "staged_decay":
+        title = "剧本 4：30 / 45 / 60 / 75 / 90 天分阶段衰减与永久字段防遗忘"
+        pt = svc.record_point(access, "项目档案", "五项配置", source_key=f"{prefix}-decay", now=t0)
+        adm = svc.consolidate(
+            access,
+            pt,
+            Draft(
+                f"衰减测试档案 {prefix}",
+                f"{prefix}-dfk",
+                details=(
+                    Detail("f1", "F1", "v1", depth=1),
+                    Detail("f2", "F2", "v2", depth=2),
+                    Detail("f3", "F3", "v3", depth=3),
+                    Detail("f4", "F4", "v4", depth=4),
+                    Detail("pinned_key", "Pinned", "keep-forever", depth=5),
+                ),
+            ),
+            admission_score=1.0,
+            now=t0,
+        )
+        assert adm.memory_id is not None and adm.version is not None
+        v_pin = svc.confirm_memory(
+            access, adm.memory_id, adm.version, include_summary=False, field_keys=("pinned_key",), now=t0
+        )
+        assert v_pin is not None
+        stage_counts: dict[int, int] = {}
+        for day_mark in (30, 45, 60, 75, 90):
+            acts = svc.run_decay(access, now=t0 + day_mark * DAY)
+            stage_counts[day_mark] = len([a for a in acts if a[0] == adm.memory_id])
+        step(
+            "依次推进 +30d/+45d/+60d/+75d/+90d 执行衰减，按深度逐步清理 4 个非永久字段并在 +90d 清空未确认摘要",
+            "run_decay at +30d, +45d, +60d, +75d, +90d",
+            f"per_stage_actions={stage_counts}",
+            stage_counts[30] >= 1 and stage_counts[75] >= 1 and stage_counts[90] >= 1,
+        )
+        live_90 = svc.get_memory(access, adm.memory_id, now=t0 + 91 * DAY)
+        pcat = svc.permanent_field_catalog(access, adm.memory_id, max_depth=10, now=t0 + 91 * DAY)
+        pval = (
+            svc.read_permanent_details(
+                access, adm.memory_id, pcat[0], ["pinned_key"], max_depth=10, now=t0 + 91 * DAY
+            )
+            if pcat is not None
+            else None
+        )
+        step(
+            "90 天后未确认摘要不可检索，但已确认永久字段仍可读且阻止记忆被 _forget（I17）",
+            "get_memory(+91d) & read_permanent_details('pinned_key', +91d)",
+            f"summary_live={live_90}, permanent_field={pval}",
+            live_90 is None and pval == {"pinned_key": "keep-forever"},
+        )
+        final_now = t0 + 91 * DAY
+
+    elif name == "permissions_erase":
+        title = "剧本 5：0.4.1 摘要权限锁、observed 保留与 0.4.2 forget --erase-text 物理擦除"
+        pt1 = svc.record_point(access, "机密口令", "明文保留对比", source_key=f"{prefix}-sec1", now=t0)
+        m1 = svc.consolidate(
+            access,
+            pt1,
+            Draft("受锁摘要A", f"{prefix}-sf1", permission="memory:confirm", observed_at=t0 - 3600),
+            admission_score=1.0,
+            now=t0,
+        )
+        assert m1.memory_id is not None and m1.version is not None
+        weak_acc = Access(
+            access.owner, access.session, access.project, frozenset({"memory:write", "memory:evidence", "memory:attest"})
+        )
+        denied_edit = svc.correct_summary(weak_acc, m1.memory_id, m1.version, "越权篡改", now=t0)
+        denied_att = svc.attest(weak_acc, m1.memory_id, m1.version, evidence_key="bad", observed_at=t0, now=t0)
+        step(
+            "缺少摘要 permission 的调用方无法执行 correct_summary 或 attest（0.4.1 I13）",
+            "correct_summary & attest without 'memory:confirm'",
+            f"correct_summary={denied_edit}, attest={denied_att}",
+            denied_edit is None and denied_att is False,
+        )
+        v_upd = svc.correct_summary(access, m1.memory_id, m1.version, "受锁摘要A（措辞微调）", now=t0)
+        db = _audit_connect(db_path)
+        try:
+            obs_after = db.execute("SELECT observed FROM memories WHERE id = ?", (m1.memory_id,)).fetchone()["observed"]
+        finally:
+            db.close()
+        step(
+            "持有权限改写摘要且省略 observed_at 时，原有业务观测时间被完整保留（0.4.1 I14）",
+            "correct_summary(observed_at=None) -> check SQLite observed",
+            f"new_version={v_upd}, preserved_observed={obs_after}",
+            v_upd == 2 and obs_after == int(t0 - 3600),
+        )
+        pt2 = svc.record_point(access, "敏感证件号", "440100XXXX", source_key=f"{prefix}-sec2", now=t0)
+        m2 = svc.consolidate(access, pt2, Draft("敏感摘要B", f"{prefix}-sf2"), admission_score=1.0, now=t0)
+        assert m2.memory_id is not None
+        svc.forget_memory(access, m1.memory_id, now=t0, erase_text=False)
+        svc.forget_memory(access, m2.memory_id, now=t0, erase_text=True)
+        db = _audit_connect(db_path)
+        try:
+            r1 = db.execute("SELECT question, answer, hidden FROM points WHERE id = ?", (pt1,)).fetchone()
+            r2 = db.execute("SELECT question, answer, hidden FROM points WHERE id = ?", (pt2,)).fetchone()
+        finally:
+            db.close()
+        step(
+            "对比默认 forget（隐藏+墓碑但保留原文）与 0.4.2 forget(erase_text=True)（同步清空磁盘原文）",
+            "forget(erase_text=False) vs forget(erase_text=True)",
+            f"default_has_text={bool(r1['answer'])}, erase_text_empty={r2['question'] == '' and r2['answer'] == ''}",
+            bool(r1["hidden"]) and bool(r1["answer"]) and bool(r2["hidden"]) and r2["question"] == "" and r2["answer"] == "",
+        )
+
+    else:
+        title = "剧本 6：JSONL 批处理占位符导入与无 Query 全量导出（get_memory 路径）"
+        ops_lines = "\n".join([
+            json.dumps({
+                "op": "record",
+                "question": "团队周会时间",
+                "answer": "每周三 15:00",
+                "source_key": f"{prefix}-meet",
+                "summary": "研发周会固定在每周三下午",
+                "fields": {"room": "A302", "host": "TechLead"},
+                "alias": "meet",
+                "now": t0,
+            }, ensure_ascii=False),
+            json.dumps({
+                "op": "confirm",
+                "memory_id": "$meet_memory_id",
+                "version": "$meet_version",
+                "fields": ["room"],
+                "fields_only": True,
+                "now": t0,
+            }, ensure_ascii=False),
+        ])
+        imp_rows = import_jsonl(svc, access, io.StringIO(ops_lines), now=t0)
+        imp_errs = [r for r in imp_rows if "error" in r]
+        step(
+            "通过 JSONL 导入执行 record + $meet_memory_id 占位符 confirm 链式事务",
+            "import_jsonl(record + confirm via $meet_memory_id)",
+            f"applied={len(imp_rows) - len(imp_errs)}, errors={len(imp_errs)}",
+            len(imp_errs) == 0 and len(imp_rows) == 2,
+        )
+        rows = export_memories(svc, access, all_owner=True, field_keys=("host",), now=t0)
+        target_mid = imp_rows[0]["admission"]["memory_id"]
+        matched = [r for r in rows if r.get("memory_id") == target_mid]
+        step(
+            "不传搜索词执行 --all-owner 导出，验证 0.4.2 get_memory(level='ID') 同时导出永久与非永久详情",
+            "export_memories(all_owner=True, query=None)",
+            f"level={matched[0].get('level') if matched else None}, perm={matched[0].get('permanent_fields') if matched else None}, soft={matched[0].get('fields') if matched else None}",
+            len(matched) == 1
+            and matched[0]["level"] == "ID"
+            and matched[0]["permanent_fields"] == {"room": "A302"}
+            and matched[0]["fields"] == {"host": "TechLead"},
+        )
+
+    return {
+        "scenario": name,
+        "title": title,
+        "passed": True,
+        "steps": steps,
+        "final_now": final_now,
+    }
+
+
+def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
+    class LayeredMemoryRequestHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _server_port(self) -> int:
+            addr = self.server.server_address
+            if isinstance(addr, tuple) and len(addr) >= 2:
+                return int(addr[1])
+            return 80
+
+        def _check_host_header(self) -> str | None:
+            hosts = self.headers.get_all("Host")
+            if not hosts or len(hosts) != 1:
+                return "Missing or duplicate Host header"
+            parsed = _parse_host_header(hosts[0])
+            if parsed is None:
+                return "Malformed Host header"
+            hostname, port = parsed
+            if hostname not in app.allowed_hosts:
+                return f"Disallowed Host header: {hostname}"
+            expected_port = self._server_port()
+            effective_port = 80 if port is None else port
+            if effective_port != expected_port:
+                return f"Disallowed Host port: {effective_port}"
+            return None
+
+        def _check_origin_and_fetch_site(self) -> str | None:
+            fetch_site = self.headers.get("Sec-Fetch-Site")
+            if fetch_site is not None:
+                norm_site = fetch_site.strip().lower()
+                if norm_site not in ("same-origin", "none"):
+                    return f"Disallowed Sec-Fetch-Site: {norm_site}"
+            origins = self.headers.get_all("Origin")
+            if origins:
+                if len(origins) != 1:
+                    return "Duplicate Origin headers"
+                raw_origin = origins[0].strip()
+                if raw_origin.lower() == "null":
+                    return "Disallowed null Origin"
+                parsed = urlparse(raw_origin)
+                if (
+                    parsed.scheme != "http"
+                    or parsed.hostname is None
+                    or parsed.username is not None
+                    or parsed.password is not None
+                    or parsed.path not in ("", "/")
+                    or parsed.query
+                    or parsed.fragment
+                ):
+                    return "Malformed or disallowed Origin header"
+                origin_host = parsed.hostname.lower()
+                origin_port = 80 if parsed.port is None else parsed.port
+                if origin_host not in app.allowed_hosts or origin_port != self._server_port():
+                    return f"Disallowed Origin: {raw_origin}"
+            return None
+
+        def _send_json(self, status: int, data: dict[str, Any]) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_html(self, status: int, html_text: str) -> None:
+            raw = html_text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_post_body(self) -> tuple[dict[str, Any] | None, tuple[int, str, str] | None]:
+            if self.headers.get("Transfer-Encoding") is not None:
+                return None, (HTTPStatus.BAD_REQUEST, "ContentLengthError", "Transfer-Encoding is not supported")
+            cl_headers = self.headers.get_all("Content-Length")
+            if not cl_headers:
+                length = 0
+            elif len(cl_headers) > 1:
+                return None, (HTTPStatus.BAD_REQUEST, "ContentLengthError", "Duplicate Content-Length headers")
+            else:
+                raw_cl = cl_headers[0].strip()
+                if not _DIGITS_RE.fullmatch(raw_cl):
+                    return None, (HTTPStatus.BAD_REQUEST, "ContentLengthError", f"Invalid Content-Length: {raw_cl!r}")
+                length = int(raw_cl)
+            if length > app.max_body_bytes:
+                return None, (
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    "PayloadTooLargeError",
+                    f"Request body exceeds max_body_bytes ({app.max_body_bytes})",
+                )
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                if not isinstance(payload, dict):
+                    raise ValueError("JSON body must be an object")
+                return payload, None
+            except Exception as exc:
+                return None, (HTTPStatus.BAD_REQUEST, "JSONError", f"Invalid JSON: {exc}")
+
+        def do_GET(self) -> None:  # noqa: N802
+            host_err = self._check_host_header()
+            if host_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                return
+
+            parsed = urlparse(self.path)
+            if parsed.path in ("/", "/index.html"):
+                self._send_html(HTTPStatus.OK, app.render_index_html())
+                return
+            if parsed.path == "/api/health":
+                self._send_json(HTTPStatus.OK, {"ok": True, "version": __version__})
+                return
+            if parsed.path == "/api/state":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                sess = qs.get("session", [None])[0]
+                proj = qs.get("project", ["__default__"])[0]
+                now_q = qs.get("now", [None])[0]
+                try:
+                    now_val = float(now_q) if now_q not in (None, "") else None
+                    self._send_json(HTTPStatus.OK, app.get_state(session=sess, project=proj, now=now_val))
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Not found: {parsed.path}"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            host_err = self._check_host_header()
+            if host_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                return
+
+            origin_err = self._check_origin_and_fetch_site()
+            if origin_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                return
+
+            if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                )
+                return
+
+            payload, body_err = self._read_post_body()
+            if body_err is not None or payload is None:
+                status, err_type, err_msg = body_err or (HTTPStatus.BAD_REQUEST, "JSONError", "Invalid body")
+                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type})
+                return
+
+            parsed = urlparse(self.path)
+            try:
+                res = app.dispatch_post(parsed.path, payload)
+                self._send_json(HTTPStatus.OK, res)
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+            except KeyError as exc:
+                status = HTTPStatus.NOT_FOUND if "Unknown endpoint" in str(exc) else HTTPStatus.BAD_REQUEST
+                self._send_json(status, {"ok": False, "error": str(exc), "type": "KeyError"})
+            except (ValueError, sqlite3.Error, AssertionError) as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                )
+
+    return LayeredMemoryRequestHandler
+
+
+def build_web_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="layered-memory-web",
+        description=(
+            "Opt-in local operator React Web Acceptance Console for layered-memory. "
+            "Constructs Access strictly server-side and binds to 127.0.0.1 by default."
+        ),
+    )
+    parser.add_argument("--db", type=Path, default=None, help="SQLite DB path (omit with --ephemeral for a temp scratch DB)")
+    parser.add_argument("--ephemeral", action="store_true", help="Create a temporary scratch SQLite DB and enable demo resets")
+    parser.add_argument("--allow-reset", action="store_true", help="Allow resetting the configured --db file from the UI")
+    parser.add_argument("--owner", default="operator", help="Trusted owner identity (default: operator)")
+    parser.add_argument("--session", default="s-main", help="Default session id (default: s-main)")
+    parser.add_argument("--project", default="p-default", help="Default project name (pass '' for None)")
+    parser.add_argument("--perm", action="append", default=[], help="Allowed operator permission (repeatable; default: full operator set)")
+    parser.add_argument("--now", type=float, default=float(100 * DAY), help="Initial simulated business clock in seconds")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765; pass 0 for random free port)")
+    parser.add_argument("--allow-remote", action="store_true", help="Explicitly allow binding to a non-loopback address")
+    parser.add_argument("--open-browser", action="store_true", help="Open the console URL in the default browser on startup")
+    parser.add_argument("--seed-demo", action="store_true", help="Pre-populate live DB with welcome demo memories on startup")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_web_parser()
+    args = parser.parse_args(argv)
+
+    if args.host not in LOOPBACK_HOSTS and not args.allow_remote:
+        parser.error(
+            f"Refusing to bind non-loopback host '{args.host}' without --allow-remote (see SECURITY.md)."
+        )
+
+    temp_ctx: tempfile.TemporaryDirectory[str] | None = None
+    if args.ephemeral or args.db is None:
+        temp_ctx = tempfile.TemporaryDirectory(prefix="lm-web-demo-")
+        db_path = Path(temp_ctx.name) / "acceptance_demo.db"
+        allow_reset = True
+    else:
+        db_path = args.db
+        allow_reset = bool(args.allow_reset)
+
+    perms = frozenset(args.perm) if args.perm else frozenset(DEFAULT_PERMS)
+    proj = args.project if args.project != "" else None
+    allowed_hosts = LOOPBACK_HOSTS | {_normalize_host_label(args.host)} if args.host not in ("0.0.0.0", "::") else LOOPBACK_HOSTS
+
+    try:
+        app = MemoryWebApp(
+            db_path,
+            owner=args.owner,
+            default_session=args.session,
+            default_project=proj,
+            allowed_permissions=perms,
+            initial_now=args.now,
+            allow_reset=allow_reset,
+            allowed_hosts=allowed_hosts,
+        )
+        if args.seed_demo:
+            app.run_scenarios("l1_search", target="live")
+            app.run_scenarios("tickets", target="live")
+
+        server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
+        actual_host, actual_port = server.server_address[0], server.server_address[1]
+        display_host = "127.0.0.1" if actual_host in ("127.0.0.1", "0.0.0.0") else str(actual_host)
+        url = f"http://{display_host}:{actual_port}/"
+        print(f"Layered Memory Web Acceptance Console v{__version__}")
+        print(f"  URL     : {url}")
+        print(f"  Database: {app.db_path}")
+        print(f"  Operator: owner={app.owner} session={app.default_session} project={app.default_project}")
+        print("Press Ctrl+C to stop.", flush=True)
+        if args.open_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nShutting down...")
+        finally:
+            server.server_close()
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

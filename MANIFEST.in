@@ -20,7 +20,7 @@ recursive-include examples *.md
 recursive-include scripts *.sh *.py
 recursive-include scripts *.md
 recursive-include tests *.py
-recursive-include src/layered_memory py.typed
+recursive-include src/layered_memory py.typed *.html
 global-exclude *.pyc __pycache__ .DS_Store
 prune .venv
 prune build

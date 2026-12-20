@@ -1,0 +1,1392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Layered Memory v0.4.2 — React 可视化验收控制台</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --bg-elev: #121931;
+      --card: #161f3d;
+      --card-hover: #1c274c;
+      --border: #273566;
+      --text: #e7ecff;
+      --muted: #95a4d6;
+      --primary: #5b8cff;
+      --primary-hover: #4679f6;
+      --success: #21c58b;
+      --warning: #f5a623;
+      --danger: #f25f6b;
+      --code-bg: #0d1328;
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      --radius: 12px;
+    }
+    [data-theme="light"] {
+      --bg: #f4f7fc;
+      --bg-elev: #ffffff;
+      --card: #ffffff;
+      --card-hover: #f8faff;
+      --border: #d9e2f2;
+      --text: #141c36;
+      --muted: #59678c;
+      --primary: #2f65f5;
+      --primary-hover: #1d52e0;
+      --success: #0f9d6c;
+      --warning: #d48308;
+      --danger: #dc3545;
+      --code-bg: #eef3fb;
+      --shadow: 0 8px 22px rgba(20, 28, 54, 0.07);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    code, pre, .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .app-shell { max-width: 1420px; margin: 0 auto; padding: 16px 20px 48px; }
+    .topbar {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      box-shadow: var(--shadow);
+      margin-bottom: 14px;
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .between { justify-content: space-between; }
+    .brand-title { font-size: 18px; font-weight: 700; letter-spacing: -0.01em; display: flex; align-items: center; gap: 8px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--code-bg); color: var(--muted);
+    }
+    .badge.ok { color: var(--success); border-color: rgba(33, 197, 139, 0.4); background: rgba(33, 197, 139, 0.1); }
+    .badge.warn { color: var(--warning); border-color: rgba(245, 166, 35, 0.4); background: rgba(245, 166, 35, 0.1); }
+    .badge.err { color: var(--danger); border-color: rgba(242, 95, 107, 0.4); background: rgba(242, 95, 107, 0.1); }
+    .badge.primary { color: var(--primary); border-color: rgba(91, 140, 255, 0.45); background: rgba(91, 140, 255, 0.12); }
+
+    .stats-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .stat-box {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 12px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+
+    .clock-bar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .tabs {
+      display: flex; gap: 6px; overflow-x: auto;
+      padding-bottom: 4px; margin-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      padding: 8px 14px;
+      border-radius: 9px 9px 0 0;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .tab-btn:hover { color: var(--text); background: var(--card); }
+    .tab-btn.active {
+      color: var(--primary);
+      background: var(--card);
+      border-color: var(--border);
+      border-bottom-color: var(--card);
+    }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1.35fr; gap: 16px; }
+    .grid-equal { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+    @media (max-width: 980px) {
+      .grid-2, .grid-equal { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .card h3 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .muted { color: var(--muted); font-size: 12.5px; }
+
+    button, .btn {
+      background: var(--bg-elev);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    button:hover:not(:disabled) { border-color: var(--primary); background: var(--card-hover); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    button.btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    button.btn-ok { background: rgba(33, 197, 139, 0.16); border-color: var(--success); color: var(--success); }
+    button.btn-danger { background: rgba(242, 95, 107, 0.15); border-color: var(--danger); color: var(--danger); }
+    button.btn-sm { padding: 4px 9px; font-size: 12px; }
+
+    input, select, textarea {
+      background: var(--code-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      width: 100%;
+    }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); }
+    label.field-lbl { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+    .mb-2 { margin-bottom: 8px; }
+    .mb-3 { margin-bottom: 12px; }
+    .mt-2 { margin-top: 8px; }
+    .mt-3 { margin-top: 12px; }
+
+    .perm-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px; font-size: 12px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--code-bg); color: var(--muted);
+      user-select: none;
+    }
+    .perm-chip.on {
+      border-color: var(--primary);
+      background: rgba(91, 140, 255, 0.16);
+      color: var(--text);
+    }
+
+    .mem-item {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .mem-item.forgotten { opacity: 0.62; border-style: dashed; }
+    .stage-dots { display: inline-flex; gap: 4px; align-items: center; }
+    .stage-dot {
+      font-size: 11px; padding: 1px 6px; border-radius: 5px;
+      border: 1px solid var(--border); color: var(--muted);
+    }
+    .stage-dot.done { border-color: var(--warning); color: var(--warning); background: rgba(245, 166, 35, 0.12); }
+
+    .progress-track {
+      width: 100%; height: 8px; background: var(--bg);
+      border-radius: 99px; overflow: hidden; margin: 8px 0;
+      border: 1px solid var(--border);
+    }
+    .progress-fill { height: 100%; background: var(--success); transition: width 0.08s linear; }
+    .progress-fill.expired { background: var(--danger); }
+
+    .step-box {
+      background: var(--code-bg);
+      border-left: 3px solid var(--success);
+      border-radius: 6px;
+      padding: 8px 11px;
+      margin-top: 8px;
+      font-size: 12.5px;
+    }
+    .step-box.fail { border-left-color: var(--danger); }
+    pre.json-view {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 12px;
+      overflow-x: auto;
+      max-height: 300px;
+      margin: 8px 0 0;
+    }
+    table.data-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    table.data-tbl th, table.data-tbl td {
+      text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border);
+    }
+    table.data-tbl th { color: var(--muted); font-weight: 600; }
+    .toast {
+      padding: 9px 14px; border-radius: 8px; margin-bottom: 12px;
+      border: 1px solid var(--border); font-size: 13px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .toast.err { border-color: var(--danger); background: rgba(242, 95, 107, 0.13); color: var(--danger); }
+    .toast.ok { border-color: var(--success); background: rgba(33, 197, 139, 0.12); color: var(--success); }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script id="lm-bootstrap" type="application/json">__LM_BOOTSTRAP_JSON__</script>
+  <script>
+  /* =========================================================================
+   * Zero-Dependency Micro-React Runtime (Functional Components + Hooks + VDOM)
+   * Works 100% offline/airgapped with zero Node.js or external CDN imports.
+   * ========================================================================= */
+  const MiniReact = (() => {
+    let rootComponent = null;
+    let rootContainer = null;
+    let hooks = [];
+    let hookCursor = 0;
+    let pendingEffects = [];
+    let renderScheduled = false;
+
+    function h(type, props, ...children) {
+      const flat = [];
+      const push = (arr) => {
+        for (const c of arr) {
+          if (Array.isArray(c)) push(c);
+          else if (c !== null && c !== undefined && c !== false && c !== true) {
+            flat.push(typeof c === "object" ? c : String(c));
+          }
+        }
+      };
+      push(children);
+      return { type, props: props || {}, children: flat };
+    }
+
+    function scheduleRender() {
+      if (renderScheduled) return;
+      renderScheduled = true;
+      queueMicrotask(commitRoot);
+    }
+
+    function useState(initial) {
+      const idx = hookCursor++;
+      if (hooks.length <= idx) {
+        hooks[idx] = typeof initial === "function" ? initial() : initial;
+      }
+      const setState = (next) => {
+        const val = typeof next === "function" ? next(hooks[idx]) : next;
+        if (!Object.is(val, hooks[idx])) {
+          hooks[idx] = val;
+          scheduleRender();
+        }
+      };
+      return [hooks[idx], setState];
+    }
+
+    function useEffect(effect, deps) {
+      const idx = hookCursor++;
+      const prev = hooks[idx];
+      let changed = true;
+      if (prev && deps && prev.deps && deps.length === prev.deps.length) {
+        changed = deps.some((d, i) => !Object.is(d, prev.deps[i]));
+      }
+      if (changed) {
+        hooks[idx] = { deps, cleanup: prev ? prev.cleanup : null };
+        pendingEffects.push(() => {
+          if (hooks[idx].cleanup) hooks[idx].cleanup();
+          const clean = effect();
+          hooks[idx].cleanup = typeof clean === "function" ? clean : null;
+        });
+      }
+    }
+
+    function expand(vnode) {
+      if (typeof vnode !== "object" || vnode === null) return vnode;
+      if (typeof vnode.type === "function") {
+        return expand(vnode.type({ ...vnode.props, children: vnode.children }));
+      }
+      return {
+        type: vnode.type,
+        props: vnode.props,
+        children: vnode.children.map(expand),
+      };
+    }
+
+    function applyProps(dom, nextProps, prevProps = {}) {
+      for (const k of Object.keys(prevProps)) {
+        if (!(k in nextProps)) {
+          if (k.startsWith("on") && typeof prevProps[k] === "function") {
+            dom.removeEventListener(k.slice(2).toLowerCase(), prevProps[k]);
+          } else if (k === "className") {
+            dom.className = "";
+          } else if (k !== "key" && k !== "children") {
+            dom.removeAttribute(k);
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(nextProps)) {
+        if (k === "key" || k === "children") continue;
+        if (Object.is(prevProps[k], v) && k !== "value" && k !== "checked") continue;
+        if (k.startsWith("on") && typeof v === "function") {
+          if (prevProps[k]) dom.removeEventListener(k.slice(2).toLowerCase(), prevProps[k]);
+          dom.addEventListener(k.slice(2).toLowerCase(), v);
+        } else if (k === "className") {
+          dom.className = v || "";
+        } else if (k === "style" && typeof v === "object" && v !== null) {
+          Object.assign(dom.style, v);
+        } else if (k === "value") {
+          if (dom.value !== String(v ?? "")) dom.value = String(v ?? "");
+        } else if (k === "checked") {
+          dom.checked = Boolean(v);
+        } else if (k === "disabled") {
+          dom.disabled = Boolean(v);
+        } else if (v !== false && v !== null && v !== undefined) {
+          dom.setAttribute(k, v === true ? "" : String(v));
+        } else {
+          dom.removeAttribute(k);
+        }
+      }
+    }
+
+    function patch(parent, dom, nextV, prevV) {
+      if (nextV === undefined || nextV === null) {
+        if (dom) parent.removeChild(dom);
+        return null;
+      }
+      if (typeof nextV === "string") {
+        if (dom && dom.nodeType === Node.TEXT_NODE) {
+          if (dom.nodeValue !== nextV) dom.nodeValue = nextV;
+          return dom;
+        }
+        const txt = document.createTextNode(nextV);
+        if (dom) parent.replaceChild(txt, dom);
+        else parent.appendChild(txt);
+        return txt;
+      }
+      if (!dom || dom.nodeType !== Node.ELEMENT_NODE || !prevV || typeof prevV === "string" || prevV.type !== nextV.type) {
+        const el = document.createElement(nextV.type);
+        applyProps(el, nextV.props, {});
+        for (const ch of nextV.children) patch(el, null, ch, null);
+        if (dom) parent.replaceChild(el, dom);
+        else parent.appendChild(el);
+        return el;
+      }
+      applyProps(dom, nextV.props, prevV.props);
+      const maxLen = Math.max(nextV.children.length, prevV.children.length);
+      const childNodes = Array.from(dom.childNodes);
+      for (let i = 0; i < maxLen; i++) {
+        patch(dom, childNodes[i] || null, nextV.children[i], prevV.children[i]);
+      }
+      return dom;
+    }
+
+    let prevTree = null;
+    let rootDom = null;
+
+    function commitRoot() {
+      renderScheduled = false;
+      hookCursor = 0;
+      const rawTree = h(rootComponent, {});
+      const nextTree = expand(rawTree);
+      rootDom = patch(rootContainer, rootDom, nextTree, prevTree);
+      prevTree = nextTree;
+      const effects = pendingEffects.slice();
+      pendingEffects = [];
+      for (const fn of effects) fn();
+    }
+
+    function render(Component, container) {
+      rootComponent = Component;
+      rootContainer = container;
+      commitRoot();
+    }
+
+    return { h, useState, useEffect, render };
+  })();
+
+  const { h, useState, useEffect, render } = MiniReact;
+  const BOOT = JSON.parse(document.getElementById("lm-bootstrap").textContent);
+
+  const SCENARIO_META = [
+    {
+      id: "l1_search",
+      title: "剧本 1：分级检索与 L1 摘要强制剥离 (I18)",
+      desc: "验证新鲜高分命中 L3 交付摘要，而老化+弱重叠命中 L1（score < 0.50）保留 ID/分数但将 summary 强制置为 null。",
+    },
+    {
+      id: "tickets",
+      title: "剧本 2：5 秒进程内详情票据生命周期 (I20-I22)",
+      desc: "验证 max_depth 过滤、同位置无 read_pinned 兑现、跨 session 拦截，以及 confirm 升版使旧票立即作废。",
+    },
+    {
+      id: "evidence_arbitration",
+      title: "剧本 3：证据冲突裁决与 summary_revision 解耦 (I7-I9)",
+      desc: "同一 canonical_key 下：已确认事实抵御无证据晚摄入；挂上更晚 attest 证据后新事实翻盘；改摘要后旧证据自动剥离。",
+    },
+    {
+      id: "staged_decay",
+      title: "剧本 4：30/45/60/75/90 天分阶段衰减与永久字段保护 (I17/I19)",
+      desc: "推进时钟验证 5 阶段非永久字段裁剪、90 天未确认摘要清空，以及存活永久字段阻止记忆被 _forget。",
+    },
+    {
+      id: "permissions_erase",
+      title: "剧本 5：0.4.1 摘要权限锁、observed 保留与 0.4.2 物理擦除 (I13/I14)",
+      desc: "验证缺权篡改/作证被拒、省略 observed_at 保留原观测时间，以及默认 forget 留原文 vs --erase-text 清空磁盘明文。",
+    },
+    {
+      id: "batch_roundtrip",
+      title: "剧本 6：JSONL 批处理占位符导入与 get_memory 全量导出",
+      desc: "验证 $alias_memory_id 链式 JSONL 事务导入，以及无搜索词 --all-owner 通过 0.4.2 get_memory(level='ID') 导出。",
+    },
+  ];
+
+  /* ======================= Child Functional Components ======================= */
+
+  function TopHeaderBar({ state, theme, onToggleTheme, showPermSim, onTogglePermSim, activePerms }) {
+    const stats = (state && state.stats) || {};
+    return h("div", { className: "topbar" },
+      h("div", { className: "row between" },
+        h("div", { className: "brand-title" },
+          "Layered Memory 验收控制台",
+          h("span", { className: "badge primary" }, `v${BOOT.version} · Schema v4`),
+          h("span", { className: "badge ok" }, "Access 服务端可信构造"),
+          h("span", { className: "badge mono" }, BOOT.db_path.split(/[\\/]/).slice(-2).join("/"))
+        ),
+        h("div", { className: "row" },
+          h("button", { className: "btn-sm", onClick: onTogglePermSim },
+            showPermSim ? "收起权限沙箱" : `调用方权限模拟 (${activePerms.length}/${BOOT.allowed_permissions.length})`
+          ),
+          h("button", { className: "btn-sm", onClick: onToggleTheme },
+            theme === "dark" ? "浅色主题" : "深色主题"
+          )
+        )
+      ),
+      h("div", { className: "stats-strip" },
+        h("div", { className: "stat-box" },
+          h("div", { className: "stat-label" }, "活跃长期记忆"),
+          h("div", { className: "stat-val" }, String(stats.active_memories ?? 0))
+        ),
+        h("div", { className: "stat-box" },
+          h("div", { className: "stat-label" }, "已钉永久 (Permanent)"),
+          h("div", { className: "stat-val" }, String(stats.permanent_memories ?? 0))
+        ),
+        h("div", { className: "stat-box" },
+          h("div", { className: "stat-label" }, "已逻辑遗忘"),
+          h("div", { className: "stat-val" }, String(stats.forgotten_memories ?? 0))
+        ),
+        h("div", { className: "stat-box" },
+          h("div", { className: "stat-label" }, "对话观测点 (Points)"),
+          h("div", { className: "stat-val" }, String(stats.total_points ?? 0))
+        ),
+        h("div", { className: "stat-box" },
+          h("div", { className: "stat-label" }, "防重放墓碑 (Tombstones)"),
+          h("div", { className: "stat-val" }, String(stats.tombstones ?? 0))
+        ),
+        h("div", { className: "stat-box" },
+          h("div", { className: "stat-label" }, "进程内票据池 (_tickets)"),
+          h("div", { className: "stat-val" }, String(stats.in_process_tickets ?? 0))
+        )
+      )
+    );
+  }
+
+  function ClockAndContextBar({ nowSec, onShiftDays, onResetDemo, session, setSession, project, setProject, onRefresh }) {
+    const dayIdx = (nowSec / BOOT.day_seconds).toFixed(2);
+    return h("div", { className: "clock-bar" },
+      h("div", { className: "row" },
+        h("span", { className: "badge primary mono" }, `业务时钟 now = ${Math.round(nowSec)}s (Day ${dayIdx})`),
+        h("button", { className: "btn-sm", onClick: () => onShiftDays(1) }, "+1d"),
+        h("button", { className: "btn-sm", onClick: () => onShiftDays(15) }, "+15d"),
+        h("button", { className: "btn-sm", onClick: () => onShiftDays(30) }, "+30d"),
+        h("button", { className: "btn-sm", onClick: () => onShiftDays(45) }, "+45d"),
+        h("button", { className: "btn-sm", onClick: () => onShiftDays(75) }, "+75d"),
+        h("button", { className: "btn-sm", onClick: () => onShiftDays(90) }, "+90d")
+      ),
+      h("div", { className: "row" },
+        h("span", { className: "badge" }, `Owner(锁定): ${BOOT.owner}`),
+        h("input", {
+          style: { width: "110px" },
+          value: session,
+          placeholder: "session",
+          onInput: (e) => setSession(e.target.value),
+        }),
+        h("input", {
+          style: { width: "110px" },
+          value: project,
+          placeholder: "project (空=None)",
+          onInput: (e) => setProject(e.target.value),
+        }),
+        h("button", { className: "btn-sm", onClick: onRefresh }, "刷新状态"),
+        BOOT.allow_reset
+          ? h("button", { className: "btn-sm btn-danger", onClick: onResetDemo }, "重置演示库")
+          : null
+      )
+    );
+  }
+
+  function PermissionSimulator({ activePerms, setActivePerms }) {
+    const toggle = (p) => {
+      if (activePerms.includes(p)) setActivePerms(activePerms.filter((x) => x !== p));
+      else setActivePerms([...activePerms, p]);
+    };
+    return h("div", { className: "card mb-3" },
+      h("div", { className: "row between mb-2" },
+        h("strong", {}, "受限调用方权限子集模拟器（服务端严格执行 effective = operator_allowed ∩ subset）"),
+        h("div", { className: "row" },
+          h("button", { className: "btn-sm", onClick: () => setActivePerms([...BOOT.allowed_permissions]) }, "恢复全套权限"),
+          h("button", { className: "btn-sm", onClick: () => setActivePerms(["memory:write", "conversation:write"]) }, "仅普通写入（无 confirm/read_pinned）"),
+          h("button", { className: "btn-sm", onClick: () => setActivePerms([]) }, "零权限调用方（测试公开检索/持票兑现）")
+        )
+      ),
+      h("div", { className: "row" },
+        BOOT.allowed_permissions.map((p) =>
+          h("span", {
+            key: p,
+            className: `perm-chip mono ${activePerms.includes(p) ? "on" : ""}`,
+            onClick: () => toggle(p),
+          }, activePerms.includes(p) ? `✓ ${p}` : `○ ${p}`)
+        )
+      )
+    );
+  }
+
+  function TicketCountdownCard({ ticketState, onRedeem, onClear }) {
+    const [remainMs, setRemainMs] = useState(0);
+    useEffect(() => {
+      if (!ticketState || !ticketState.token) return;
+      const update = () => {
+        const left = Math.max(0, ticketState.localDeadlineMs - Date.now());
+        setRemainMs(left);
+      };
+      update();
+      const timer = setInterval(update, 80);
+      return () => clearInterval(timer);
+    }, [ticketState ? ticketState.token : null]);
+
+    if (!ticketState || !ticketState.token) {
+      return h("div", { className: "card" },
+        h("h3", {}, "5 秒进程内详情票据保险箱 (Monotonic Ticket Vault)"),
+        h("div", { className: "muted" }, "在“摄入与记忆总览”或检索结果中点击任意记忆的「签发 5s 详情票」，即可在此观察 5.0 秒单调时钟倒计时并测试同进程持票兑现与过期驱逐。")
+      );
+    }
+
+    const pct = Math.min(100, (remainMs / 5000) * 100);
+    const expired = remainMs <= 0;
+    return h("div", { className: "card" },
+      h("h3", {},
+        "5 秒进程内详情票据保险箱",
+        h("span", { className: `badge ${expired ? "err" : "ok"}` },
+          expired ? "已超 5.0s（下次查找将触发驱逐）" : `有效倒计时 ${(remainMs / 1000).toFixed(2)}s`
+        )
+      ),
+      h("div", { className: "progress-track" },
+        h("div", {
+          className: `progress-fill ${expired ? "expired" : ""}`,
+          style: { width: `${pct}%` },
+        })
+      ),
+      h("div", { className: "muted mono mb-2" },
+        `memory_id=${ticketState.memory_id.slice(0, 12)}… | v=${ticketState.version} | token=${ticketState.token.slice(0, 18)}…`
+      ),
+      h("div", { className: "mb-2" },
+        "票面可见非永久字段：",
+        ticketState.ticket_keys.length
+          ? ticketState.ticket_keys.map((k) => h("span", { key: k, className: "badge primary mono", style: { marginRight: "6px" } }, k))
+          : h("span", { className: "muted" }, "（无非永久字段 — 已永久字段请走下方永久直读通道）")
+      ),
+      h("div", { className: "row" },
+        h("button", {
+          className: "btn-primary btn-sm",
+          disabled: ticketState.ticket_keys.length === 0,
+          onClick: () => onRedeem(ticketState.token, ticketState.ticket_keys),
+        }, expired ? "尝试兑现已过期票据（验证返回 null 并驱逐）" : "立即持票兑现非永久字段 (open_details)"),
+        h("button", { className: "btn-sm", onClick: onClear }, "清除卡片")
+      ),
+      ticketState.lastRedeem !== undefined
+        ? h("pre", { className: "json-view" }, JSON.stringify(ticketState.lastRedeem, null, 2))
+        : null
+    );
+  }
+
+  /* =============================== Root App =============================== */
+
+  function App() {
+    const [theme, setTheme] = useState("dark");
+    const [activeTab, setActiveTab] = useState("scenarios");
+    const [state, setState] = useState(null);
+    const [nowSec, setNowSec] = useState(BOOT.initial_now);
+    const [session, setSession] = useState(BOOT.default_session);
+    const [project, setProject] = useState(BOOT.default_project || "");
+    const [activePerms, setActivePerms] = useState([...BOOT.allowed_permissions]);
+    const [showPermSim, setShowPermSim] = useState(false);
+    const [banner, setBanner] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const [traceLog, setTraceLog] = useState([]);
+
+    // Scenario state
+    const [scenarioReports, setScenarioReports] = useState({});
+    // Intake form state
+    const [recQuestion, setRecQuestion] = useState("午餐常去哪家店？");
+    const [recAnswer, setRecAnswer] = useState("新港西路隆江猪脚饭");
+    const [recSourceKey, setRecSourceKey] = useState("meal-lunch-1");
+    const [recSummary, setRecSummary] = useState("午餐偏好：隆江猪脚饭");
+    const [recScope, setRecScope] = useState("user");
+    const [recKind, setRecKind] = useState("fact");
+    const [recCanonical, setRecCanonical] = useState("lunch_spot");
+    const [recPerm, setRecPerm] = useState("");
+    const [recFieldsText, setRecFieldsText] = useState("address=新港西路135号:1\nphone=020-88886666:3");
+
+    // Search & Ticket state
+    const [searchQuery, setSearchQuery] = useState("猪脚饭");
+    const [searchResult, setSearchResult] = useState(null);
+    const [ticketState, setTicketState] = useState(null);
+    const [permReadResult, setPermReadResult] = useState(null);
+
+    // Decay state
+    const [onlyProject, setOnlyProject] = useState("");
+    const [onlySession, setOnlySession] = useState("");
+    const [decayResult, setDecayResult] = useState(null);
+
+    // Audit & Batch state
+    const [auditData, setAuditData] = useState(null);
+    const [batchJsonl, setBatchJsonl] = useState(
+      JSON.stringify({
+        op: "record",
+        question: "值班告警群",
+        answer: "oncall-sec-room",
+        source_key: "batch-oncall-1",
+        summary: "安全值班群为 oncall-sec-room",
+        fields: { channel: "#sec-oncall", sla: "15m" },
+        alias: "oc"
+      }) + "\n" +
+      JSON.stringify({
+        op: "confirm",
+        memory_id: "$oc_memory_id",
+        version: "$oc_version",
+        fields: ["sla"],
+        fields_only: true
+      })
+    );
+    const [batchOutput, setBatchOutput] = useState(null);
+
+    useEffect(() => {
+      document.documentElement.setAttribute("data-theme", theme);
+    }, [theme]);
+
+    const pushTrace = (thought, endpoint, status, summary) => {
+      setTraceLog((prev) => [
+        { ts: new Date().toLocaleTimeString(), thought, endpoint, status, summary },
+        ...prev.slice(0, 24),
+      ]);
+    };
+
+    const refreshState = async (overrideNow = null) => {
+      const qs = new URLSearchParams({
+        session,
+        project,
+      });
+      if (overrideNow !== null) {
+        qs.set("now", String(overrideNow));
+      }
+      const resp = await fetch(`/api/state?${qs.toString()}`, {
+        headers: {
+          "X-LM-Operator-Token": BOOT.operator_token,
+        },
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        setState(data);
+        setNowSec(data.now);
+      }
+      return data;
+    };
+
+    useEffect(() => {
+      refreshState();
+    }, []);
+
+    const callPost = async (endpoint, body, thoughtDesc) => {
+      setBusy(true);
+      setBanner(null);
+      try {
+        const fullBody = {
+          session,
+          project: project === "" ? null : project,
+          active_permissions: activePerms,
+          now: nowSec,
+          ...body,
+        };
+        const resp = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-LM-Operator-Token": BOOT.operator_token,
+          },
+          body: JSON.stringify(fullBody),
+        });
+        const data = await resp.json();
+        pushTrace(thoughtDesc, `POST ${endpoint}`, resp.status, data.ok ? "OK" : (data.error || "ERROR"));
+        if (!resp.ok || !data.ok) {
+          setBanner({ type: "err", msg: `[${data.type || resp.status}] ${data.error || "操作未通过"}` });
+          return null;
+        }
+        await refreshState(data.now !== undefined ? data.now : null);
+        return data;
+      } catch (err) {
+        setBanner({ type: "err", msg: String(err) });
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const shiftDays = async (days) => {
+      const nextNow = nowSec + days * BOOT.day_seconds;
+      setNowSec(nextNow);
+      await callPost("/api/clock", { now: nextNow }, `推进模拟业务时钟 +${days} 天`);
+    };
+
+    const handleResetDemo = async () => {
+      const res = await callPost("/api/reset-demo", { now: 100 * BOOT.day_seconds }, "重置演示数据库到初始基线");
+      if (res) {
+        setTicketState(null);
+        setSearchResult(null);
+        setDecayResult(null);
+        setAuditData(null);
+        setBanner({ type: "ok", msg: "演示 SQLite 数据库已重置为干净的 Schema v4 初始状态。" });
+      }
+    };
+
+    const runScenario = async (scenarioId, target) => {
+      const res = await callPost(
+        "/api/scenarios/run",
+        { scenario: scenarioId, target },
+        `执行 ReAct 验收剧本 (${scenarioId}, target=${target})`
+      );
+      if (res && res.scenarios) {
+        const nextMap = { ...scenarioReports };
+        for (const rep of res.scenarios) {
+          nextMap[rep.scenario] = rep;
+        }
+        setScenarioReports(nextMap);
+        setBanner({
+          type: res.all_passed ? "ok" : "err",
+          msg: target === "live"
+            ? `已在当前实时库执行「${res.scenarios.map((s) => s.title).join("、")}」并注入真实记忆数据，可切换标签页亲自查验！`
+            : `已完成 ${res.scenarios.length} 项隔离库自动化验收，全部断言 PASS！`,
+        });
+      }
+    };
+
+    const submitRecord = async () => {
+      const details = [];
+      for (const line of recFieldsText.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const eq = trimmed.indexOf("=");
+        if (eq < 1) continue;
+        const key = trimmed.slice(0, eq).trim();
+        const rest = trimmed.slice(eq + 1).trim();
+        const colon = rest.lastIndexOf(":");
+        let value = rest;
+        let depth = 1;
+        if (colon > 0 && /^\d+$/.test(rest.slice(colon + 1))) {
+          value = rest.slice(0, colon);
+          depth = parseInt(rest.slice(colon + 1), 10);
+        }
+        details.push({ key, label: key, value, depth });
+      }
+      const res = await callPost("/api/record", {
+        question: recQuestion,
+        answer: recAnswer,
+        source_key: recSourceKey,
+        summary: recSummary,
+        scope: recScope,
+        kind: recKind,
+        canonical_key: recCanonical || null,
+        permission: recPerm || null,
+        details,
+      }, "录入观测点并巩固为长期记忆");
+      if (res) {
+        setRecSourceKey(`src-${Math.random().toString(36).slice(2, 7)}`);
+        setBanner({
+          type: "ok",
+          msg: `写入成功：point_id=${res.point_id}` + (res.admission ? `, memory_id=${res.admission.memory_id} (status=${res.admission.status})` : ""),
+        });
+      }
+    };
+
+    const issueTicket = async (mem) => {
+      const res = await callPost("/api/catalog", {
+        memory_id: mem.id,
+        version: mem.version,
+        query: mem.raw_summary || "",
+        max_depth: 10,
+      }, `为记忆 ${mem.id.slice(0, 8)} 签发 5s 进程内详情票据`);
+      if (res) {
+        if (!res.token) {
+          setBanner({ type: "err", msg: "签发票据未命中（摘要已过期/非活跃、版本不匹配或缺少权限）。" });
+        } else {
+          setTicketState({
+            memory_id: mem.id,
+            version: mem.version,
+            token: res.token,
+            ticket_keys: res.ticket_keys || [],
+            permanent_version: res.permanent_version,
+            permanent_fields: res.permanent_fields || [],
+            localDeadlineMs: Date.now() + 5000,
+            lastRedeem: undefined,
+          });
+          setActiveTab("search");
+          setBanner({ type: "ok", msg: "已签发 5.0 秒单调时钟详情票据！请在倒计时结束前或结束后点击兑现观察差异。" });
+        }
+      }
+    };
+
+    const redeemTicket = async (token, keys) => {
+      const res = await callPost("/api/open-details", { token, keys }, "持进程内票据调用 open_details 兑现非永久字段");
+      if (res) {
+        setTicketState((prev) => prev ? { ...prev, lastRedeem: res } : null);
+      }
+    };
+
+    const readPermanent = async (mem) => {
+      const pKeys = (mem.fields_meta || []).filter((f) => f.permanent && !f.deleted).map((f) => f.key);
+      if (!pKeys.length) {
+        setBanner({ type: "err", msg: "该记忆暂无已确认永久的存活字段（请先点击「确认永久」）。" });
+        return;
+      }
+      const res = await callPost("/api/read-permanent", {
+        memory_id: mem.id,
+        version: mem.version,
+        keys: pKeys,
+        max_depth: 10,
+      }, `通过 read_permanent_details 读取永久字段 (${pKeys.join(",")})`);
+      if (res) {
+        setPermReadResult({ memory_id: mem.id, values: res.values });
+        setActiveTab("search");
+      }
+    };
+
+    const confirmMem = async (mem, fieldsOnly = false) => {
+      const liveSoftKeys = (mem.fields_meta || []).filter((f) => !f.permanent && !f.deleted).map((f) => f.key);
+      const res = await callPost("/api/confirm", {
+        memory_id: mem.id,
+        version: mem.version,
+        keys: liveSoftKeys,
+        include_summary: !fieldsOnly,
+      }, fieldsOnly ? "仅确认非永久字段为 permanent" : "确认记忆摘要与全部存活字段为 permanent");
+      if (res) {
+        setBanner({
+          type: res.confirmed ? "ok" : "err",
+          msg: res.confirmed ? `确认成功，新版本号 v=${res.version}` : "确认未生效（可能已过期、版本冲突或缺少 memory:confirm）",
+        });
+      }
+    };
+
+    const attestMem = async (mem) => {
+      const res = await callPost("/api/attest", {
+        memory_id: mem.id,
+        version: mem.version,
+        evidence_key: `verified-doc-${Date.now()}`,
+        observed_at: nowSec,
+      }, `在当前 summary_revision=${mem.summary_revision} 上挂载新证据`);
+      if (res) {
+        setBanner({
+          type: res.attested ? "ok" : "err",
+          msg: res.attested ? `证据挂载成功（绑定 summary_revision=${mem.summary_revision}）` : "作证被拒绝（请检查摘要权限或 memory:evidence + memory:attest）",
+        });
+      }
+    };
+
+    const forgetMem = async (mem, eraseText) => {
+      const res = await callPost("/api/forget", {
+        memory_id: mem.id,
+        erase_text: eraseText,
+      }, eraseText ? "逻辑遗忘并物理擦除来源 Point 文本 (--erase-text)" : "默认逻辑遗忘（隐藏并写墓碑，保留来源文本）");
+      if (res) {
+        setBanner({
+          type: res.forgotten ? "ok" : "err",
+          msg: res.forgotten
+            ? (eraseText ? "已遗忘并同步清空磁盘 Point 原文（可在审计页核验）！" : "已遗忘并写入防重放墓碑，默认保留原始 Point 文本（可在审计页对比）！")
+            : "遗忘未生效（作用域不匹配或已遗忘）",
+        });
+      }
+    };
+
+    const inspectAudit = async (memoryId, pointId = null) => {
+      const res = await callPost("/api/audit", { memory_id: memoryId, point_id: pointId }, "执行 Owner 级只读 SQLite 底层审计");
+      if (res) {
+        setAuditData(res);
+        setActiveTab("audit");
+      }
+    };
+
+    const memories = (state && state.memories) || [];
+    const points = (state && state.points) || [];
+
+    return h("div", { className: "app-shell" },
+      h(TopHeaderBar, {
+        state,
+        theme,
+        onToggleTheme: () => setTheme(theme === "dark" ? "light" : "dark"),
+        showPermSim,
+        onTogglePermSim: () => setShowPermSim(!showPermSim),
+        activePerms,
+      }),
+      h(ClockAndContextBar, {
+        nowSec,
+        onShiftDays: shiftDays,
+        onResetDemo: handleResetDemo,
+        session,
+        setSession,
+        project,
+        setProject,
+        onRefresh: () => refreshState(),
+      }),
+      showPermSim ? h(PermissionSimulator, { activePerms, setActivePerms }) : null,
+      banner
+        ? h("div", { className: `toast ${banner.type}` },
+            h("span", {}, banner.msg),
+            h("button", { className: "btn-sm", onClick: () => setBanner(null) }, "关闭")
+          )
+        : null,
+
+      /* Navigation Tabs */
+      h("div", { className: "tabs" },
+        [
+          ["scenarios", "1. 一键验收剧本 (6 大契约)"],
+          ["intake", `2. 摄入与记忆总览 (${memories.length})`],
+          ["search", "3. 分级检索与 5s 票据保险箱"],
+          ["decay", "4. 30-90 天衰减实验室"],
+          ["audit", "5. 底层 SQLite 审计与 JSONL 批处理"],
+        ].map(([id, label]) =>
+          h("button", {
+            key: id,
+            className: `tab-btn ${activeTab === id ? "active" : ""}`,
+            onClick: () => setActiveTab(id),
+          }, label)
+        )
+      ),
+
+      /* TAB 1: Guided ReAct Acceptance Scenarios */
+      activeTab === "scenarios"
+        ? h("div", {},
+            h("div", { className: "card mb-3" },
+              h("div", { className: "row between" },
+                h("div", {},
+                  h("strong", { style: { fontSize: "15.5px" } }, "ReAct (Thought → Action → Observation) 自动化契约验收台"),
+                  h("div", { className: "muted" }, "既可在独立临时库一键跑通全部 6 大核心语义断言，也可将任意剧本注入当前实时 SQLite 库后切到其他标签页亲自查验。")
+                ),
+                h("div", { className: "row" },
+                  h("button", {
+                    className: "btn-primary",
+                    disabled: busy,
+                    onClick: () => runScenario("all", "isolated"),
+                  }, "一键核验全部 6 大剧本（隔离库）"),
+                  h("button", {
+                    className: "btn-ok",
+                    disabled: busy,
+                    onClick: () => runScenario("all", "live"),
+                  }, "全部注入当前实时库以便手动查验")
+                )
+              )
+            ),
+            h("div", { className: "grid-3" },
+              SCENARIO_META.map((sc) => {
+                const rep = scenarioReports[sc.id];
+                return h("div", { key: sc.id, className: "card" },
+                  h("h3", {},
+                    h("span", {}, sc.title),
+                    rep ? h("span", { className: `badge ${rep.passed ? "ok" : "err"}` }, rep.passed ? "PASS" : "FAIL") : null
+                  ),
+                  h("div", { className: "muted mb-3" }, sc.desc),
+                  h("div", { className: "row" },
+                    h("button", {
+                      className: "btn-sm",
+                      disabled: busy,
+                      onClick: () => runScenario(sc.id, "isolated"),
+                    }, "隔离核验"),
+                    h("button", {
+                      className: "btn-sm btn-primary",
+                      disabled: busy,
+                      onClick: () => runScenario(sc.id, "live"),
+                    }, "在实时库运行并注入")
+                  ),
+                  rep
+                    ? h("div", { className: "mt-2" },
+                        rep.steps.map((st, idx) =>
+                          h("div", { key: idx, className: `step-box ${st.passed ? "" : "fail"}` },
+                            h("div", {}, h("strong", {}, `Thought ${idx + 1}: `), st.thought),
+                            h("div", { className: "mono muted" }, `Action: ${st.action}`),
+                            h("div", { className: "mono" }, `Observation: ${st.observation}`)
+                          )
+                        )
+                      )
+                    : null
+                );
+              })
+            )
+          )
+        : null,
+
+      /* TAB 2: Intake & Memory Explorer */
+      activeTab === "intake"
+        ? h("div", { className: "grid-2" },
+            h("div", { className: "card" },
+              h("h3", {}, "录入对话观测点并巩固记忆 (Record & Consolidate)"),
+              h("div", { className: "form-grid" },
+                h("div", {},
+                  h("label", { className: "field-lbl" }, "来源唯一键 (source_key，防重放)"),
+                  h("input", { value: recSourceKey, onInput: (e) => setRecSourceKey(e.target.value) })
+                ),
+                h("div", {},
+                  h("label", { className: "field-lbl" }, "冲突裁决组键 (canonical_key，可选)"),
+                  h("input", { value: recCanonical, onInput: (e) => setRecCanonical(e.target.value) })
+                )
+              ),
+              h("div", { className: "mb-2" },
+                h("label", { className: "field-lbl" }, "观测问题 (question)"),
+                h("input", { value: recQuestion, onInput: (e) => setRecQuestion(e.target.value) })
+              ),
+              h("div", { className: "mb-2" },
+                h("label", { className: "field-lbl" }, "观测回答 (answer)"),
+                h("input", { value: recAnswer, onInput: (e) => setRecAnswer(e.target.value) })
+              ),
+              h("div", { className: "mb-2" },
+                h("label", { className: "field-lbl" }, "长期记忆摘要 (summary，留空则仅录 Point)"),
+                h("input", { value: recSummary, onInput: (e) => setRecSummary(e.target.value) })
+              ),
+              h("div", { className: "form-grid" },
+                h("div", {},
+                  h("label", { className: "field-lbl" }, "作用域 (scope)"),
+                  h("select", { value: recScope, onChange: (e) => setRecScope(e.target.value) },
+                    h("option", { value: "user" }, "user (跨项目共享)"),
+                    h("option", { value: "project" }, "project (当前项目)"),
+                    h("option", { value: "session" }, "session (当前会话)")
+                  )
+                ),
+                h("div", {},
+                  h("label", { className: "field-lbl" }, "类别 (kind)"),
+                  h("select", { value: recKind, onChange: (e) => setRecKind(e.target.value) },
+                    h("option", { value: "fact" }, "fact (事实记忆)"),
+                    h("option", { value: "constraint" }, "constraint (约束规则)")
+                  )
+                )
+              ),
+              h("div", { className: "mb-2" },
+                h("label", { className: "field-lbl" }, "摘要访问权限锁 (permission，如 memory:confirm，留空为公开作用域)"),
+                h("input", { value: recPerm, placeholder: "可选，调用方必须已持有该权限", onInput: (e) => setRecPerm(e.target.value) })
+              ),
+              h("div", { className: "mb-3" },
+                h("label", { className: "field-lbl" }, "附加详情字段 (每行 key=value:depth，depth 1-10)"),
+                h("textarea", { rows: 3, value: recFieldsText, onInput: (e) => setRecFieldsText(e.target.value) })
+              ),
+              h("button", { className: "btn-primary", disabled: busy, onClick: submitRecord }, "写入 Point 并巩固为长期记忆")
+            ),
+
+            h("div", { className: "card" },
+              h("h3", {},
+                `当前 Owner (${BOOT.owner}) 记忆账本`,
+                h("span", { className: "muted" }, "同时展示底层状态与 get_memory 公开可见性")
+              ),
+              memories.length === 0
+                ? h("div", { className: "muted" }, "当前数据库暂无记忆。可在左侧录入，或在“一键验收剧本”中注入实时数据。")
+                : memories.map((m) =>
+                    h("div", { key: m.id, className: `mem-item ${m.forgotten ? "forgotten" : ""}` },
+                      h("div", { className: "row between mb-2" },
+                        h("div", { className: "row" },
+                          h("strong", {}, m.raw_summary || "（摘要已置 NULL / 已遗忘）"),
+                          m.permanent ? h("span", { className: "badge ok" }, `Permanent #${m.confirmed_seq ?? ""}`) : null,
+                          m.forgotten ? h("span", { className: "badge err" }, "Forgotten") : null,
+                          !m.forgotten
+                            ? h("span", { className: `badge ${m.visible_via_get_memory ? "primary" : "warn"}` },
+                                m.visible_via_get_memory ? "get_memory 可见" : "公开 API 不可见(过期/锁/作用域)"
+                              )
+                            : null
+                        ),
+                        h("span", { className: "mono muted" },
+                          `v${m.version} · rev${m.revision} · srev${m.summary_revision} · age=${m.age_days}d`
+                        )
+                      ),
+                      h("div", { className: "row between mb-2 muted mono" },
+                        h("span", {}, `id=${m.id.slice(0, 14)}… | scope=${m.scope}(${m.scope_ref}) | kind=${m.kind}` + (m.canonical_key ? ` | ckey=${m.canonical_key}` : "") + (m.permission ? ` | lock=${m.permission}` : "")),
+                        h("span", {}, `当前修订证据数: ${m.active_attestations}`)
+                      ),
+                      h("div", { className: "row between mb-2" },
+                        h("div", { className: "row" },
+                          (m.fields_meta || []).map((f) =>
+                            h("span", {
+                              key: f.key,
+                              className: `badge mono ${f.deleted ? "err" : (f.permanent ? "ok" : "")}`,
+                            }, `${f.key}(d${f.depth})${f.permanent ? "★" : ""}${f.deleted ? "[已删]" : ""}`)
+                          )
+                        ),
+                        h("div", { className: "stage-dots" },
+                          [30, 45, 60, 75, 90].map((st) =>
+                            h("span", {
+                              key: st,
+                              className: `stage-dot ${(m.decay_stages_done || []).includes(st) ? "done" : ""}`,
+                            }, `${st}d`)
+                          )
+                        )
+                      ),
+                      !m.forgotten
+                        ? h("div", { className: "row mt-2" },
+                            h("button", { className: "btn-sm btn-primary", onClick: () => issueTicket(m) }, "签发 5s 详情票"),
+                            h("button", { className: "btn-sm", onClick: () => readPermanent(m) }, "读永久字段"),
+                            h("button", { className: "btn-sm btn-ok", onClick: () => confirmMem(m, false) }, "确认摘要+字段"),
+                            h("button", { className: "btn-sm", onClick: () => confirmMem(m, true) }, "仅确认字段"),
+                            h("button", { className: "btn-sm", onClick: () => attestMem(m) }, "挂载证据 (Attest)"),
+                            h("button", { className: "btn-sm", onClick: () => forgetMem(m, false) }, "遗忘(留原文)"),
+                            h("button", { className: "btn-sm btn-danger", onClick: () => forgetMem(m, true) }, "遗忘并擦除(--erase-text)"),
+                            h("button", { className: "btn-sm", onClick: () => inspectAudit(m.id) }, "底层审计")
+                          )
+                        : h("div", { className: "row mt-2" },
+                            h("button", { className: "btn-sm", onClick: () => inspectAudit(m.id) }, "查看遗忘后底层残留行")
+                          )
+                    )
+                  )
+            )
+          )
+        : null,
+
+      /* TAB 3: Tiered Search & 5s Ticket Vault */
+      activeTab === "search"
+        ? h("div", { className: "grid-equal" },
+            h("div", { className: "card" },
+              h("h3", {}, "分级检索 (L3 / L2 / L1 摘要剥离 & 约束裁决)"),
+              h("div", { className: "row mb-3" },
+                h("input", {
+                  style: { flex: "1" },
+                  value: searchQuery,
+                  placeholder: "输入检索词（如：猪脚饭、总部城市）",
+                  onInput: (e) => setSearchQuery(e.target.value),
+                }),
+                h("button", {
+                  className: "btn-primary",
+                  disabled: busy,
+                  onClick: async () => {
+                    const res = await callPost("/api/search", { query: searchQuery, limit: 15 }, `执行分级检索 query='${searchQuery}'`);
+                    if (res) setSearchResult(res);
+                  },
+                }, "执行检索")
+              ),
+              searchResult
+                ? h("div", {},
+                    h("div", { className: "muted mb-2" },
+                      `命中记忆: ${searchResult.hits.length} 条 | 已确认约束 (Constraints): ${searchResult.constraints.length} 条 | 短时窗口 Point IDs: [${searchResult.point_ids.join(", ")}]`
+                    ),
+                    searchResult.hits.map((hit) =>
+                      h("div", { key: hit.memory_id, className: "mem-item" },
+                        h("div", { className: "row between" },
+                          h("div", { className: "row" },
+                            h("span", {
+                              className: `badge ${hit.level === "L3" ? "ok" : (hit.level === "L2" ? "primary" : "warn")}`,
+                            }, `${hit.level} · score=${hit.score}`),
+                            hit.permanent ? h("span", { className: "badge ok" }, "Permanent") : null
+                          ),
+                          h("span", { className: "mono muted" }, `${hit.memory_id.slice(0, 12)}… (v${hit.version})`)
+                        ),
+                        h("div", { className: "mt-2" },
+                          hit.summary_redacted_l1
+                            ? h("span", { className: "badge warn" }, "Hit.summary === null（L1 低分命中强制剥离摘要原文，仅交付 ID 与分数）")
+                            : h("strong", {}, hit.summary)
+                        )
+                      )
+                    ),
+                    searchResult.constraints.length > 0
+                      ? h("div", { className: "mt-3" },
+                          h("strong", {}, "生效约束赢家 (Constraints):"),
+                          h("pre", { className: "json-view" }, JSON.stringify(searchResult.constraints, null, 2))
+                        )
+                      : null
+                  )
+                : h("div", { className: "muted" }, "输入关键词点击「执行检索」，体验 L3(>=0.65) / L2(>=0.50) / L1(<0.50 剥离摘要) 与同一 canonical_key 冲突裁决。")
+            ),
+
+            h("div", {},
+              h(TicketCountdownCard, {
+                ticketState,
+                onRedeem: redeemTicket,
+                onClear: () => setTicketState(null),
+              }),
+              permReadResult
+                ? h("div", { className: "card mt-3" },
+                    h("h3", {}, "永久字段直读结果 (read_permanent_details)"),
+                    h("div", { className: "muted mono" }, `memory_id=${permReadResult.memory_id}`),
+                    h("pre", { className: "json-view" }, JSON.stringify(permReadResult.values, null, 2))
+                  )
+                : null
+            )
+          )
+        : null,
+
+      /* TAB 4: Staged Decay Lab */
+      activeTab === "decay"
+        ? h("div", { className: "card" },
+            h("h3", {}, "30 / 45 / 60 / 75 / 90 天分阶段衰减实验室 (run_decay)"),
+            h("div", { className: "muted mb-3" },
+              "衰减时钟严格从摄入时刻 started 起算（非 valid_from）；绝对过期 expires 优先于 permanent。默认对当前 Owner 名下全部 Project/Session 执行（需 memory:decay_owner 权限）；0.4.2 支持可选作用域过滤（过滤时不含 user scope）。"
+            ),
+            h("div", { className: "form-grid" },
+              h("div", {},
+                h("label", { className: "field-lbl" }, "0.4.2 可选过滤 --only-project（留空为 Owner 全局默认）"),
+                h("input", { value: onlyProject, placeholder: "例如 p-default", onInput: (e) => setOnlyProject(e.target.value) })
+              ),
+              h("div", {},
+                h("label", { className: "field-lbl" }, "0.4.2 可选过滤 --only-session（须同时填 project）"),
+                h("input", { value: onlySession, placeholder: "例如 s-main", onInput: (e) => setOnlySession(e.target.value) })
+              )
+            ),
+            h("div", { className: "row mb-3" },
+              h("button", {
+                className: "btn-primary",
+                disabled: busy,
+                onClick: async () => {
+                  const res = await callPost("/api/decay", {
+                    only_project: onlyProject || null,
+                    only_session: onlySession || null,
+                  }, `在 Day ${(nowSec / BOOT.day_seconds).toFixed(1)} 执行 run_decay`);
+                  if (res) setDecayResult(res);
+                },
+              }, `在当前时钟 (Day ${(nowSec / BOOT.day_seconds).toFixed(1)}) 执行 run_decay`),
+              [30, 45, 60, 75, 90].map((d) =>
+                h("button", {
+                  key: d,
+                  className: "btn-sm",
+                  disabled: busy,
+                  onClick: async () => {
+                    const nextNow = nowSec + d * BOOT.day_seconds;
+                    setNowSec(nextNow);
+                    const res = await callPost("/api/decay", {
+                      now: nextNow,
+                      only_project: onlyProject || null,
+                      only_session: onlySession || null,
+                    }, `快进 +${d}d 并执行 run_decay`);
+                    if (res) setDecayResult(res);
+                  },
+                }, `快进 +${d}d 并衰减`)
+              )
+            ),
+            decayResult
+              ? h("div", {},
+                  h("strong", {}, `本次衰减产生动作数：${decayResult.count} 项（已幂等记入 retention_jobs）`),
+                  h("pre", { className: "json-view" }, JSON.stringify(decayResult.actions, null, 2))
+                )
+              : null
+          )
+        : null,
+
+      /* TAB 5: Raw Owner Audit & Batch JSONL */
+      activeTab === "audit"
+        ? h("div", { className: "grid-equal" },
+            h("div", { className: "card" },
+              h("h3", {}, "底层 SQLite Points 与防重放墓碑审计（验证 forget vs --erase-text）"),
+              points.length === 0
+                ? h("div", { className: "muted" }, "暂无观测点记录。")
+                : h("div", { style: { overflowX: "auto" } },
+                    h("table", { className: "data-tbl" },
+                      h("thead", {},
+                        h("tr", {},
+                          h("th", {}, "ID"),
+                          h("th", {}, "状态"),
+                          h("th", {}, "磁盘 question / answer 明文"),
+                          h("th", {}, "操作")
+                        )
+                      ),
+                      h("tbody", {},
+                        points.map((pt) =>
+                          h("tr", { key: pt.id },
+                            h("td", { className: "mono" }, `#${pt.id}`),
+                            h("td", {},
+                              pt.hidden ? h("span", { className: "badge warn" }, "hidden") : h("span", { className: "badge ok" }, "visible"),
+                              " ",
+                              pt.tombstoned ? h("span", { className: "badge err" }, "tombstone") : null
+                            ),
+                            h("td", { className: "mono" },
+                              pt.has_text ? `${pt.question} → ${pt.answer}` : h("span", { className: "muted" }, "[已物理擦除为空串]")
+                            ),
+                            h("td", {},
+                              h("button", { className: "btn-sm", onClick: () => inspectAudit(null, pt.id) }, "审计 JSON")
+                            )
+                          )
+                        )
+                      )
+                    )
+                  ),
+              auditData
+                ? h("div", { className: "mt-3" },
+                    h("strong", {}, "Raw Owner SQLite Audit 视图（只读 file: URI?mode=ro）："),
+                    h("pre", { className: "json-view" }, JSON.stringify(auditData, null, 2))
+                  )
+                : null
+            ),
+
+            h("div", { className: "card" },
+              h("h3", {}, "JSONL 批处理导入 / 全量公开 API 导出 (batch.py)"),
+              h("label", { className: "field-lbl" }, "JSONL 导入脚本（支持 $last_memory_id / $alias_memory_id 占位符）"),
+              h("textarea", { rows: 6, className: "mono mb-2", value: batchJsonl, onInput: (e) => setBatchJsonl(e.target.value) }),
+              h("div", { className: "row mb-3" },
+                h("button", {
+                  className: "btn-primary btn-sm",
+                  disabled: busy,
+                  onClick: async () => {
+                    const res = await callPost("/api/batch/import", { jsonl: batchJsonl }, "执行 JSONL 批处理导入");
+                    if (res) setBatchOutput(res);
+                  },
+                }, "执行 JSONL 导入 (import_jsonl)"),
+                h("button", {
+                  className: "btn-ok btn-sm",
+                  disabled: busy,
+                  onClick: async () => {
+                    const res = await callPost("/api/batch/export", { all_owner: true, include_details: true }, "执行 --all-owner 全量公开 API 导出");
+                    if (res) setBatchOutput(res);
+                  },
+                }, "导出当前 Owner 全量 JSONL (export --all-owner)")
+              ),
+              batchOutput
+                ? h("pre", { className: "json-view" }, JSON.stringify(batchOutput, null, 2))
+                : null
+            )
+          )
+        : null,
+
+      /* Bottom ReAct Wire Trace Log */
+      h("div", { className: "card mt-3" },
+        h("h3", {},
+          "实时 ReAct 交互轨迹日志 (Thought → HTTP Action → SQLite Observation)",
+          traceLog.length ? h("button", { className: "btn-sm", onClick: () => setTraceLog([]) }, "清空日志") : null
+        ),
+        traceLog.length === 0
+          ? h("div", { className: "muted" }, "点击上方任意验收剧本或操作按钮，此处将实时记录每一步 ReAct 推理意图与后端契约响应。")
+          : h("div", {},
+              traceLog.slice(0, 8).map((item, i) =>
+                h("div", { key: i, className: "row between muted mono", style: { padding: "4px 0", borderBottom: "1px solid var(--border)" } },
+                  h("span", {}, `[${item.ts}] ${item.thought}`),
+                  h("span", {}, `${item.endpoint} → HTTP ${item.status} (${item.summary})`)
+                )
+              )
+            )
+      )
+    );
+  }
+
+  render(App, document.getElementById("root"));
+  </script>
+</body>
+</html>
