@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import tempfile
 import threading
 import unittest
@@ -14,7 +15,7 @@ from io import StringIO
 from pathlib import Path
 
 from layered_memory import DAY
-from layered_memory.web import MemoryWebApp, main as web_main, make_handler
+from layered_memory.web import MemoryWebApp, main as web_main, make_handler, resolve_allowed_hosts
 
 
 class WebConsoleSecurityAndApiTests(unittest.TestCase):
@@ -521,6 +522,85 @@ class WebConsoleSecurityAndApiTests(unittest.TestCase):
                 web_main(["--host", "0.0.0.0", "--ephemeral"])
         self.assertEqual(ctx.exception.code, 2)
         self.assertIn("--allow-remote", err.getvalue())
+
+    def test_web_rejects_duplicate_sec_fetch_site_and_bad_post_param_types(self) -> None:
+        app = MemoryWebApp(self.db_path, owner="alice")
+        host, port, _ = self._start_http(app)
+        tok = app.operator_token
+
+        # Duplicate Sec-Fetch-Site headers must be rejected with 403 OriginError
+        conn = http.client.HTTPConnection(host, port, timeout=10)
+        try:
+            conn.putrequest("GET", "/api/state")
+            conn.putheader("X-LM-Operator-Token", tok)
+            conn.putheader("Sec-Fetch-Site", "same-origin")
+            conn.putheader("Sec-Fetch-Site", "cross-site")
+            conn.endheaders()
+            resp = conn.getresponse()
+            raw = resp.read()
+            self.assertEqual(resp.status, 403)
+            self.assertEqual(json.loads(raw.decode("utf-8"))["type"], "OriginError")
+        finally:
+            conn.close()
+
+        # Wrong parameter types on authenticated POST must return clean 400 TypeError (not 500)
+        for endpoint, bad_payload in (
+            ("/api/catalog", {"memory_id": "m1", "version": None}),
+            ("/api/confirm", {"memory_id": "m1", "version": ["bad"]}),
+            ("/api/erase-point", {"point_id": {"bad": 1}}),
+            ("/api/search", {"query": "q", "limit": None}),
+        ):
+            code, res = self._http_json(host, port, endpoint, method="POST", token=tok, payload=bad_payload)
+            self.assertEqual(code, 400, (endpoint, bad_payload))
+            self.assertEqual(res["type"], "TypeError")
+
+    def test_web_request_body_read_timeout_returns_408(self) -> None:
+        app = MemoryWebApp(self.db_path, owner="alice", request_timeout_sec=0.15)
+        host, port, _ = self._start_http(app)
+        tok = app.operator_token
+
+        # Send headers promising 64 bytes but deliver only 2 bytes so rfile.read times out
+        raw_req = (
+            f"POST /api/clock HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"X-LM-Operator-Token: {tok}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: 64\r\n"
+            f"\r\n"
+            f"{{"
+        ).encode("ascii")
+        with socket.create_connection((host, port), timeout=5) as sock:
+            sock.sendall(raw_req)
+            chunks: list[bytes] = []
+            sock.settimeout(3.0)
+            while True:
+                try:
+                    part = sock.recv(4096)
+                except TimeoutError:
+                    break
+                if not part:
+                    break
+                chunks.append(part)
+                if b"}" in part:
+                    break
+        response_text = b"".join(chunks).decode("utf-8", errors="replace")
+        self.assertIn("408", response_text)
+        self.assertIn("TimeoutError", response_text)
+
+    def test_web_resolve_allowed_hosts_with_allow_remote(self) -> None:
+        # Wildcard bind keeps strict loopback allowlist unless --allowed-host is explicitly passed
+        self.assertEqual(resolve_allowed_hosts("0.0.0.0"), frozenset({"127.0.0.1", "localhost", "::1"}))
+        self.assertEqual(resolve_allowed_hosts("::"), frozenset({"127.0.0.1", "localhost", "::1"}))
+        # Explicit non-wildcard bind host and --allowed-host entries are included
+        self.assertEqual(
+            resolve_allowed_hosts("192.168.1.20", ["ops.internal", "[::1]"]),
+            frozenset({"127.0.0.1", "localhost", "::1", "192.168.1.20", "ops.internal"}),
+        )
+        # Port or malformed host in --allowed-host is rejected
+        with self.assertRaises(ValueError):
+            resolve_allowed_hosts("0.0.0.0", ["ops.internal:8765"])
+        with self.assertRaises(ValueError):
+            resolve_allowed_hosts("0.0.0.0", ["bad host"])
 
 
 if __name__ == "__main__":

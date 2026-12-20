@@ -31,7 +31,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁与可选本地验收控制台等表征测试。全量 **159** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁与可选本地验收控制台等表征测试。全量 **162** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -138,7 +138,7 @@ bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042 + api_opt
 
 ```
 upstream/                 # 基线原件（保留）
-src/layered_memory/       # service / cli / batch
+src/layered_memory/       # service / cli / batch / web (可选本地验收台)
 tests/                    # 回归 + 表征
 docs/PRINCIPLES.md        # 原理说明（本文）
 DESIGN.md PERMISSIONS.md

@@ -2,10 +2,19 @@
 
 Security boundary (per SECURITY.md):
 - Binds strictly to 127.0.0.1 by default (requires --allow-remote to override).
+  Host-header validation stays active even with --allow-remote: only loopback
+  hosts, an explicit non-wildcard --host, and explicit --allowed-host entries
+  are permitted (matching the exact listening port) to prevent DNS rebinding.
 - ``Access`` is ALWAYS constructed server-side from the operator's startup flags;
   client requests may only narrow permissions to a subset of the operator's
   allowed permissions for interactive boundary testing, never escalate or spoof owner.
-- Mutating POST endpoints require the startup-generated ``X-LM-Operator-Token``.
+- Both ``GET /api/state`` (strictly read-only; ``?now=`` previews without mutating
+  ``current_now``) and all ``POST`` endpoints require the startup-generated
+  ``X-LM-Operator-Token`` (non-ASCII-safe constant-time comparison) plus
+  same-origin ``Origin`` and single ``Sec-Fetch-Site`` validation.
+- ``POST`` requests enforce strict numeric ``Content-Length``, reject
+  ``Transfer-Encoding``, cap body size at ``max_body_bytes`` (default 2 MiB, 413),
+  and enforce a per-connection socket read timeout (default 10s, 408).
 - Holds a single ``MemoryService`` instance in-process so 5-second monotonic
   detail tickets can be issued and redeemed interactively.
 """
@@ -37,6 +46,7 @@ from layered_memory.cli import DEFAULT_PERMS, _audit_connect, _audit_memory, _au
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
+DEFAULT_REQUEST_TIMEOUT_SEC = 10.0
 _DIGITS_RE = re.compile(r"^[0-9]+$")
 
 
@@ -45,6 +55,23 @@ def _normalize_host_label(host: str) -> str:
     if h.startswith("[") and h.endswith("]"):
         h = h[1:-1]
     return h
+
+
+def resolve_allowed_hosts(
+    bind_host: str,
+    extra_hosts: list[str] | tuple[str, ...] = (),
+) -> frozenset[str]:
+    """Build the Host-header allowlist without ever disabling validation for wildcard binds."""
+    hosts = set(LOOPBACK_HOSTS)
+    norm_bind = _normalize_host_label(bind_host)
+    if norm_bind and norm_bind not in ("0.0.0.0", "::"):
+        hosts.add(norm_bind)
+    for raw in extra_hosts:
+        parsed = _parse_host_header(raw)
+        if parsed is None or parsed[1] is not None:
+            raise ValueError(f"Invalid --allowed-host value (hostname or IP without port required): {raw!r}")
+        hosts.add(parsed[0])
+    return frozenset(hosts)
 
 
 def _parse_host_header(raw_host: str) -> tuple[str, int | None] | None:
@@ -148,6 +175,7 @@ class MemoryWebApp:
         allow_reset: bool = False,
         allowed_hosts: frozenset[str] | None = None,
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        request_timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
     ) -> None:
         self.db_path = Path(db_path).resolve()
         self.owner = owner.strip()
@@ -168,6 +196,9 @@ class MemoryWebApp:
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be >= 1")
         self.max_body_bytes = int(max_body_bytes)
+        if request_timeout_sec <= 0:
+            raise ValueError("request_timeout_sec must be > 0")
+        self.request_timeout_sec = float(request_timeout_sec)
         self._lock = threading.RLock()
         self.service = MemoryService(self.db_path)
 
@@ -1011,6 +1042,8 @@ def _execute_single_scenario(
 
 def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
     class LayeredMemoryRequestHandler(BaseHTTPRequestHandler):
+        timeout = app.request_timeout_sec
+
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
@@ -1037,9 +1070,11 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             return None
 
         def _check_origin_and_fetch_site(self) -> str | None:
-            fetch_site = self.headers.get("Sec-Fetch-Site")
-            if fetch_site is not None:
-                norm_site = fetch_site.strip().lower()
+            fetch_sites = self.headers.get_all("Sec-Fetch-Site")
+            if fetch_sites:
+                if len(fetch_sites) != 1:
+                    return "Duplicate Sec-Fetch-Site headers"
+                norm_site = fetch_sites[0].strip().lower()
                 if norm_site not in ("same-origin", "none"):
                     return f"Disallowed Sec-Fetch-Site: {norm_site}"
             origins = self.headers.get_all("Origin")
@@ -1113,7 +1148,14 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     "PayloadTooLargeError",
                     f"Request body exceeds max_body_bytes ({app.max_body_bytes})",
                 )
-            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            except TimeoutError:
+                return None, (
+                    HTTPStatus.REQUEST_TIMEOUT,
+                    "TimeoutError",
+                    f"Timed out reading request body after {app.request_timeout_sec:g}s",
+                )
             try:
                 payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                 if not isinstance(payload, dict):
@@ -1194,7 +1236,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             except KeyError as exc:
                 status = HTTPStatus.NOT_FOUND if "Unknown endpoint" in str(exc) else HTTPStatus.BAD_REQUEST
                 self._send_json(status, {"ok": False, "error": str(exc), "type": "KeyError"})
-            except (ValueError, sqlite3.Error, AssertionError) as exc:
+            except (ValueError, TypeError, sqlite3.Error, AssertionError) as exc:
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
                     {"ok": False, "error": str(exc), "type": type(exc).__name__},
@@ -1221,7 +1263,20 @@ def build_web_parser() -> argparse.ArgumentParser:
     parser.add_argument("--now", type=float, default=float(100 * DAY), help="Initial simulated business clock in seconds")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765; pass 0 for random free port)")
-    parser.add_argument("--allow-remote", action="store_true", help="Explicitly allow binding to a non-loopback address")
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help=(
+            "Explicitly allow binding to a non-loopback address. Host-header validation "
+            "remains active (use --allowed-host when binding wildcard 0.0.0.0 / ::)."
+        ),
+    )
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        help="Additional Host header hostname or IP (without port) to allow alongside loopback (repeatable)",
+    )
     parser.add_argument("--open-browser", action="store_true", help="Open the console URL in the default browser on startup")
     parser.add_argument("--seed-demo", action="store_true", help="Pre-populate live DB with welcome demo memories on startup")
     return parser
@@ -1247,7 +1302,10 @@ def main(argv: list[str] | None = None) -> int:
 
     perms = frozenset(args.perm) if args.perm else frozenset(DEFAULT_PERMS)
     proj = args.project if args.project != "" else None
-    allowed_hosts = LOOPBACK_HOSTS | {_normalize_host_label(args.host)} if args.host not in ("0.0.0.0", "::") else LOOPBACK_HOSTS
+    try:
+        allowed_hosts = resolve_allowed_hosts(args.host, args.allowed_host)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     try:
         app = MemoryWebApp(

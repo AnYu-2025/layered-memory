@@ -15,6 +15,44 @@
 - Do not commit secrets, API keys, or production database files. `.gitignore`
   already drops `.env`, keys, and `*.db`.
 
+## Optional local Web console (`layered_memory.web`)
+
+The core library (`service.py`) has no built-in web or bot integration. The
+optional `layered-memory-web` (`python -m layered_memory.web`) console is a
+strictly local operator diagnostic and acceptance UI with the following threat
+model and security boundaries:
+
+- **Loopback by default**: Binds to `127.0.0.1` and refuses non-loopback
+  `--host` values unless `--allow-remote` is passed explicitly. Plain HTTP is
+  used with no TLS; do **not** expose it directly on untrusted networks.
+- **Server-constructed `Access`**: `owner` and maximum `allowed_permissions`
+  are fixed at process startup by the trusted operator. Requests may only narrow
+  active permissions to a subset of `allowed_permissions` for boundary testing
+  and can never escalate permissions or spoof `owner`.
+- **DNS rebinding & cross-site protection**: Every `GET` and `POST` request
+  must carry a single valid `Host` header matching the allowed hostnames and
+  exact listening port (`403 HostError` otherwise, preventing `/` from leaking
+  the operator token). `GET /api/state` and all `POST` endpoints also enforce
+  same-origin `Origin` and single `Sec-Fetch-Site` (`same-origin` / `none`)
+  checks (`403 OriginError`), and `/` sends strict CSP (`frame-ancestors 'none'`),
+  `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
+- **`--allow-remote` and `Host` validation**: Enabling `--allow-remote` does
+  **not** disable `Host` validation. The allowlist always includes loopback
+  hosts plus any explicit non-wildcard `--host` and repeatable `--allowed-host`
+  entries; when binding a wildcard address (`0.0.0.0` / `::`), operators must
+  pass `--allowed-host <hostname-or-ip>` for each remote `Host` they intend to
+  accept.
+- **Authenticated read-only state & token safety**: Both `GET /api/state` and
+  all `POST` endpoints require the startup-generated `X-LM-Operator-Token`
+  (compared in constant time on UTF-8 bytes after rejecting non-ASCII input so
+  malformed headers return `403`, never `500`). `GET /api/state?now=...` is
+  strictly read-only and never mutates the server's simulated clock.
+- **Request framing & resource bounds**: `POST` endpoints reject
+  `Transfer-Encoding`, duplicate/non-numeric/negative `Content-Length` (`400`),
+  bodies exceeding `max_body_bytes` (default 2 MiB, `413`), invalid parameter
+  types (`400`), and stalled request bodies exceeding `request_timeout_sec`
+  (default 10s, `408`).
+
 ## Reporting
 
 Prefer opening a private report to the repository owner (`ohGGBob`) rather than
