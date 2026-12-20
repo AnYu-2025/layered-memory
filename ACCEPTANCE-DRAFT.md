@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**145 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试。包版本 **0.4.2**）。
+当前计数：**147 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -63,6 +63,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 2 | `tests/test_search_levels.py`（L1 摘要剥离 + append@75d） |
 | 1 | `tests/test_main_module.py`（`python -m layered_memory`） |
 | 24 | `tests/test_more_edges.py`（0.69/0.70 阈值、no-op observed、CLI/session 警告诚实性、version/-V、runpy `__main__`、audit 只读失败、bench 形状、version --help、不完整父级旗标后的 version、`cli.py` `__main__`、短接助手、未知/畸形旗标拒绝、pyproject 版本钉扎、audit 路径含 `?`/`#`、`version` 尾部参数拒绝、`--now` 负数启发式、packaging 临时目录防护、`-V --` / `version --` 拒绝、packaging realpath/TMPDIR 树防护、`--token=` 开头 `-` 的票） |
+| 2 | `tests/test_verify_all.py`（跨平台 `scripts/verify_all.py` 目录防护与仓库门禁同步） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -141,8 +142,8 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 
 ## 7. 建议验收口述顺序
 
-1. `bash scripts/check_morning.sh`（或分步：`cmp` / `./run_tests.sh` / `examples/run_all.sh` / `scripts/check_types.sh`）
-2. `./run_tests.sh` → **145 OK**
+1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **147 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

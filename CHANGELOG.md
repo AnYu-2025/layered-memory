@@ -1,6 +1,19 @@
 # Changelog — layered memory (overnight packaging)
 
-From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), plus morning footgun fixes.
+From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
+
+## Cross-platform & Windows CI polish (0.4.2)
+
+Tests / CI / packaging gates only; **`upstream/` and `service.py` SHA-256 pins, public API, and reserved defaults unchanged**.
+
+### Fixed
+- `tests/test_main_module.py`: resolved hardcoded `/workspace/layered-memory` paths dynamically so public GitHub Actions and non-authoring clones pass.
+- `tests/test_batch.py`, `tests/test_more_edges.py`, `scripts/check_doc_counts.sh`, `scripts/check_version_sync.sh`: explicit `encoding="utf-8"` file reads for non-UTF-8 Windows locales; NTFS-safe URI test and POSIX-only skip for `scripts/check_packaging.sh` on Windows.
+- `src/layered_memory/cli.py` & `src/layered_memory/batch.py`: `_audit_connect` uses RFC 8089 `Path.as_uri()` for Windows drive letters and POSIX special characters.
+
+### Added
+- `scripts/verify_all.py` + `tests/test_verify_all.py`: unified cross-platform verification gate (SHA pins, SPDX, version/doc-count sync, secret hygiene, `py_compile`, tests, `mypy`, examples, offline wheel/sdist/venv smoke; **147** tests).
+- `.github/workflows/ci.yml`: upgraded `actions/checkout@v7` & `actions/setup-python@v7` and added `windows-latest` job.
 
 ## Closing polish (2026-12-05 ~13:23–14:02 Asia/Shanghai)
 
