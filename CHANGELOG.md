@@ -12,8 +12,9 @@ Tests / CI / packaging gates only; **`upstream/` and `service.py` SHA-256 pins, 
 - `src/layered_memory/cli.py` & `src/layered_memory/batch.py`: `_audit_connect` uses RFC 8089 `Path.as_uri()` for Windows drive letters and POSIX special characters.
 
 ### Added
-- `scripts/verify_all.py` + `tests/test_verify_all.py`: unified cross-platform verification gate (SHA pins, SPDX, version/doc-count sync, secret hygiene, `py_compile`, tests, `mypy`, examples, offline wheel/sdist/venv smoke; **147** tests).
+- `scripts/verify_all.py` + `tests/test_verify_all.py`: unified cross-platform verification gate (SHA pins, SPDX, version/doc-count sync, secret hygiene, `py_compile`, tests, `mypy`, examples, offline wheel/sdist/venv smoke).
 - `.github/workflows/ci.yml`: upgraded `actions/checkout@v7` & `actions/setup-python@v7` and added `windows-latest` job.
+- Optional local operator React Web Acceptance Console (`src/layered_memory/web.py`, `src/layered_memory/web_ui.html`, `layered-memory-web`, `tests/test_web_console.py`): strict loopback `Host` (anti-DNS-rebinding, with `--allowed-host` for `--allow-remote`), `Origin`/single `Sec-Fetch-Site`, authenticated read-only `GET /api/state`, non-ASCII-safe token comparison, strict `Content-Length` + 2 MiB cap + `400` param-type errors + `408` read timeout, CSP headers, documented threat model in `SECURITY.md`, live 5s ticket vault, and 6 guided ReAct scenarios (**162** tests).
 
 ## Closing polish (2026-12-05 ~13:23–14:02 Asia/Shanghai)
 

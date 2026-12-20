@@ -31,7 +31,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels 与跨平台门禁等表征测试。全量 **147** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁与可选本地验收控制台等表征测试。全量 **162** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -138,7 +138,7 @@ bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042 + api_opt
 
 ```
 upstream/                 # 基线原件（保留）
-src/layered_memory/       # service / cli / batch
+src/layered_memory/       # service / cli / batch / web (可选本地验收台)
 tests/                    # 回归 + 表征
 docs/PRINCIPLES.md        # 原理说明（本文）
 DESIGN.md PERMISSIONS.md
@@ -147,6 +147,11 @@ examples/ scripts/
 
 ## 明确边界
 
-不内置 Web 或机器人集成。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+不内置 Web 或机器人集成（`layered_memory.web` / `layered-memory-web` 仅为独立可选的本地回环诊断与验收附加入口，默认仅绑 `127.0.0.1` 并严格校验 `Host`/`Origin`/`Sec-Fetch-Site` 与启动令牌，核心 `service.py` 零外部依赖且不引入 Web 耦合）。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+
+```bash
+# 可选本地验收台（独立入口，默认回环）：
+layered-memory-web --ephemeral --seed-demo --open-browser
+```
 
 保留默认行为（勿随手改）：衰减时钟用 `started`；默认非 WAL；L1 `Hit.summary is None`；默认 `forget` 留文案；默认 `run_decay` 为 owner 全局。

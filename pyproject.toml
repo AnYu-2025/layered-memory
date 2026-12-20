@@ -22,6 +22,7 @@ classifiers = [
 
 [project.scripts]
 layered-memory = "layered_memory.cli:main"
+layered-memory-web = "layered_memory.web:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -42,7 +43,7 @@ Documentation = "README.md"
 "Principles Paper" = "docs/PRINCIPLES.md"
 
 [tool.setuptools.package-data]
-layered_memory = ["py.typed"]
+layered_memory = ["py.typed", "web_ui.html"]
 
 [project.optional-dependencies]
 dev = ["mypy>=1.8", "build"]
