@@ -14,7 +14,6 @@ import json
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable, Iterator, TextIO
-from urllib.parse import quote
 
 from layered_memory.service import Access, Detail, Draft, MemoryService
 
@@ -35,8 +34,8 @@ SUPPORTED_IMPORT_OPS = frozenset({
 
 
 def _audit_connect(path: Path | str) -> sqlite3.Connection:
-    resolved = Path(path).resolve().as_posix()
-    db = sqlite3.connect(f"file:{quote(resolved, safe='/')}?mode=ro", uri=True)
+    uri = f"{Path(path).resolve().as_uri()}?mode=ro"
+    db = sqlite3.connect(uri, uri=True)
     db.row_factory = sqlite3.Row
     return db
 

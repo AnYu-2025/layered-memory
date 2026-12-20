@@ -15,7 +15,7 @@ fi
 VER="$("$PY" - <<'PY'
 from pathlib import Path
 import re
-text = Path("pyproject.toml").read_text()
+text = Path("pyproject.toml").read_text(encoding="utf-8")
 m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
 assert m, "pyproject version missing"
 print(m.group(1))

@@ -42,7 +42,7 @@ import re
 import sys
 from pathlib import Path
 count = int(sys.argv[1])
-text = Path("ACCEPTANCE-DRAFT.md").read_text()
+text = Path("ACCEPTANCE-DRAFT.md").read_text(encoding="utf-8")
 nums = [int(m.group(1)) for m in re.finditer(r"^\| (\d+) \| `tests/", text, re.M)]
 total = sum(nums)
 print("table_sum", total, "rows", len(nums))
