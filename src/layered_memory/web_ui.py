@@ -53,6 +53,8 @@ WORKBENCH_MODULES: tuple[dict[str, Any], ...] = (
             "GET /api/graph/recall",
             "GET /api/graph/neighbors",
             "GET /api/consolidate/plan",
+            "GET /api/recall/explain",
+            "GET /api/recall/why-not",
         ),
     },
     {

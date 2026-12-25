@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**493 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**500 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -96,6 +96,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 8 | `tests/test_policy.py`（声明式策略/保留配额/密钥卫生：内置检测器与脱敏、报告金丝雀不回显原始密钥、配额/未确认比例/必填过期/最大 TTL、只读审计链完整与篡改、新库零写入、跨 owner/project/session/过期/遗忘/L1 隔离、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 6 | `tests/test_handoff.py`（可验证多智能体交接包：导出只读与新库零附加表、L1/跨 owner/project/session/过期/遗忘隔离、密钥脱敏金丝雀、篡改/坏 schema/超大包拒绝、dry-run 零写入、跨库 round-trip 与内部边保留、幂等重导入、计数审计、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 4 | `tests/test_web_workbench.py`（本地 Web 工作台：离线 HTML 与安全头、工作台标签标记、XSS 卫生、`GET /api/workbench/capabilities` 鉴权/只读零写入、doctor/pack/timeline/digest/policy/consolidate/handoff/export/audit 冒烟） |
+| 7 | `tests/test_explain.py`（可解释召回调试与分数拆解：CJK+English 词项与排序、精确排除原因、why-not 命中/排除/零泄露、只读指纹与非有限时钟、CLI/Web/MCP `--read-only` 与提权拒绝） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -103,7 +104,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 
 **新增：** 包布局与 venv、设计/审查/索引文档、权限表、CLI（一次性命令 + `session` REPL）、JSONL import/export、表征测试、覆盖率报告、验收草稿、示例脚本、CI。
 
-**CLI 命令一览：** `version` `doctor` `snapshot`（`create` / `verify` / `restore` / `diff`） `record` `search` `link` `unlink` `neighbors` `graph-recall` `pack` `consolidate`（`plan` / `apply`） `ingest` `export-md` `timeline` `digest` `policy`（`check` / `scan`） `handoff`（`export` / `verify` / `import`） `confirm` `permanent-read` `forget` `decay` `catalog` `open-details` `read-fields` `attest` `adopt` `erase-point` `classify` `append` `audit`（`list` / `verify` / `export`） `session` `correct-detail` `correct-summary` `import` `export`。
+**CLI 命令一览：** `version` `doctor` `snapshot`（`create` / `verify` / `restore` / `diff`） `record` `search` `link` `unlink` `neighbors` `graph-recall` `pack` `consolidate`（`plan` / `apply`） `ingest` `export-md` `timeline` `digest` `policy`（`check` / `scan`） `handoff`（`export` / `verify` / `import`） `explain-recall` `why-not` `confirm` `permanent-read` `forget` `decay` `catalog` `open-details` `read-fields` `attest` `adopt` `erase-point` `classify` `append` `audit`（`list` / `verify` / `export`） `session` `correct-detail` `correct-summary` `import` `export`。
 
 `layered-memory version` 与父级 `-V` / `--package-version` 打印 `layered-memory <__version__>`（与 `pyproject.toml` `[project].version` 钉扎一致），退出 0，**不需要** `--db`/`--owner`/`--session`。只带其中一部分合法父级旗标（例如 `--db x.db version`，或 `--now -1` / `--now -0.5` / `--now -.5 version`）同样打印版本。`version --help` / `-h` 优先显示用法、不打印版本字符串。未知父级旗标（`--bogus version`）、`--package-version=值`、缺值的 `--db --owner version`、写在其他子命令后面的 `-V`/`--package-version`，以及 `version` 后的多余参数（`version --oops`、`version extra`、`-V extra`），不会短接，交给 argparse（通常退出 2）。`--now -1x` / 分开写的 `--now -1e5` 按 argparse 负数规则视为选项，不短接；附加形式 `--now=-1e5` 因 `float()` 可解析仍可短接。不要增加父级 `--version`（会与各子命令的记忆 version 冲突）。父级 `--help` 仍把 `--db`/`--owner`/`--session` 标成 required（argparse 展示限制）；实际 `version`/-V 会短接绕过。`audit` 的 SQLite `file:` URI 会百分号编码路径，文件名含 `?` / `#` 仍可只读打开。`scripts/check_packaging.sh` 在 `rm -rf` 前检查 `WHEEL_DIR`/`VENV_DIR`（必须在 `$TMPDIR`/`/tmp` 下且 basename 为 `lm-wheel` 或 `lm-wheel-*`），并用已安装 `__version__` 钉扎 wheel 文件名。
 
@@ -175,7 +176,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **493 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **500 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

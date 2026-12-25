@@ -114,6 +114,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         "timeline.py",
         "policy.py",
         "handoff.py",
+        "explain.py",
     ):
         opt_mod = root / "src" / "layered_memory" / opt_name
         if opt_mod.is_file():

@@ -65,6 +65,7 @@ from layered_memory.policy import (
     load_policy_file,
     scan_payload,
 )
+from layered_memory.explain import explain_recall, render_explain_markdown, why_not
 from layered_memory.timeline import build_digest, build_timeline
 
 
@@ -749,6 +750,69 @@ def cmd_handoff_dispatch(ns: argparse.Namespace) -> int:
     if command == "import":
         return cmd_handoff_import(ns)
     raise ValueError("handoff requires a subcommand: export, verify, or import")
+
+
+def _explain_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "explain_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    return ns.now
+
+
+def _explain_service(ns: argparse.Namespace) -> MemoryService:
+    db_path = Path(ns.db)
+    if not db_path.is_file():
+        raise ValueError("database does not exist")
+    return MemoryService(db_path, read_only=True)
+
+
+def _print_explain(payload: dict[str, Any], ns: argparse.Namespace) -> None:
+    if bool(getattr(ns, "markdown", False)) and not bool(getattr(ns, "json", False)):
+        markdown = render_explain_markdown(payload)
+        sys.stdout.write(markdown)
+        if markdown and not markdown.endswith("\n"):
+            sys.stdout.write("\n")
+        return
+    _print(payload)
+
+
+def cmd_explain_recall(ns: argparse.Namespace) -> int:
+    kinds = list(ns.kind) if getattr(ns, "kind", None) else None
+    report = explain_recall(
+        _explain_service(ns),
+        _access(ns),
+        ns.query,
+        limit=ns.limit,
+        kinds=kinds,
+        min_confidence=ns.min_confidence,
+        include_unconfirmed=bool(ns.include_unconfirmed),
+        now=_explain_now(ns),
+        include_graph=bool(ns.include_graph),
+        hops=ns.hops,
+        exclude_superseded=bool(ns.exclude_superseded),
+    )
+    _print_explain(report, ns)
+    return 0
+
+
+def cmd_why_not(ns: argparse.Namespace) -> int:
+    kinds = list(ns.kind) if getattr(ns, "kind", None) else None
+    report = why_not(
+        _explain_service(ns),
+        _access(ns),
+        ns.memory_id,
+        ns.query,
+        limit=ns.limit,
+        kinds=kinds,
+        min_confidence=ns.min_confidence,
+        include_unconfirmed=bool(ns.include_unconfirmed),
+        now=_explain_now(ns),
+        include_graph=bool(ns.include_graph),
+        hops=ns.hops,
+        exclude_superseded=bool(ns.exclude_superseded),
+    )
+    _print_explain(report, ns)
+    return 0
 
 
 def cmd_digest(ns: argparse.Namespace) -> int:
@@ -1780,6 +1844,55 @@ def build_parser() -> argparse.ArgumentParser:
     )
     graph_recall.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
     graph_recall.set_defaults(func=cmd_graph_recall)
+
+    def _add_explain_filters(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--limit", type=int, default=10)
+        parser.add_argument("--kind", action="append", default=[], help="Restrict to this kind (repeatable)")
+        parser.add_argument("--min-confidence", type=float, default=0.0)
+        parser.add_argument(
+            "--include-unconfirmed",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Include unconfirmed memories (default: true)",
+        )
+        parser.add_argument("--include-graph", action="store_true")
+        parser.add_argument("--hops", type=int, default=1)
+        parser.add_argument(
+            "--exclude-superseded",
+            action="store_true",
+            help="Drop memories targeted by a visible supersedes edge",
+        )
+        parser.add_argument("--now", dest="explain_now", type=float, default=None)
+        parser.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+        parser.add_argument("--markdown", action="store_true", help="Print Markdown instead of JSON")
+        parser.add_argument(
+            "--read-only",
+            action="store_true",
+            help="Accepted for operator scripts; explain commands always open the DB read-only",
+        )
+
+    explain_recall_cmd = sub.add_parser(
+        "explain-recall",
+        help=(
+            "Explain Access-scoped recall ranking and score breakdown. "
+            "Read-only; never returns field values."
+        ),
+    )
+    explain_recall_cmd.add_argument("--query", required=True)
+    _add_explain_filters(explain_recall_cmd)
+    explain_recall_cmd.set_defaults(func=cmd_explain_recall)
+
+    why_not_cmd = sub.add_parser(
+        "why-not",
+        help=(
+            "Explain why a memory id was or was not returned for a query. "
+            "Read-only; inaccessible ids return not_found_or_inaccessible."
+        ),
+    )
+    why_not_cmd.add_argument("--memory-id", required=True)
+    why_not_cmd.add_argument("--query", required=True)
+    _add_explain_filters(why_not_cmd)
+    why_not_cmd.set_defaults(func=cmd_why_not)
 
     pack = sub.add_parser(
         "pack",

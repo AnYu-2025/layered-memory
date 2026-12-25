@@ -62,6 +62,7 @@ from layered_memory.handoff import (
 from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
 from layered_memory.policy import evaluate_policy, scan_payload
+from layered_memory.explain import explain_recall, why_not
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.web_ui import workbench_capabilities
 from layered_memory.snapshots import (
@@ -1581,6 +1582,175 @@ class MemoryWebApp:
         at = self.current_now if now_val is None else now_val
         return access, dropped, at, since_val, until_val
 
+    def _explain_query_first(self, query: dict[str, list[str]], *names: str) -> str | None:
+        for name in names:
+            values = query.get(name)
+            if values:
+                return values[0]
+        return None
+
+    def _explain_query_bool(self, query: dict[str, list[str]], name: str, default: bool) -> bool:
+        raw = query.get(name, [None])[0]
+        if raw in (None, ""):
+            return default
+        if raw in {"1", "true", "True"}:
+            return True
+        if raw in {"0", "false", "False"}:
+            return False
+        raise ValueError(f"query parameter '{name}' must be a boolean")
+
+    def _explain_query_int(
+        self,
+        query: dict[str, list[str]],
+        name: str,
+        default: int,
+        *,
+        lower: int,
+        upper: int,
+    ) -> int:
+        raw = query.get(name, [None])[0]
+        if raw in (None, ""):
+            return default
+        if not str(raw).isdigit() and not (str(raw).startswith("-") and str(raw)[1:].isdigit()):
+            raise ValueError(f"{name} must be an integer")
+        value = int(raw)
+        if value < lower or value > upper:
+            raise ValueError(f"{name} must be an integer in [{lower}, {upper}]")
+        return value
+
+    def dispatch_explain_recall(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only recall explanation. Query clocks never mutate current_now."""
+        with self._lock:
+            allowed = {
+                "session",
+                "project",
+                "now",
+                "query",
+                "q",
+                "limit",
+                "kind",
+                "kinds",
+                "min_confidence",
+                "include_unconfirmed",
+                "include_graph",
+                "hops",
+                "exclude_superseded",
+                "max_excluded",
+            }
+            extra = sorted(key for key in query if key not in allowed)
+            if extra:
+                raise ValueError(
+                    "recall explain does not accept client-supplied owner, permissions, or unknown parameters"
+                )
+            query_text = self._explain_query_first(query, "query", "q")
+            if query_text in (None, ""):
+                raise ValueError("query is required")
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+            at = self.current_now if now_val is None else now_val
+            kinds = list(query.get("kind") or []) + list(query.get("kinds") or [])
+            min_raw = self._explain_query_first(query, "min_confidence")
+            min_confidence = 0.0 if min_raw in (None, "") else float(min_raw)
+            if not math.isfinite(min_confidence):
+                raise ValueError("min_confidence must be a finite number")
+            max_excluded_raw = self._explain_query_first(query, "max_excluded")
+            max_excluded = None
+            if max_excluded_raw not in (None, ""):
+                max_excluded = self._explain_query_int(
+                    query, "max_excluded", 10, lower=0, upper=50
+                )
+            result = explain_recall(
+                self.service,
+                access,
+                str(query_text),
+                limit=self._explain_query_int(query, "limit", 10, lower=1, upper=50),
+                kinds=kinds or None,
+                min_confidence=min_confidence,
+                include_unconfirmed=self._explain_query_bool(query, "include_unconfirmed", True),
+                now=at,
+                include_graph=self._explain_query_bool(query, "include_graph", False),
+                hops=self._explain_query_int(query, "hops", 1, lower=0, upper=2),
+                exclude_superseded=self._explain_query_bool(query, "exclude_superseded", False),
+                max_excluded=max_excluded,
+            )
+            json.dumps(result, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **result}
+
+    def dispatch_why_not(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only why-not explanation. Query clocks never mutate current_now."""
+        with self._lock:
+            allowed = {
+                "session",
+                "project",
+                "now",
+                "query",
+                "q",
+                "memory_id",
+                "limit",
+                "kind",
+                "kinds",
+                "min_confidence",
+                "include_unconfirmed",
+                "include_graph",
+                "hops",
+                "exclude_superseded",
+            }
+            extra = sorted(key for key in query if key not in allowed)
+            if extra:
+                raise ValueError(
+                    "why-not does not accept client-supplied owner, permissions, or unknown parameters"
+                )
+            query_text = self._explain_query_first(query, "query", "q")
+            memory_id = self._explain_query_first(query, "memory_id")
+            if query_text in (None, ""):
+                raise ValueError("query is required")
+            if memory_id in (None, ""):
+                raise ValueError("memory_id is required")
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+            at = self.current_now if now_val is None else now_val
+            kinds = list(query.get("kind") or []) + list(query.get("kinds") or [])
+            min_raw = self._explain_query_first(query, "min_confidence")
+            min_confidence = 0.0 if min_raw in (None, "") else float(min_raw)
+            if not math.isfinite(min_confidence):
+                raise ValueError("min_confidence must be a finite number")
+            result = why_not(
+                self.service,
+                access,
+                str(memory_id),
+                str(query_text),
+                limit=self._explain_query_int(query, "limit", 10, lower=1, upper=50),
+                kinds=kinds or None,
+                min_confidence=min_confidence,
+                include_unconfirmed=self._explain_query_bool(query, "include_unconfirmed", True),
+                now=at,
+                include_graph=self._explain_query_bool(query, "include_graph", False),
+                hops=self._explain_query_int(query, "hops", 1, lower=0, upper=2),
+                exclude_superseded=self._explain_query_bool(query, "exclude_superseded", False),
+            )
+            json.dumps(result, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **result}
+
     def dispatch_timeline(self, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated read-only episodic timeline. Query clocks never mutate current_now."""
         with self._lock:
@@ -2315,6 +2485,33 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     return
                 try:
                     self._send_json(HTTPStatus.OK, app.list_snapshots())
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            if parsed.path in {"/api/recall/explain", "/api/recall/why-not"}:
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    if parsed.path == "/api/recall/explain":
+                        self._send_json(HTTPStatus.OK, app.dispatch_explain_recall(qs))
+                    else:
+                        self._send_json(HTTPStatus.OK, app.dispatch_why_not(qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
                 except Exception as exc:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,

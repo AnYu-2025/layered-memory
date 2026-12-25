@@ -53,6 +53,7 @@ from layered_memory.packer import pack_context
 from layered_memory.policy import DEFAULT_MAX_BYTES as POLICY_MAX_BYTES
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.snapshots import snapshot_readiness
+from layered_memory.explain import explain_recall, why_not
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.mcp_study import (
     STUDY_WRITE_TOOLS,
@@ -816,6 +817,43 @@ def tool_definitions() -> list[JsonDict]:
             read_only=True,
         ),
         _tool(
+            "memory_explain_recall",
+            "Explain Access-scoped recall ranking and score breakdown. Read-only; "
+            "never returns field values. Access and now are server-bound.",
+            {
+                "query": str_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "kinds": {"type": "array", "items": {"type": "string"}},
+                "min_confidence": num_prop,
+                "include_unconfirmed": bool_prop,
+                "include_graph": bool_prop,
+                "hops": {"type": "integer", "minimum": 0, "maximum": 2},
+                "exclude_superseded": bool_prop,
+                "max_excluded": {"type": "integer", "minimum": 0, "maximum": 50},
+            },
+            ["query"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_why_not",
+            "Explain why a memory id was or was not returned for a query. "
+            "Read-only; inaccessible ids return not_found_or_inaccessible. "
+            "Access and now are server-bound.",
+            {
+                "memory_id": str_prop,
+                "query": str_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "kinds": {"type": "array", "items": {"type": "string"}},
+                "min_confidence": num_prop,
+                "include_unconfirmed": bool_prop,
+                "include_graph": bool_prop,
+                "hops": {"type": "integer", "minimum": 0, "maximum": 2},
+                "exclude_superseded": bool_prop,
+            },
+            ["memory_id", "query"],
+            read_only=True,
+        ),
+        _tool(
             "memory_audit_events",
             "List owner-scoped tamper-evident audit events for the bound Access. "
             "Never returns memory text and cannot override owner.",
@@ -1074,6 +1112,8 @@ class McpMemoryServer:
             "memory_handoff_export": McpMemoryServer._tool_handoff_export,
             "memory_handoff_verify": McpMemoryServer._tool_handoff_verify,
             "memory_handoff_import": McpMemoryServer._tool_handoff_import,
+            "memory_explain_recall": McpMemoryServer._tool_explain_recall,
+            "memory_why_not": McpMemoryServer._tool_why_not,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -2070,6 +2110,81 @@ class McpMemoryServer:
             now=self._now(),
         )
         return exported.to_dict()
+
+    def _tool_explain_recall(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({
+                "query",
+                "limit",
+                "kinds",
+                "min_confidence",
+                "include_unconfirmed",
+                "include_graph",
+                "hops",
+                "exclude_superseded",
+                "max_excluded",
+            }),
+        )
+        query = _as_raw_str(args, "query", required=True, max_bytes=4096)
+        assert query is not None
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        hops = _as_int(args, "hops", required=False, lower=0, upper=2)
+        max_excluded = _as_int(args, "max_excluded", required=False, lower=0, upper=50)
+        kinds = _as_str_list(args, "kinds", required=False)
+        min_confidence = _as_float(args, "min_confidence", required=False)
+        return explain_recall(
+            self.service,
+            self.access,
+            query,
+            limit=10 if limit is None else limit,
+            kinds=kinds,
+            min_confidence=0.0 if min_confidence is None else min_confidence,
+            include_unconfirmed=_as_bool(args, "include_unconfirmed", default=True),
+            now=self._now(),
+            include_graph=_as_bool(args, "include_graph", default=False),
+            hops=1 if hops is None else hops,
+            exclude_superseded=_as_bool(args, "exclude_superseded", default=False),
+            max_excluded=max_excluded,
+        )
+
+    def _tool_why_not(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({
+                "memory_id",
+                "query",
+                "limit",
+                "kinds",
+                "min_confidence",
+                "include_unconfirmed",
+                "include_graph",
+                "hops",
+                "exclude_superseded",
+            }),
+        )
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        query = _as_raw_str(args, "query", required=True, max_bytes=4096)
+        assert memory_id is not None
+        assert query is not None
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        hops = _as_int(args, "hops", required=False, lower=0, upper=2)
+        kinds = _as_str_list(args, "kinds", required=False)
+        min_confidence = _as_float(args, "min_confidence", required=False)
+        return why_not(
+            self.service,
+            self.access,
+            memory_id,
+            query,
+            limit=10 if limit is None else limit,
+            kinds=kinds,
+            min_confidence=0.0 if min_confidence is None else min_confidence,
+            include_unconfirmed=_as_bool(args, "include_unconfirmed", default=True),
+            now=self._now(),
+            include_graph=_as_bool(args, "include_graph", default=False),
+            hops=1 if hops is None else hops,
+            exclude_superseded=_as_bool(args, "exclude_superseded", default=False),
+        )
 
     def _tool_timeline(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(args, frozenset({"since", "until", "bucket", "limit"}))
