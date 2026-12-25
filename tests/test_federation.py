@@ -690,7 +690,9 @@ class FederationSurfaceTests(FederationTestCase):
         )
         self.assertEqual(status, 200, caps)
         self.assertIn("federation", [item["id"] for item in caps["modules"]])
-        self.assertEqual(caps, workbench_capabilities())
+        self.assertEqual(caps, workbench_capabilities(federated_sources=1))
+        self.assertEqual(caps["federated_sources"], 1)
+        self.assertFalse(caps["read_only"])
         self.assertEqual(_db_fingerprint(self.db), before)
         self.assertEqual(_db_fingerprint(secondary), before_s)
 

@@ -126,8 +126,10 @@ model and security boundaries:
   (no CDN, fonts, or remote assets). Workbench panels render API and memory
   text through `textContent` / `document.createElement`. `GET /api/workbench/capabilities`
   requires the operator token, performs no database reads or writes, and
-  returns module/route metadata with `allow_nan=False`. Policy scan findings
-  never echo raw secrets.
+  returns module/route metadata with `allow_nan=False`, including the 10
+  workbench panels, server `read_only` mode, and registered federated source
+  count. Policy scan findings and staging hygiene badges never echo raw secrets.
+  Federation panels show startup aliases only, never host filesystem paths.
 - **Request framing & resource bounds**: `POST` endpoints reject
   `Transfer-Encoding`, duplicate/non-numeric/negative `Content-Length` (`400`),
   bodies exceeding `max_body_bytes` (default 2 MiB, `413`), invalid parameter

@@ -272,6 +272,20 @@
     <span data-workbench-tab="policy">Policy &amp; Secret Scan</span>
     <span data-workbench-tab="graph">Graph &amp; Consolidate</span>
     <span data-workbench-tab="handoff">Handoff &amp; Export</span>
+    <span data-workbench-tab="explain">Explain / Why-Not</span>
+    <span data-workbench-tab="staging">Staging Review Queue</span>
+    <span data-workbench-tab="federation">Federation</span>
+    <span data-workbench-tab="watches">Watchlist &amp; Alerts</span>
+    <span data-workbench-panel="overview">Overview &amp; Health</span>
+    <span data-workbench-panel="packer">Context Packer</span>
+    <span data-workbench-panel="timeline">Timeline &amp; Digest</span>
+    <span data-workbench-panel="policy">Policy &amp; Secret Scan</span>
+    <span data-workbench-panel="graph">Graph &amp; Consolidate</span>
+    <span data-workbench-panel="handoff">Handoff &amp; Export</span>
+    <span data-workbench-panel="explain">Explain / Why-Not</span>
+    <span data-workbench-panel="staging">Staging Review Queue</span>
+    <span data-workbench-panel="federation">Federation</span>
+    <span data-workbench-panel="watches">Watchlist &amp; Alerts</span>
   </div>
   <script id="lm-bootstrap" type="application/json">__LM_BOOTSTRAP_JSON__</script>
   <script>
@@ -804,6 +818,36 @@
     const [handoffPacketJson, setHandoffPacketJson] = useState("");
     const [handoffVerify, setHandoffVerify] = useState(null);
     const [mdExport, setMdExport] = useState(null);
+    const [explainQuery, setExplainQuery] = useState("pork rice");
+    const [explainMemoryId, setExplainMemoryId] = useState("");
+    const [explainScope, setExplainScope] = useState("");
+    const [explainResult, setExplainResult] = useState(null);
+    const [whyNotResult, setWhyNotResult] = useState(null);
+    const [stagingStatus, setStagingStatus] = useState("");
+    const [stagingList, setStagingList] = useState(null);
+    const [proposeAction, setProposeAction] = useState("create");
+    const [proposeSummary, setProposeSummary] = useState("staged pork rice note");
+    const [proposeKind, setProposeKind] = useState("fact");
+    const [proposeMemoryId, setProposeMemoryId] = useState("");
+    const [proposeResult, setProposeResult] = useState(null);
+    const [reviewPreview, setReviewPreview] = useState(null);
+    const [fedSources, setFedSources] = useState(null);
+    const [fedQuery, setFedQuery] = useState("pork rice");
+    const [fedFusion, setFedFusion] = useState("rrf");
+    const [fedBudget, setFedBudget] = useState(800);
+    const [fedRecall, setFedRecall] = useState(null);
+    const [fedPack, setFedPack] = useState(null);
+    const [watchList, setWatchList] = useState(null);
+    const [watchEval, setWatchEval] = useState(null);
+    const [watchName, setWatchName] = useState("meal-query");
+    const [watchRule, setWatchRule] = useState("query_match");
+    const [watchSeverity, setWatchSeverity] = useState("warning");
+    const [watchQuery, setWatchQuery] = useState("pork rice");
+    const [watchMinHits, setWatchMinHits] = useState(1);
+    const [watchWithin, setWatchWithin] = useState(7 * BOOT.day_seconds);
+    const [watchMinCount, setWatchMinCount] = useState(1);
+    const [watchMaxRatio, setWatchMaxRatio] = useState("0.5");
+    const [watchAddResult, setWatchAddResult] = useState(null);
 
     const qsBase = () => {
       const qs = new URLSearchParams();
@@ -921,6 +965,153 @@
       if (res) setMdExport(res);
     };
 
+    const serverReadOnly = Boolean((caps && caps.read_only) || BOOT.read_only);
+    const federatedCount = caps && typeof caps.federated_sources === "number"
+      ? caps.federated_sources
+      : (typeof BOOT.federated_sources === "number" ? BOOT.federated_sources : 0);
+
+    const loadCaps = async () => {
+      const cap = await callGet("/api/workbench/capabilities", "读取工作台能力清单");
+      if (cap) setCaps(cap);
+      return cap;
+    };
+
+    const runExplain = async () => {
+      const qs = qsBase();
+      qs.set("query", explainQuery);
+      qs.set("limit", "10");
+      if (explainScope) qs.set("kind", explainScope);
+      const res = await callGet("/api/recall/explain?" + qs.toString(), "解释召回分数拆解");
+      if (res) setExplainResult(res);
+    };
+
+    const runWhyNot = async () => {
+      const qs = qsBase();
+      qs.set("query", explainQuery);
+      qs.set("memory_id", explainMemoryId);
+      qs.set("limit", "10");
+      if (explainScope) qs.set("kind", explainScope);
+      const res = await callGet("/api/recall/why-not?" + qs.toString(), "解释记忆为何未入选");
+      if (res) setWhyNotResult(res);
+    };
+
+    const loadStaging = async () => {
+      await loadCaps();
+      const qs = qsBase();
+      qs.set("limit", "100");
+      if (stagingStatus) qs.set("status", stagingStatus);
+      const res = await callGet("/api/staging/proposals?" + qs.toString(), "列出暂存提案");
+      if (res) setStagingList(res);
+    };
+
+    const submitProposal = async () => {
+      const payload = { action: proposeAction };
+      if (proposeAction === "create") {
+        payload.payload = { kind: proposeKind, summary: proposeSummary, scope: "user" };
+      } else if (proposeAction === "correct_summary") {
+        payload.payload = { memory_id: proposeMemoryId, new_summary: proposeSummary };
+      } else if (proposeAction === "forget") {
+        payload.payload = { memory_id: proposeMemoryId };
+      }
+      const res = await callPost("/api/staging/propose", payload, "提交暂存提案");
+      if (res) {
+        setProposeResult(res);
+        await loadStaging();
+      }
+    };
+
+    const reviewProposal = async (proposalId, decision, dryRun) => {
+      const res = await callPost("/api/staging/review", {
+        proposal_id: proposalId,
+        decision: decision,
+        dry_run: Boolean(dryRun),
+      }, dryRun ? "预演审阅提案" : "执行审阅提案");
+      if (res) {
+        setReviewPreview(res);
+        if (!dryRun) await loadStaging();
+      }
+    };
+
+    const loadFederation = async () => {
+      await loadCaps();
+      const res = await callGet("/api/federation/sources", "列出联邦只读源别名");
+      if (res) setFedSources(res);
+    };
+
+    const runFedRecall = async () => {
+      const qs = qsBase();
+      qs.set("query", fedQuery);
+      qs.set("fusion", fedFusion);
+      qs.set("limit", "10");
+      const res = await callGet("/api/federation/recall?" + qs.toString(), "联邦召回");
+      if (res) setFedRecall(res);
+    };
+
+    const runFedPack = async () => {
+      const budget = parseInt(String(fedBudget), 10);
+      const res = await callPost("/api/federation/pack", {
+        query: fedQuery,
+        fusion: fedFusion,
+        budget_tokens: Number.isFinite(budget) ? budget : 800,
+        format: "markdown",
+      }, "联邦上下文打包");
+      if (res) setFedPack(res);
+    };
+
+    const loadWatches = async () => {
+      await loadCaps();
+      const qs = qsBase();
+      const listed = await callGet("/api/watches?" + qs.toString(), "列出监视规则");
+      if (listed) setWatchList(listed);
+      const evaluated = await callGet("/api/watches/evaluate?" + qs.toString(), "评估监视告警");
+      if (evaluated) setWatchEval(evaluated);
+    };
+
+    const watchParams = () => {
+      if (watchRule === "query_match") {
+        return { query: watchQuery, min_hits: parseInt(String(watchMinHits), 10) || 1 };
+      }
+      if (watchRule === "expiring_soon") {
+        return {
+          within_seconds: parseInt(String(watchWithin), 10) || (7 * BOOT.day_seconds),
+          min_count: parseInt(String(watchMinCount), 10) || 1,
+        };
+      }
+      if (watchRule === "unconfirmed_ratio") {
+        const ratio = parseFloat(String(watchMaxRatio));
+        return { max_ratio: Number.isFinite(ratio) ? ratio : 0.5 };
+      }
+      return { min_count: parseInt(String(watchMinCount), 10) || 1 };
+    };
+
+    const addWatchRule = async () => {
+      const res = await callPost("/api/watches", {
+        name: watchName,
+        rule_type: watchRule,
+        severity: watchSeverity,
+        params: watchParams(),
+      }, "添加监视规则");
+      if (res) {
+        setWatchAddResult(res);
+        await loadWatches();
+      }
+    };
+
+    const removeWatchRule = async (watchId) => {
+      const res = await callPost("/api/watches/remove", { watch_id: watchId }, "删除监视规则");
+      if (res) await loadWatches();
+    };
+
+    const hygieneBadges = (hygiene) => {
+      const info = hygiene && typeof hygiene === "object" ? hygiene : {};
+      const count = info.finding_count || 0;
+      const rules = info.rule_ids || [];
+      return h("span", {},
+        h("span", { className: "badge " + (count ? "warn" : "ok") }, "findings " + String(count)),
+        rules.map((rule) => h("span", { key: String(rule), className: "badge warn" }, String(rule)))
+      );
+    };
+
     const tabs = [
       ["overview", "Overview & Health"],
       ["packer", "Context Packer"],
@@ -928,6 +1119,10 @@
       ["policy", "Policy & Secret Scan"],
       ["graph", "Graph & Consolidate"],
       ["handoff", "Handoff & Export"],
+      ["explain", "Explain / Why-Not"],
+      ["staging", "Staging Review Queue"],
+      ["federation", "Federation"],
+      ["watches", "Watchlist & Alerts"],
     ];
 
     const doctorReport = doctor && doctor.report ? doctor.report : doctor;
@@ -937,7 +1132,7 @@
       h("div", { className: "card mb-3" },
         h("h2", {}, "Local Web UI Workbench"),
         h("div", { className: "muted" },
-          "离线单页工作台：Doctor、策略/密钥扫描、上下文打包、时间线、图谱、整合计划、审计链、交接包与 L1 Markdown 导出。全部渲染使用 textContent / createElement。"
+          "离线单页工作台：Doctor、策略/密钥扫描、上下文打包、时间线、图谱、整合计划、审计链、交接包、召回解释、暂存审阅、联邦召回、监视告警与 L1 Markdown 导出。全部渲染使用 textContent / createElement。"
         )
       ),
       h("div", { className: "tabs" },
@@ -1244,6 +1439,382 @@
                 : null
             ),
             mdExport ? h("pre", { className: "wb-pre" }, String(mdExport.markdown || "")) : null
+          )
+        : null,
+
+      wbTab === "explain"
+        ? h("div", { className: "card", "data-workbench-panel": "explain" },
+            h("h3", {}, "Explain / Why-Not"),
+            h("div", { className: "muted mb-2" },
+              "只读 L1 分数拆解：lexical / recency / confirmation 权重与命中词项。排除原因不含 L2 字段值。"
+            ),
+            h("label", { className: "field-lbl" }, "Query"),
+            h("input", { value: explainQuery, onInput: (e) => setExplainQuery(e.target.value) }),
+            h("div", { className: "form-grid mt-2" },
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Optional memory id"),
+                h("input", { value: explainMemoryId, onInput: (e) => setExplainMemoryId(e.target.value) })
+              ),
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Optional kind / scope"),
+                h("input", { value: explainScope, onInput: (e) => setExplainScope(e.target.value) })
+              )
+            ),
+            h("div", { className: "row mt-2" },
+              h("button", { className: "btn-primary", disabled: busy, onClick: runExplain }, "解释召回"),
+              h("button", {
+                className: "btn-sm",
+                disabled: busy || !explainMemoryId,
+                onClick: runWhyNot,
+              }, "Why-Not")
+            ),
+            explainResult
+              ? h("div", { className: "mt-3" },
+                  h("div", { className: "stat-label" }, "Matched terms"),
+                  h("div", { className: "muted" },
+                    String((explainResult.normalized_terms || []).join(", ") || "none")
+                  ),
+                  h("ul", { className: "wb-list" },
+                    (explainResult.results || []).map((hit) =>
+                      h("li", { key: hit.memory_id },
+                        String(hit.memory_id) + " · rank " + String(hit.rank)
+                          + " · score " + String(hit.score)
+                          + " · lexical " + String((hit.breakdown || {}).lexical)
+                          + " · recency " + String((hit.breakdown || {}).retention)
+                          + " · confirm " + String((hit.breakdown || {}).confirmation_factor)
+                          + " · terms " + String((hit.matched_terms || []).join(", "))
+                          + " · " + String(hit.summary || "")
+                      )
+                    )
+                  ),
+                  h("div", { className: "stat-label mt-2" }, "Exclusion summary"),
+                  h("pre", { className: "wb-pre" }, wbText({
+                    excluded_summary: explainResult.excluded_summary,
+                    excluded_samples: explainResult.excluded_samples,
+                  }))
+                )
+              : h("div", { className: "muted mt-2" }, "召回解释将显示 lexical / recency / confirmation 拆解。"),
+            whyNotResult
+              ? h("pre", { className: "wb-pre" }, wbText({
+                  found: whyNotResult.found,
+                  status: whyNotResult.status,
+                  included: whyNotResult.included,
+                  memory_id: whyNotResult.memory_id,
+                  score: whyNotResult.score,
+                  matched_terms: whyNotResult.matched_terms,
+                  breakdown: whyNotResult.breakdown,
+                  exclusion_reasons: whyNotResult.exclusion_reasons,
+                  summary: whyNotResult.summary,
+                }))
+              : null
+          )
+        : null,
+
+      wbTab === "staging"
+        ? h("div", { className: "card", "data-workbench-panel": "staging" },
+            h("h3", {}, "Staging Review Queue"),
+            serverReadOnly
+              ? h("div", { className: "badge warn mb-2" }, "server --read-only: propose / apply disabled")
+              : null,
+            h("div", { className: "form-grid" },
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Status filter"),
+                h("select", { value: stagingStatus, onChange: (e) => setStagingStatus(e.target.value) },
+                  h("option", { value: "" }, "all"),
+                  h("option", { value: "pending" }, "pending"),
+                  h("option", { value: "approved" }, "approved"),
+                  h("option", { value: "rejected" }, "rejected")
+                )
+              )
+            ),
+            h("button", { className: "btn-primary", disabled: busy, onClick: loadStaging }, "列出提案"),
+            stagingList
+              ? h("ul", { className: "wb-list" },
+                  (stagingList.proposals || []).length
+                    ? (stagingList.proposals || []).map((item) =>
+                        h("li", { key: item.proposal_id },
+                          h("div", {},
+                            String(item.proposal_id) + " · " + String(item.status)
+                              + " · " + String(item.action)
+                          ),
+                          hygieneBadges(item.hygiene),
+                          h("div", { className: "row mt-2" },
+                            h("button", {
+                              className: "btn-sm",
+                              disabled: busy,
+                              onClick: () => reviewProposal(item.proposal_id, "approve", true),
+                            }, "Dry-Run Approve"),
+                            h("button", {
+                              className: "btn-sm",
+                              disabled: busy,
+                              onClick: () => reviewProposal(item.proposal_id, "reject", true),
+                            }, "Dry-Run Reject"),
+                            serverReadOnly
+                              ? null
+                              : h("button", {
+                                  className: "btn-ok btn-sm",
+                                  disabled: busy,
+                                  onClick: () => reviewProposal(item.proposal_id, "approve", false),
+                                }, "Approve"),
+                            serverReadOnly
+                              ? null
+                              : h("button", {
+                                  className: "btn-sm",
+                                  disabled: busy,
+                                  onClick: () => reviewProposal(item.proposal_id, "reject", false),
+                                }, "Reject")
+                          )
+                        )
+                      )
+                    : h("li", {}, "no proposals")
+                )
+              : h("div", { className: "muted mt-2" }, "提案列表只显示规则 ID 与计数，不回显原始密钥。"),
+            reviewPreview
+              ? h("pre", { className: "wb-pre" }, wbText({
+                  dry_run: reviewPreview.dry_run,
+                  decision: reviewPreview.decision,
+                  status: reviewPreview.status,
+                  proposal_id: reviewPreview.proposal_id,
+                  hygiene: reviewPreview.hygiene,
+                }))
+              : null,
+            serverReadOnly
+              ? h("div", { className: "muted mt-3" }, "只读模式仍可列出提案并 dry-run 预演。")
+              : h("div", { className: "mt-3" },
+                  h("div", { className: "stat-label" }, "Submit proposal"),
+                  h("div", { className: "form-grid" },
+                    h("div", {},
+                      h("label", { className: "field-lbl" }, "Action"),
+                      h("select", { value: proposeAction, onChange: (e) => setProposeAction(e.target.value) },
+                        h("option", { value: "create" }, "create"),
+                        h("option", { value: "correct_summary" }, "correct_summary"),
+                        h("option", { value: "forget" }, "forget")
+                      )
+                    ),
+                    h("div", {},
+                      h("label", { className: "field-lbl" }, "Kind"),
+                      h("input", { value: proposeKind, onInput: (e) => setProposeKind(e.target.value) })
+                    )
+                  ),
+                  h("label", { className: "field-lbl" }, "Summary / new summary"),
+                  h("input", { value: proposeSummary, onInput: (e) => setProposeSummary(e.target.value) }),
+                  h("label", { className: "field-lbl" }, "Memory id (correct / forget)"),
+                  h("input", { value: proposeMemoryId, onInput: (e) => setProposeMemoryId(e.target.value) }),
+                  h("button", { className: "btn-primary mt-2", disabled: busy, onClick: submitProposal }, "提交提案"),
+                  proposeResult
+                    ? h("div", { className: "mt-2" },
+                        h("div", {}, String(proposeResult.proposal_id || "") + " · " + String(proposeResult.status || "")),
+                        hygieneBadges(proposeResult.hygiene)
+                      )
+                    : null
+                )
+          )
+        : null,
+
+      wbTab === "federation"
+        ? h("div", { className: "card", "data-workbench-panel": "federation" },
+            h("h3", {}, "Federation"),
+            h("div", { className: "muted mb-2" },
+              "只显示启动时注册的只读别名，不回显主机路径。融合策略 rrf / weighted。跨源近重复显示 also_in_sources。"
+            ),
+            h("button", { className: "btn-primary", disabled: busy, onClick: loadFederation }, "列出联邦源"),
+            fedSources
+              ? h("ul", { className: "wb-list" },
+                  (fedSources.sources || []).map((src) =>
+                    h("li", { key: src.alias },
+                      h("span", { className: "badge primary" }, String(src.alias)),
+                      " weight " + String(src.weight)
+                        + " · " + (src.available ? "available" : "unavailable")
+                    )
+                  )
+                )
+              : null,
+            (fedSources && federatedCount === 0) || (fedSources && (fedSources.sources || []).filter((src) => src.alias !== "primary").length === 0)
+              ? h("div", { className: "muted mt-2" },
+                  "当前没有副库。启动 layered-memory-web 时使用 --federated-source alias=path 注册只读别名。"
+                )
+              : null,
+            h("div", { className: "form-grid mt-3" },
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Federated query"),
+                h("input", { value: fedQuery, onInput: (e) => setFedQuery(e.target.value) })
+              ),
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Fusion"),
+                h("select", { value: fedFusion, onChange: (e) => setFedFusion(e.target.value) },
+                  h("option", { value: "rrf" }, "rrf"),
+                  h("option", { value: "weighted" }, "weighted")
+                )
+              ),
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Token budget"),
+                h("input", {
+                  type: "number", min: "32",
+                  value: String(fedBudget),
+                  onInput: (e) => setFedBudget(parseInt(e.target.value, 10) || 800),
+                })
+              )
+            ),
+            h("div", { className: "row mt-2" },
+              h("button", { className: "btn-primary", disabled: busy, onClick: runFedRecall }, "联邦召回"),
+              h("button", { className: "btn-sm", disabled: busy, onClick: runFedPack }, "联邦打包")
+            ),
+            fedRecall
+              ? h("ul", { className: "wb-list" },
+                  (fedRecall.results || []).map((hit) =>
+                    h("li", { key: String(hit.source_alias) + ":" + String(hit.memory_id) },
+                      h("span", { className: "badge primary" }, String(hit.source_alias)),
+                      " " + String(hit.memory_id) + " · " + String(hit.summary || ""),
+                      (hit.also_in_sources || []).map((alias) =>
+                        h("span", { key: String(alias), className: "badge" }, "also_in " + String(alias))
+                      )
+                    )
+                  )
+                )
+              : null,
+            fedPack
+              ? h("div", { className: "mt-2" },
+                  h("span", { className: "badge primary" },
+                    String(fedPack.used_tokens) + " / " + String(fedPack.budget_tokens)
+                  ),
+                  h("pre", { className: "wb-pre" }, String(fedPack.rendered || ""))
+                )
+              : null
+          )
+        : null,
+
+      wbTab === "watches"
+        ? h("div", { className: "card", "data-workbench-panel": "watches" },
+            h("h3", {}, "Watchlist & Alerts"),
+            serverReadOnly
+              ? h("div", { className: "badge warn mb-2" }, "server --read-only: add / remove disabled")
+              : null,
+            h("button", { className: "btn-primary", disabled: busy, onClick: loadWatches }, "列出并评估监视"),
+            watchList
+              ? h("ul", { className: "wb-list" },
+                  (watchList.watches || []).length
+                    ? (watchList.watches || []).map((item) =>
+                        h("li", { key: item.watch_id },
+                          h("span", { className: "badge " + (item.severity === "critical" ? "err" : "warn") },
+                            String(item.severity)
+                          ),
+                          " " + String(item.name) + " · " + String(item.rule_type)
+                            + (item.enabled ? " · enabled" : " · disabled"),
+                          serverReadOnly
+                            ? null
+                            : h("button", {
+                                className: "btn-sm",
+                                disabled: busy,
+                                onClick: () => removeWatchRule(item.watch_id),
+                              }, "Remove")
+                        )
+                      )
+                    : h("li", {}, "no watches")
+                )
+              : h("div", { className: "muted mt-2" }, "监视列表与评估在缺表时返回空结果且不建表。"),
+            watchEval
+              ? h("ul", { className: "wb-list" },
+                  (watchEval.alerts || []).map((alert) =>
+                    h("li", { key: alert.watch_id },
+                      h("span", { className: "badge " + (alert.triggered ? "err" : "ok") },
+                        alert.triggered ? "triggered" : "quiet"
+                      ),
+                      h("span", { className: "badge " + (alert.severity === "critical" ? "err" : "warn") },
+                        String(alert.severity)
+                      ),
+                      " " + String(alert.name) + " · " + String(alert.rule_type)
+                        + " · " + String(alert.summary || "")
+                    )
+                  )
+                )
+              : null,
+            serverReadOnly
+              ? h("div", { className: "muted mt-3" }, "只读模式仍可列出规则并评估告警。")
+              : h("div", { className: "mt-3" },
+                  h("div", { className: "stat-label" }, "Add watch"),
+                  h("div", { className: "form-grid" },
+                    h("div", {},
+                      h("label", { className: "field-lbl" }, "Name"),
+                      h("input", { value: watchName, onInput: (e) => setWatchName(e.target.value) })
+                    ),
+                    h("div", {},
+                      h("label", { className: "field-lbl" }, "Rule type"),
+                      h("select", { value: watchRule, onChange: (e) => setWatchRule(e.target.value) },
+                        h("option", { value: "query_match" }, "query_match"),
+                        h("option", { value: "expiring_soon" }, "expiring_soon"),
+                        h("option", { value: "unconfirmed_ratio" }, "unconfirmed_ratio"),
+                        h("option", { value: "pending_proposals" }, "pending_proposals"),
+                        h("option", { value: "secret_hygiene" }, "secret_hygiene")
+                      )
+                    ),
+                    h("div", {},
+                      h("label", { className: "field-lbl" }, "Severity"),
+                      h("select", { value: watchSeverity, onChange: (e) => setWatchSeverity(e.target.value) },
+                        h("option", { value: "info" }, "info"),
+                        h("option", { value: "warning" }, "warning"),
+                        h("option", { value: "critical" }, "critical")
+                      )
+                    )
+                  ),
+                  watchRule === "query_match"
+                    ? h("div", { className: "form-grid" },
+                        h("div", {},
+                          h("label", { className: "field-lbl" }, "Query"),
+                          h("input", { value: watchQuery, onInput: (e) => setWatchQuery(e.target.value) })
+                        ),
+                        h("div", {},
+                          h("label", { className: "field-lbl" }, "Min hits"),
+                          h("input", {
+                            type: "number", min: "1",
+                            value: String(watchMinHits),
+                            onInput: (e) => setWatchMinHits(parseInt(e.target.value, 10) || 1),
+                          })
+                        )
+                      )
+                    : null,
+                  watchRule === "expiring_soon"
+                    ? h("div", { className: "form-grid" },
+                        h("div", {},
+                          h("label", { className: "field-lbl" }, "Within seconds"),
+                          h("input", {
+                            type: "number", min: "1",
+                            value: String(watchWithin),
+                            onInput: (e) => setWatchWithin(parseInt(e.target.value, 10) || (7 * BOOT.day_seconds)),
+                          })
+                        ),
+                        h("div", {},
+                          h("label", { className: "field-lbl" }, "Min count"),
+                          h("input", {
+                            type: "number", min: "1",
+                            value: String(watchMinCount),
+                            onInput: (e) => setWatchMinCount(parseInt(e.target.value, 10) || 1),
+                          })
+                        )
+                      )
+                    : null,
+                  watchRule === "unconfirmed_ratio"
+                    ? h("div", {},
+                        h("label", { className: "field-lbl" }, "Max ratio"),
+                        h("input", { value: watchMaxRatio, onInput: (e) => setWatchMaxRatio(e.target.value) })
+                      )
+                    : null,
+                  (watchRule === "pending_proposals" || watchRule === "secret_hygiene")
+                    ? h("div", {},
+                        h("label", { className: "field-lbl" }, "Min count"),
+                        h("input", {
+                          type: "number", min: "1",
+                          value: String(watchMinCount),
+                          onInput: (e) => setWatchMinCount(parseInt(e.target.value, 10) || 1),
+                        })
+                      )
+                    : null,
+                  h("button", { className: "btn-primary mt-2", disabled: busy, onClick: addWatchRule }, "添加监视"),
+                  watchAddResult
+                    ? h("div", { className: "muted mt-2" },
+                        String(watchAddResult.watch_id || "") + " · " + String(watchAddResult.name || "")
+                      )
+                    : null
+                )
           )
         : null
     );

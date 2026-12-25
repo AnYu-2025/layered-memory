@@ -53,8 +53,6 @@ WORKBENCH_MODULES: tuple[dict[str, Any], ...] = (
             "GET /api/graph/recall",
             "GET /api/graph/neighbors",
             "GET /api/consolidate/plan",
-            "GET /api/recall/explain",
-            "GET /api/recall/why-not",
         ),
     },
     {
@@ -64,6 +62,14 @@ WORKBENCH_MODULES: tuple[dict[str, Any], ...] = (
             "POST /api/handoff/export",
             "POST /api/handoff/verify",
             "GET /api/export/markdown",
+        ),
+    },
+    {
+        "id": "explain",
+        "title": "Explain / Why-Not",
+        "routes": (
+            "GET /api/recall/explain",
+            "GET /api/recall/why-not",
         ),
     },
     {
@@ -100,8 +106,16 @@ WORKBENCH_MODULES: tuple[dict[str, Any], ...] = (
 CAPABILITIES_ROUTE = "GET /api/workbench/capabilities"
 
 
-def workbench_capabilities() -> dict[str, Any]:
+def workbench_capabilities(
+    *,
+    read_only: bool = False,
+    federated_sources: int = 0,
+) -> dict[str, Any]:
     """Return enabled workbench modules and routes without touching the DB."""
+    if isinstance(federated_sources, bool) or not isinstance(federated_sources, int):
+        raise ValueError("federated_sources must be an integer")
+    if federated_sources < 0:
+        raise ValueError("federated_sources must be >= 0")
     modules: list[dict[str, Any]] = []
     routes: list[str] = [CAPABILITIES_ROUTE]
     for item in WORKBENCH_MODULES:
@@ -120,7 +134,8 @@ def workbench_capabilities() -> dict[str, Any]:
         "ok": True,
         "version": __version__,
         "offline": True,
-        "read_only": True,
+        "read_only": bool(read_only),
+        "federated_sources": int(federated_sources),
         "modules": modules,
         "routes": routes,
     }

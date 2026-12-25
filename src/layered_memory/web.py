@@ -18,9 +18,10 @@ Security boundary (per SECURITY.md):
 - Holds a single ``MemoryService`` instance in-process so 5-second monotonic
   detail tickets can be issued and redeemed interactively.
 - The offline workbench UI calls authenticated Doctor, packer, timeline,
-  policy, graph, consolidate, handoff, and Markdown export APIs. Dynamic
-  content is rendered without ``innerHTML``. ``GET /api/workbench/capabilities``
-  is authenticated, read-only, and never opens the database.
+  policy, graph, consolidate, handoff, explain/why-not, staging, federation,
+  watches, and Markdown export APIs. Dynamic content is rendered without
+  ``innerHTML``. ``GET /api/workbench/capabilities`` is authenticated,
+  read-only, and never opens the database.
 """
 
 # SPDX-License-Identifier: MIT
@@ -414,6 +415,8 @@ class MemoryWebApp:
             "initial_now": self.current_now,
             "day_seconds": DAY,
             "allow_reset": self.allow_reset,
+            "read_only": self.read_only,
+            "federated_sources": len(self.federated_sources),
         }
 
     def render_index_html(self) -> str:
@@ -2910,7 +2913,13 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         },
                     )
                     return
-                self._send_json(HTTPStatus.OK, workbench_capabilities())
+                self._send_json(
+                    HTTPStatus.OK,
+                    workbench_capabilities(
+                        read_only=app.read_only,
+                        federated_sources=len(app.federated_sources),
+                    ),
+                )
                 return
             if parsed.path == "/api/health/doctor":
                 origin_err = self._check_origin_and_fetch_site()
