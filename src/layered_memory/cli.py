@@ -29,7 +29,9 @@ from layered_memory.service import (
     Detail,
     Draft,
     MemoryService,
+    stamp,
 )
+from layered_memory.audit import AuditLog, record_surface_event
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report, write_jsonl
 from layered_memory.doctor import doctor_exit_code, format_doctor_text, report_json, run_doctor
 from layered_memory.graph import MemoryGraph
@@ -782,6 +784,146 @@ def _audit_point(db: sqlite3.Connection, access: Access, point_id: int) -> dict[
     }
 
 
+_CLI_MUTATING_ACTIONS = {
+    "record": "record",
+    "link": "link",
+    "unlink": "unlink",
+    "confirm": "confirm",
+    "forget": "forget",
+    "decay": "decay",
+    "attest": "attest",
+    "adopt": "adopt",
+    "erase-point": "erase_point",
+    "append": "append",
+    "correct-detail": "correct_detail",
+    "correct-summary": "correct_summary",
+    "import": "import",
+}
+
+
+def _cli_target_id(ns: argparse.Namespace) -> str:
+    for name in ("memory_id", "src_id", "point_id"):
+        value = getattr(ns, name, None)
+        if value not in (None, ""):
+            return str(value)
+    return ""
+
+
+def _cli_audit_detail(ns: argparse.Namespace) -> dict[str, Any]:
+    detail: dict[str, Any] = {}
+    if getattr(ns, "command", None) == "forget":
+        detail["erase_text"] = bool(getattr(ns, "erase_text", False))
+    if getattr(ns, "command", None) == "decay":
+        detail["dry_run"] = bool(getattr(ns, "dry_run", False))
+    if getattr(ns, "command", None) == "import":
+        detail["dry_run"] = bool(getattr(ns, "dry_run", False))
+    if getattr(ns, "command", None) == "link":
+        relation = getattr(ns, "relation", None)
+        if isinstance(relation, str) and relation:
+            detail["relation"] = relation
+    if getattr(ns, "command", None) == "unlink":
+        relation = getattr(ns, "relation", None)
+        if isinstance(relation, str) and relation:
+            detail["relation"] = relation
+    if getattr(ns, "command", None) == "confirm":
+        detail["fields_only"] = bool(getattr(ns, "fields_only", False))
+        detail["include_summary"] = not bool(getattr(ns, "fields_only", False))
+    return detail
+
+
+def _record_cli_audit(ns: argparse.Namespace, code: int) -> None:
+    command = getattr(ns, "command", None)
+    action = _CLI_MUTATING_ACTIONS.get(str(command) if command is not None else "")
+    if action is None:
+        return
+    db_path = Path(ns.db)
+    if not db_path.is_file():
+        return
+    if getattr(ns, "dry_run", False):
+        return
+    outcome = "ok" if code == 0 else ("miss" if code == 1 else "error")
+    record_surface_event(
+        ns.db,
+        _access(ns),
+        action,
+        actor=str(ns.session),
+        surface="cli",
+        target_id=_cli_target_id(ns),
+        outcome=outcome,
+        detail=_cli_audit_detail(ns),
+        now=ns.now,
+    )
+
+
+def _audit_log(ns: argparse.Namespace) -> AuditLog:
+    return AuditLog(ns.db)
+
+
+def _finite_cli_bound(value: float | None, name: str) -> float | None:
+    if value is None:
+        return None
+    return stamp(value)
+
+
+def cmd_audit_list(ns: argparse.Namespace) -> int:
+    access = _access(ns)
+    events = _audit_log(ns).query(
+        access,
+        action=ns.action,
+        surface=ns.surface,
+        outcome=ns.outcome,
+        since=_finite_cli_bound(ns.since, "since"),
+        until=_finite_cli_bound(ns.until, "until"),
+        limit=ns.limit,
+    )
+    _print({
+        "owner": access.owner,
+        "count": len(events),
+        "events": [event.to_dict() for event in events],
+    })
+    return 0
+
+
+def cmd_audit_verify(ns: argparse.Namespace) -> int:
+    report = _audit_log(ns).verify_chain()
+    _print(report.to_dict())
+    return 0 if report.ok else 1
+
+
+def cmd_audit_export(ns: argparse.Namespace) -> int:
+    access = _access(ns)
+    log = _audit_log(ns)
+    since = _finite_cli_bound(ns.since, "since")
+    until = _finite_cli_bound(ns.until, "until")
+    if ns.json:
+        bundle = log.export_bundle(
+            access, since=since, until=until, include_verification=True, now=ns.now
+        )
+        text = json.dumps(bundle, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    else:
+        text = log.export_jsonl(
+            access, since=since, until=until, include_verification=True, now=ns.now
+        )
+    if ns.out is None:
+        sys.stdout.write(text)
+        return 0
+    out_path = Path(ns.out)
+    out_path.write_text(text, encoding="utf-8")
+    _print({"ok": True, "path": str(out_path), "owner": access.owner})
+    return 0
+
+
+def cmd_audit_dispatch(ns: argparse.Namespace) -> int:
+    command = getattr(ns, "audit_cmd", None)
+    if command == "list":
+        return cmd_audit_list(ns)
+    if command == "verify":
+        return cmd_audit_verify(ns)
+    if command == "export":
+        return cmd_audit_export(ns)
+    return cmd_audit(ns)
+
+
 def cmd_audit(ns: argparse.Namespace) -> int:
     """Read-only SQLite audit; does not construct tickets or write.
 
@@ -1365,11 +1507,41 @@ def build_parser() -> argparse.ArgumentParser:
 
     audit = sub.add_parser(
         "audit",
-        help="Owner-level raw read-only audit (bypasses perm/scope; filters by --owner only)",
+        help=(
+            "Owner-level raw read-only audit (bypasses perm/scope; filters by --owner only). "
+            "Subcommands list/verify/export read the tamper-evident companion log."
+        ),
     )
     audit.add_argument("--memory-id", default=None)
     audit.add_argument("--point-id", type=int, default=None)
-    audit.set_defaults(func=cmd_audit)
+    audit_sub = audit.add_subparsers(dest="audit_cmd")
+
+    def _add_audit_window(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--since", type=float, default=None, help="Inclusive lower timestamp bound")
+        parser.add_argument("--until", type=float, default=None, help="Inclusive upper timestamp bound")
+        parser.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+
+    audit_list = audit_sub.add_parser("list", help="List owner-scoped tamper-evident audit events")
+    audit_list.add_argument("--action", default=None)
+    audit_list.add_argument("--surface", default=None)
+    audit_list.add_argument("--outcome", default=None)
+    audit_list.add_argument("--limit", type=int, default=100)
+    _add_audit_window(audit_list)
+    audit_list.set_defaults(func=cmd_audit_dispatch)
+
+    audit_verify = audit_sub.add_parser("verify", help="Verify the append-only audit hash chain")
+    audit_verify.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    audit_verify.set_defaults(func=cmd_audit_dispatch)
+
+    audit_export = audit_sub.add_parser(
+        "export",
+        help="Export owner-scoped audit events as JSONL (or a JSON bundle with --json)",
+    )
+    audit_export.add_argument("--out", default=None, help="Write export to this path instead of stdout")
+    _add_audit_window(audit_export)
+    audit_export.set_defaults(func=cmd_audit_dispatch)
+
+    audit.set_defaults(func=cmd_audit_dispatch, audit_cmd=None)
 
     session = sub.add_parser(
         "session",
@@ -1606,9 +1778,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     ns = parser.parse_args(argv_list)
     try:
-        return ns.func(ns)
+        code = ns.func(ns)
+        _record_cli_audit(ns, code)
+        return code
     except (ValueError, LookupError, PermissionError, OSError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        try:
+            _record_cli_audit(ns, 2)
+        except Exception:
+            pass
         return 2
 
 

@@ -43,6 +43,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from layered_memory import DAY, Access, Detail, Draft, Hit, MemoryService, Ticket, __version__
+from layered_memory.audit import AuditLog, record_surface_event
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report
 from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
 from layered_memory.doctor import run_doctor
@@ -50,6 +51,22 @@ from layered_memory.graph import MemoryGraph
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_WEB_MUTATING_ACTIONS = {
+    "/api/record": "record",
+    "/api/confirm": "confirm",
+    "/api/append-details": "append",
+    "/api/classify-details": "classify",
+    "/api/correct-detail": "correct_detail",
+    "/api/correct-summary": "correct_summary",
+    "/api/attest": "attest",
+    "/api/adopt": "adopt",
+    "/api/forget": "forget",
+    "/api/erase-point": "erase_point",
+    "/api/decay": "decay",
+    "/api/batch/import": "import",
+    "/api/graph/link": "link",
+    "/api/graph/unlink": "unlink",
+}
 DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
 DEFAULT_REQUEST_TIMEOUT_SEC = 10.0
 _DIGITS_RE = re.compile(r"^[0-9]+$")
@@ -282,6 +299,7 @@ class MemoryWebApp:
         self._lock = threading.RLock()
         self.service = MemoryService(self.db_path)
         self.graph = MemoryGraph(self.service)
+        self.audit = AuditLog(self.service)
 
     def doctor_report(self, *, deep: bool = False) -> dict[str, Any]:
         """Return a privacy-safe read-only health report for the bound database."""
@@ -517,6 +535,7 @@ class MemoryWebApp:
                 self.current_now = float(100 * DAY) if reset_now is None else reset_now
                 self.service = MemoryService(self.db_path)
                 self.graph = MemoryGraph(self.service)
+                self.audit = AuditLog(self.service)
                 return {"ok": True, "reset": True, "now": self.current_now}
 
             if path == "/api/scenarios/run":
@@ -836,6 +855,148 @@ class MemoryWebApp:
                 return {"ok": True, "dropped_permissions": dropped, **result}
 
             raise KeyError(f"Unknown endpoint: {path}")
+
+    def dispatch_audit_get(self, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated owner-scoped audit queries. Never accepts a client owner."""
+        with self._lock:
+            blocked = sorted(key for key in query if key in {"owner", "permissions", "db", "access"})
+            if blocked:
+                raise ValueError(
+                    "audit queries cannot override server Access: " + ", ".join(blocked)
+                )
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+
+            def _query_float(name: str) -> float | None:
+                values = query.get(name) or []
+                raw = values[0] if values else ""
+                if raw in (None, ""):
+                    return None
+                value = float(raw)
+                if not math.isfinite(value):
+                    raise ValueError(f"query parameter {name!r} must be a finite number")
+                return value
+
+            def _query_text(name: str) -> str | None:
+                values = query.get(name) or []
+                raw = values[0] if values else ""
+                return None if raw in (None, "") else raw
+
+            since = _query_float("since")
+            until = _query_float("until")
+            if path == "/api/audit/events":
+                limit_raw = (query.get("limit") or ["100"])[0]
+                action = _query_text("action")
+                surface = _query_text("surface")
+                outcome = _query_text("outcome")
+                events = self.audit.query(
+                    access,
+                    action=action,
+                    surface=surface,
+                    outcome=outcome,
+                    since=since,
+                    until=until,
+                    limit=int(limit_raw),
+                )
+                return {
+                    "ok": True,
+                    "dropped_permissions": dropped,
+                    "owner": access.owner,
+                    "count": len(events),
+                    "events": [event.to_dict() for event in events],
+                }
+            if path == "/api/audit/verify":
+                report = self.audit.verify_chain()
+                return {"ok": report.ok, "verification": report.to_dict()}
+            if path == "/api/audit/export":
+                bundle = self.audit.export_bundle(
+                    access,
+                    since=since,
+                    until=until,
+                    include_verification=True,
+                    now=self.current_now,
+                )
+                jsonl = self.audit.export_jsonl(
+                    access,
+                    since=since,
+                    until=until,
+                    include_verification=True,
+                    now=self.current_now,
+                )
+                return {"ok": True, "dropped_permissions": dropped, "bundle": bundle, "jsonl": jsonl}
+            raise KeyError(f"Unknown endpoint: {path}")
+
+    def record_web_audit(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        result: dict[str, Any] | None,
+        *,
+        outcome: str,
+    ) -> None:
+        action = _WEB_MUTATING_ACTIONS.get(path)
+        if action is None:
+            return
+        try:
+            access, _dropped = self.resolve_access(payload)
+        except (ValueError, TypeError):
+            return
+        target = ""
+        for key in ("memory_id", "src_id", "point_id"):
+            if payload.get(key) not in (None, ""):
+                target = str(payload.get(key))
+                break
+        if not target and isinstance(result, dict):
+            admission = result.get("admission")
+            if isinstance(admission, dict) and admission.get("memory_id"):
+                target = str(admission["memory_id"])
+            elif result.get("memory_id"):
+                target = str(result["memory_id"])
+            elif result.get("point_id") is not None:
+                target = str(result["point_id"])
+        detail: dict[str, Any] = {}
+        if path == "/api/forget":
+            detail["erase_text"] = bool(payload.get("erase_text", False))
+            if isinstance(result, dict) and "forgotten" in result:
+                detail["forgotten"] = bool(result["forgotten"])
+        if path == "/api/decay":
+            detail["dry_run"] = bool(payload.get("dry_run", False))
+            if isinstance(result, dict) and "action_count" in result:
+                detail["action_count"] = int(result["action_count"])
+        if path == "/api/batch/import":
+            detail["dry_run"] = bool(payload.get("dry_run", False))
+        if path in {"/api/graph/link", "/api/graph/unlink"}:
+            relation = payload.get("relation")
+            if isinstance(relation, str) and relation:
+                detail["relation"] = relation
+            if isinstance(result, dict) and "removed" in result:
+                detail["removed"] = int(result["removed"])
+            if isinstance(result, dict) and "created" in result:
+                detail["created"] = bool(result["created"])
+        if path == "/api/record" and isinstance(result, dict):
+            admission = result.get("admission")
+            if isinstance(admission, dict) and isinstance(admission.get("status"), str):
+                detail["status"] = str(admission["status"])[:64]
+        if outcome != "ok":
+            detail["reason_code"] = outcome
+            detail["denied"] = outcome == "denied"
+        record_surface_event(
+            self.db_path,
+            access,
+            action,
+            actor=access.session,
+            surface="web",
+            target_id=target,
+            outcome=outcome,
+            detail=detail,
+            now=self.current_now,
+        )
 
     def dispatch_graph_get(self, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated read-only graph queries. Query clocks never mutate current_now."""
@@ -1454,6 +1615,30 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
                 return
+            if parsed.path in {"/api/audit/events", "/api/audit/verify", "/api/audit/export"}:
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    self._send_json(HTTPStatus.OK, app.dispatch_audit_get(parsed.path, qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
             if parsed.path in {"/api/graph/neighbors", "/api/graph/recall"}:
                 origin_err = self._check_origin_and_fetch_site()
                 if origin_err is not None:
@@ -1513,15 +1698,19 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             try:
                 res = app.dispatch_post(parsed.path, payload)
+                app.record_web_audit(parsed.path, payload, res, outcome="ok")
                 self._send_json(HTTPStatus.OK, res)
             except PermissionError as exc:
+                app.record_web_audit(parsed.path, payload, None, outcome="denied")
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
             except LookupError as exc:
+                app.record_web_audit(parsed.path, payload, None, outcome="error")
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
             except KeyError as exc:
                 status = HTTPStatus.NOT_FOUND if "Unknown endpoint" in str(exc) else HTTPStatus.BAD_REQUEST
                 self._send_json(status, {"ok": False, "error": str(exc), "type": "KeyError"})
             except (ValueError, TypeError, sqlite3.Error, AssertionError) as exc:
+                app.record_web_audit(parsed.path, payload, None, outcome="error")
                 self._send_json(
                     HTTPStatus.BAD_REQUEST,
                     {"ok": False, "error": str(exc), "type": type(exc).__name__},

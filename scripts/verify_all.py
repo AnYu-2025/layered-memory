@@ -105,6 +105,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         "mcp_study.py",
         "doctor.py",
         "graph.py",
+        "audit.py",
     ):
         opt_mod = root / "src" / "layered_memory" / opt_name
         if opt_mod.is_file():

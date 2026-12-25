@@ -27,6 +27,7 @@ from layered_memory import (
     __version__,
     stamp,
 )
+from layered_memory.audit import AUDIT_INDEXES, AUDIT_TABLE, verify_chain
 from layered_memory.graph import GRAPH_INDEXES, GRAPH_TABLE, inspect_graph_counts
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
@@ -621,9 +622,11 @@ def run_doctor(
         else:
             missing_tables = sorted(EXPECTED_TABLES - tables)
             missing_indexes = sorted(EXPECTED_INDEXES - indexes)
-            extra_tables = sorted(tables - EXPECTED_TABLES - {GRAPH_TABLE})
+            extra_tables = sorted(tables - EXPECTED_TABLES - {GRAPH_TABLE, AUDIT_TABLE})
             extra_indexes = sorted(
-                name for name in (indexes - EXPECTED_INDEXES - set(GRAPH_INDEXES))
+                name for name in (
+                    indexes - EXPECTED_INDEXES - set(GRAPH_INDEXES) - set(AUDIT_INDEXES)
+                )
                 if not name.startswith("sqlite_autoindex_")
             )
             schema_info = {
@@ -930,6 +933,32 @@ def run_doctor(
                     "graph.edges",
                     "error",
                     f"memory graph inspection failed: {type(exc).__name__}",
+                ))
+
+        if AUDIT_TABLE in tables:
+            try:
+                report = verify_chain(db_path_or_conn=db)
+                if report.ok:
+                    checks.append(_check(
+                        "audit.chain",
+                        "ok",
+                        "audit hash chain is intact",
+                        checked=report.checked,
+                        first_broken_seq=report.first_broken_seq,
+                    ))
+                else:
+                    checks.append(_check(
+                        "audit.chain",
+                        "error",
+                        "audit hash chain is broken",
+                        checked=report.checked,
+                        first_broken_seq=report.first_broken_seq,
+                    ))
+            except (sqlite3.Error, ValueError, TypeError) as exc:
+                checks.append(_check(
+                    "audit.chain",
+                    "error",
+                    f"audit chain verification failed: {type(exc).__name__}",
                 ))
 
         _inspect_study_sidecar(path, checks, files)

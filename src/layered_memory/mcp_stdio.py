@@ -37,6 +37,7 @@ from layered_memory import (
     clean,
     key_list,
 )
+from layered_memory.audit import AuditLog, record_surface_event
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
@@ -642,6 +643,21 @@ def tool_definitions() -> list[JsonDict]:
             ["query"],
             read_only=True,
         ),
+        _tool(
+            "memory_audit_events",
+            "List owner-scoped tamper-evident audit events for the bound Access. "
+            "Never returns memory text and cannot override owner.",
+            {
+                "action": str_prop,
+                "surface": str_prop,
+                "outcome": str_prop,
+                "since": num_prop,
+                "until": num_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+            },
+            [],
+            read_only=True,
+        ),
     ]
 
 
@@ -838,6 +854,7 @@ class McpMemoryServer:
         self.config = config
         self.service = service if service is not None else MemoryService(config.db)
         self.graph = MemoryGraph(self.service)
+        self.audit = AuditLog(self.service)
         self.initialized = False
         self.handshake_complete = False
         self.protocol_version = LATEST_PROTOCOL_VERSION
@@ -871,6 +888,7 @@ class McpMemoryServer:
             "memory_unlink": McpMemoryServer._tool_unlink,
             "memory_neighbors": McpMemoryServer._tool_neighbors,
             "memory_graph_recall": McpMemoryServer._tool_graph_recall,
+            "memory_audit_events": McpMemoryServer._tool_audit_events,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -1050,7 +1068,14 @@ class McpMemoryServer:
         handler = self._handlers.get(name)
         if handler is None:
             raise ProtocolError(INVALID_PARAMS, f"unknown tool: {name}")
-        if self.config.read_only and (name in WRITE_TOOLS or name in STUDY_WRITE_TOOLS):
+        mutating = name in WRITE_TOOLS or name in STUDY_WRITE_TOOLS
+        if self.config.read_only and mutating:
+            self._audit_mcp_event(
+                name,
+                arguments,
+                outcome="denied",
+                detail={"reason_code": "read_only", "denied": True},
+            )
             return _tool_error("PermissionError", "server is read-only")
         try:
             _reject_forbidden(arguments)
@@ -1058,18 +1083,57 @@ class McpMemoryServer:
             if self.study_bridge is not None and name.startswith("study_"):
                 result = sanitize_study_payload(result)
         except PermissionError as exc:
+            if mutating or any(key in FORBIDDEN_ARG_KEYS for key in arguments):
+                reason = (
+                    "privilege_escalation"
+                    if any(key in FORBIDDEN_ARG_KEYS for key in arguments)
+                    else "permission"
+                )
+                self._audit_mcp_event(
+                    name,
+                    arguments,
+                    outcome="denied",
+                    detail={"reason_code": reason, "denied": True, "error_type": "PermissionError"},
+                )
             return _tool_error("PermissionError", str(exc))
         except LookupError as exc:
+            if mutating:
+                self._audit_mcp_event(
+                    name, arguments, outcome="error",
+                    detail={"reason_code": "not_visible", "error_type": "LookupError"},
+                )
             return _tool_error("LookupError", str(exc))
         except KeyError as exc:
+            if mutating:
+                self._audit_mcp_event(
+                    name, arguments, outcome="error",
+                    detail={"reason_code": "missing_key", "error_type": "KeyError"},
+                )
             return _tool_error("KeyError", str(exc))
         except (ValueError, TypeError) as exc:
+            if mutating:
+                self._audit_mcp_event(
+                    name, arguments, outcome="error",
+                    detail={"reason_code": "invalid", "error_type": type(exc).__name__},
+                )
             return _tool_error(type(exc).__name__, str(exc))
         except sqlite3.Error:
+            if mutating:
+                self._audit_mcp_event(
+                    name, arguments, outcome="error",
+                    detail={"reason_code": "database", "error_type": "sqlite3.Error"},
+                )
             return _tool_error("sqlite3.Error", "database error")
         except Exception:
             self._log(f"tool {name} failed")
+            if mutating:
+                self._audit_mcp_event(
+                    name, arguments, outcome="error",
+                    detail={"reason_code": "internal", "error_type": "InternalError"},
+                )
             return _tool_error("InternalError", "internal error")
+        if mutating:
+            self._audit_mcp_event(name, arguments, outcome="ok", result=result)
         return {
             "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
             "isError": False,
@@ -1370,6 +1434,15 @@ class McpMemoryServer:
                 ),
                 "mimeType": "application/json",
             },
+            {
+                "uri": "memory://audit",
+                "name": "audit",
+                "description": (
+                    "Privacy-safe audit hash-chain summary and owner event counts. "
+                    "Never includes memory text, notes, or secrets."
+                ),
+                "mimeType": "application/json",
+            },
         ]
         for hit in self._recent_hits():
             resources.append({
@@ -1422,6 +1495,17 @@ class McpMemoryServer:
         if uri == "memory://recent":
             hits = [_hit_dict(hit) for hit in self._recent_hits()]
             return {"hits": hits, "count": len(hits)}
+        if uri == "memory://audit":
+            chain = self.audit.verify_chain()
+            counts = self.audit.owner_event_counts(self.access.owner)
+            return {
+                "ok": chain.ok,
+                "checked": chain.checked,
+                "first_broken_seq": chain.first_broken_seq,
+                "owner": self.access.owner,
+                "counts": counts,
+                "count": sum(counts.values()),
+            }
         if uri.startswith(RESOURCE_ITEM_PREFIX):
             memory_id = unquote(uri[len(RESOURCE_ITEM_PREFIX):])
             if not memory_id or "/" in memory_id or "\\" in memory_id or ".." in memory_id:
@@ -1593,6 +1677,77 @@ class McpMemoryServer:
             relation=relation,
             now=self._now(),
         )
+
+    def _audit_mcp_event(
+        self,
+        name: str,
+        arguments: Mapping[str, Any],
+        *,
+        outcome: str,
+        detail: Mapping[str, Any] | None = None,
+        result: Any = None,
+    ) -> None:
+        target = ""
+        for key in ("memory_id", "src_id", "point_id"):
+            if arguments.get(key) not in (None, ""):
+                target = str(arguments.get(key))
+                break
+        payload: dict[str, Any] = dict(detail or {})
+        if isinstance(result, dict):
+            admission = result.get("admission")
+            if not target and isinstance(admission, dict) and admission.get("memory_id"):
+                target = str(admission["memory_id"])
+            elif not target and result.get("memory_id"):
+                target = str(result["memory_id"])
+            elif not target and result.get("point_id") is not None:
+                target = str(result["point_id"])
+            if "relation" in arguments and isinstance(arguments.get("relation"), str):
+                payload.setdefault("relation", str(arguments["relation"])[:64])
+            if "erase_text" in arguments and isinstance(arguments.get("erase_text"), bool):
+                payload.setdefault("erase_text", bool(arguments["erase_text"]))
+            if "removed" in result and isinstance(result.get("removed"), int):
+                payload.setdefault("removed", int(result["removed"]))
+            if "created" in result and isinstance(result.get("created"), bool):
+                payload.setdefault("created", bool(result["created"]))
+            if isinstance(admission, dict) and isinstance(admission.get("status"), str):
+                payload.setdefault("status", str(admission["status"])[:64])
+        record_surface_event(
+            self.service.path or self.config.db,
+            self.access,
+            name,
+            actor=self.access.session,
+            surface="mcp",
+            target_id=target,
+            outcome=outcome,
+            detail=payload,
+            now=self._now(),
+        )
+
+    def _tool_audit_events(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({"action", "surface", "outcome", "since", "until", "limit"}),
+        )
+        action = _as_str(args, "action", required=False, max_bytes=64)
+        surface = _as_str(args, "surface", required=False, max_bytes=32)
+        outcome = _as_str(args, "outcome", required=False, max_bytes=32)
+        since = _as_float(args, "since", required=False)
+        until = _as_float(args, "until", required=False)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=1000)
+        events = self.audit.query(
+            self.access,
+            action=action,
+            surface=surface,
+            outcome=outcome,
+            since=since,
+            until=until,
+            limit=100 if limit is None else limit,
+        )
+        return {
+            "owner": self.access.owner,
+            "count": len(events),
+            "events": [event.to_dict() for event in events],
+        }
 
     def _tool_stats(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(args, frozenset())

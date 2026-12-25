@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz 与记忆图谱多跳召回等表征测试。全量 **418** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回与防篡改审计日志等表征测试。全量 **429** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -89,6 +89,18 @@ layered-memory --db memory.db --owner u --session s --project p graph-recall 猪
 ```
 
 本地控制台提供 `POST /api/graph/link`、`POST /api/graph/unlink`、`GET /api/graph/neighbors`、`GET /api/graph/recall`（需操作者令牌与同源校验）。MCP 工具为 `memory_link`、`memory_unlink`、`memory_neighbors`、`memory_graph_recall`；`--read-only` 拒绝写工具，客户端不能覆盖 `owner` / permissions / `now`。`doctor` 仅在图谱表已存在时报告边数与孤儿边数，不打印记忆正文或 note。
+
+### 防篡改审计日志与合规导出
+
+`src/layered_memory/audit.py` 在同一 SQLite 库中维护 companion 表 `memory_audit_log`，不改 Schema v4 或 `service.py`。每条事件用 SHA-256 哈希链衔接（创世哈希为 64 个 `0`），写入使用 `BEGIN IMMEDIATE`，避免并发追加分叉。`detail_json` 只接受有界元数据（计数、关系、原因码、`dry_run`、状态等），拒绝记忆正文、字段值、note 与密钥。查询与导出严格按 `--owner` 隔离。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p audit list
+layered-memory --db memory.db --owner u --session s --project p audit verify
+layered-memory --db memory.db --owner u --session s --project p audit export --out audit.jsonl
+```
+
+既有 `audit --memory-id` 仍是 owner 级原始只读视图。本地控制台提供 `GET /api/audit/events`、`GET /api/audit/verify`、`GET /api/audit/export`（需操作者令牌与同源校验）。MCP 只读工具为 `memory_audit_events`，资源为 `memory://audit`；写工具与 `--read-only` 拒绝会记入审计，且不记录正文。`doctor` 仅在审计表已存在时校验哈希链，报告只含 `checked` 与 `first_broken_seq`。
 
 ### 数据库健康检查（doctor）
 
