@@ -73,11 +73,17 @@ class StudyEvalTest(unittest.TestCase):
             self.assertEqual(loaded["corpus_origin"], "external_corpus")
 
     def test_scale_benchmark_compares_delete_and_wal_modes(self) -> None:
-        bench = run_scale_benchmark((15,), compare_wal=True)
+        bench = run_scale_benchmark(
+            (15,),
+            compare_wal=True,
+            device_meta={"model": "TestPhone", "os": "Android 15"},
+        )
+        self.assertEqual(bench["device_meta"], {"model": "TestPhone", "os": "Android 15"})
         modes = {r["journal_mode"] for r in bench["results"]}
         self.assertEqual(modes, {"delete", "wal"})
         for row in bench["results"]:
             self.assertEqual(row["count"], 15)
+            self.assertGreaterEqual(row["cold_start_ms"], 0.0)
             self.assertGreater(row["primary_db_bytes"], 0)
             self.assertGreater(row["sidecar_db_bytes"], 0)
             self.assertGreaterEqual(row["search_p95_ms"], row["search_p50_ms"])
@@ -90,11 +96,13 @@ class StudyEvalTest(unittest.TestCase):
 
     def test_format_eval_markdown_includes_origin_and_tables(self) -> None:
         ev = run_controlled_eval(None)
-        bench = run_scale_benchmark((10,), compare_wal=False)
+        bench = run_scale_benchmark((10,), compare_wal=False, device_meta={"model": "RefDevice"})
         md = format_eval_markdown(ev, bench)
         self.assertIn("synthetic_smoke", md)
         self.assertIn("Naive Flat RAG", md)
         self.assertIn("delete", md)
+        self.assertIn("冷启动 ms", md)
+        self.assertIn("RefDevice", md)
 
     def test_eval_cli_json_output_without_bench(self) -> None:
         buf = io.StringIO()

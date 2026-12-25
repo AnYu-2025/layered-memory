@@ -2,6 +2,22 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
+## StudyLedger PR #9 follow-up hardening, UX polish & docs refresh (0.4.2)
+
+Additive sidecar refinements, UI polish, and documentation only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Fixed / Hardened
+- `study_ui.html`: stripped sensitive `reflection` before saving drafts to `localStorage` offline queue and added re-entrancy guard (`syncingOffline` + `disabled`) on batch sync.
+- `study_ingest.py`: rejected IPv4-mapped IPv6 addresses (`ip_obj.ipv4_mapped`) in `_is_disallowed_ip` and sanitized `lecture_id` / `source_ref` inside `generate_socratic_hint`.
+- `study_pilot.py`: evaluated 48h closed-book eligibility on unrounded elapsed seconds (`>= 48.0 * 3600.0`) before rounding display hours.
+- `study_web.py`: added strict finite `_opt_float`, `_req_float`, and `_req_int` rejecting JSON booleans (`400`) across numeric endpoints.
+
+### Added
+- `study_relay.py`: `get_last_export_cursor()` + `use_cursor` support in `/api/study/relay/delta-export`.
+- `study_eval.py`: `cold_start_ms` measurement per benchmark DB and optional `--device-model`/`--device-soc`/`--device-ram`/`--device-os` metadata.
+- `study_ui.html`: topbar course workspace switcher & inline new-course creator, side-by-side errata conflict diff cards, incremental relay cursor export controls, and Experiment 3 closed-book quiz + Markdown export form.
+- `docs/STUDYLEDGER.md` and refreshed `README.md` / `REVIEW-INDEX.md` / `SECURITY.md` / `ACCEPTANCE-DRAFT.md` / `docs/PRINCIPLES.md`; added 4 regression tests (**225** tests total).
+
 ## StudyLedger stateless ingest, Experiment 3 pilot & mobile PWA (0.4.2)
 
 Additive sidecar modules, CLI, and UI/PWA integration only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.

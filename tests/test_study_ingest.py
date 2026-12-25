@@ -169,6 +169,44 @@ class StudyIngestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ingest.generate_socratic_hint(self.acc, mid, hint_level=1, now=self.t0 + 2)
 
+    def test_socratic_hint_sanitizes_lecture_id_and_source_ref(self) -> None:
+        captured: dict[str, Any] = {}
+
+        class _CaptureProvider:
+            origin = "capture_mock"
+
+            def extract_draft(
+                self,
+                sanitized_text: str,
+                *,
+                source_type: str,
+                course_terms: list[dict[str, Any]],
+            ) -> dict[str, Any]:
+                return {}
+
+            def generate_hint(self, prompt_context: dict[str, Any]) -> str:
+                captured.update(prompt_context)
+                return "请先回顾课堂上的核心概念定位。"
+
+        pii_acc = _acc(session="Lec08-13800138000")
+        cap = self.study.capture_note(
+            pii_acc,
+            question="什么是页表？",
+            raw_transcript="页表记录虚拟页到物理页框的映射",
+            source_key="pii-hint-1",
+            summary="页表记录虚拟页到物理页框的映射关系",
+            canonical_key="page-table",
+            source_ref="PPT联系 alice@example.edu",
+            now=self.t0,
+        )
+        svc_cap = StudyIngestService(self.study, draft_provider=_CaptureProvider())
+        res = svc_cap.generate_socratic_hint(pii_acc, cap["memory_id"], hint_level=1, now=self.t0)
+        self.assertTrue(res["guardrail_active"])
+        self.assertNotIn("13800138000", str(captured.get("lecture_id", "")))
+        self.assertNotIn("alice@example.edu", str(captured.get("source_ref", "")))
+        self.assertIn("[REDACTED_PHONE]", str(captured.get("lecture_id", "")))
+        self.assertIn("[REDACTED_EMAIL]", str(captured.get("source_ref", "")))
+
     def test_stateless_https_provider_ssrf_redirect_and_secret_hygiene(self) -> None:
         bad_urls = (
             "http://api.example.com/v1/chat/completions",
@@ -183,6 +221,13 @@ class StudyIngestTest(unittest.TestCase):
         for bad in bad_urls:
             with self.assertRaises(ValueError, msg=bad):
                 _validate_stateless_endpoint(bad)
+        for bad_mapped in (
+            "https://[::ffff:127.0.0.1]/v1/chat/completions",
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[::ffff:10.0.0.1]/v1/chat/completions",
+        ):
+            with self.assertRaises(ValueError, msg=bad_mapped):
+                _validate_stateless_endpoint(bad_mapped)
 
         api_secret = "sk-super-secret-value-99999"
         prov = OpenAICompatibleStatelessProvider(

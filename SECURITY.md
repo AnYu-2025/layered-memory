@@ -100,17 +100,23 @@ security controls as `layered_memory.web`:
   cards, student IDs, and explicit personal reflection lines before any text
   enters draft extraction or an optional stateless provider. The opt-in
   `OpenAICompatibleStatelessProvider` enforces `https://`, SSRF IP checks
-  (blocking loopback/private/link-local/metadata addresses on both literals and
-  resolved DNS), disabled HTTP redirects, bounded response size, and secret
-  scrubbing in errors/`repr()`. Progressive Socratic hints check `get_memory`
-  visibility first and fall back to deterministic offline hints whenever a
-  provider response could leak the card summary.
+  (blocking loopback/private/link-local/metadata addresses on literals,
+  resolved DNS, and IPv4-mapped IPv6 addresses), disabled HTTP redirects,
+  bounded response size, and secret scrubbing in errors/`repr()`. Progressive
+  Socratic hints check `get_memory` visibility first, sanitize `lecture_id`
+  and `source_ref` metadata, and fall back to deterministic offline hints
+  whenever a provider response could leak the card summary.
 - `layered_memory.study_pilot` (`layered-memory-pilot` and lock-free
   `/api/study/pilot/smoke`) pseudonymizes participant identifiers immediately
   with a per-DB random-salt HMAC-SHA256, never persists raw participant codes
-  or closed-book free-text answers, omits fabricated `p_value` claims
-  (`None`), and keeps `/manifest.webmanifest` protected by the same `Host`
-  header validation as all other StudyLedger HTTP routes.
+  or closed-book free-text answers, evaluates 48h eligibility on unrounded
+  elapsed seconds, omits fabricated `p_value` claims (`None`), and keeps
+  `/manifest.webmanifest` protected by the same `Host` header validation as all
+  other StudyLedger HTTP routes.
+- `layered_memory.study_web` rejects JSON booleans for numeric API parameters
+  (`_req_int` / `_req_float` / finite `_opt_float`), and `study_ui.html` strips
+  sensitive `reflection` values before writing drafts to `localStorage` and
+  guards offline queue sync against re-entrant clicks.
 
 ## Reporting
 
