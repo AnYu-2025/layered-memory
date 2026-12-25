@@ -238,7 +238,7 @@ class WebWorkbenchTests(unittest.TestCase):
         module_ids = [item["id"] for item in caps["modules"]]
         self.assertEqual(
             module_ids,
-            ["overview", "packer", "timeline", "policy", "graph", "handoff"],
+            ["overview", "packer", "timeline", "policy", "graph", "handoff", "staging"],
         )
         self.assertIn("GET /api/workbench/capabilities", caps["routes"])
         self.assertIn("GET /api/health/doctor", caps["routes"])

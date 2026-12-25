@@ -54,6 +54,14 @@ from layered_memory.policy import DEFAULT_MAX_BYTES as POLICY_MAX_BYTES
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.snapshots import snapshot_readiness
 from layered_memory.explain import explain_recall, why_not
+from layered_memory.staging import (
+    StagingError,
+    batch_review_proposals,
+    get_proposal,
+    list_proposals,
+    propose_change,
+    review_proposal,
+)
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.mcp_study import (
     STUDY_WRITE_TOOLS,
@@ -101,6 +109,7 @@ WRITE_TOOLS = frozenset({
     "memory_link",
     "memory_unlink",
     "memory_consolidate_apply",
+    "memory_propose",
 })
 FORBIDDEN_ARG_KEYS = frozenset({
     "owner",
@@ -854,6 +863,51 @@ def tool_definitions() -> list[JsonDict]:
             read_only=True,
         ),
         _tool(
+            "memory_list_proposals",
+            "List or fetch Access-scoped staging proposals. Read-only; missing "
+            "memory_proposals returns an empty list. Access and now are server-bound.",
+            {
+                "proposal_id": str_prop,
+                "status": {"type": "string", "enum": ["pending", "approved", "rejected"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+                "include_preview": bool_prop,
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_propose",
+            "Stage a guarded change-set proposal. Does not mutate live memory. "
+            "Secret scans record rule IDs and counts only. Access and now are server-bound.",
+            {
+                "action": {
+                    "type": "string",
+                    "enum": ["create", "correct_summary", "forget", "link"],
+                },
+                "payload": {"type": "object"},
+                "proposer": str_prop,
+                "source_ref": str_prop,
+                "rationale": str_prop,
+            },
+            ["action", "payload"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_review_proposal",
+            "Approve or reject staged proposals. Defaults to dry_run=true. "
+            "dry_run=false is blocked under --read-only. Access and now are server-bound.",
+            {
+                "proposal_id": str_prop,
+                "proposal_ids": {"type": "array", "items": {"type": "string"}},
+                "decision": {"type": "string", "enum": ["approve", "reject"]},
+                "dry_run": bool_prop,
+                "allow_secrets": bool_prop,
+                "reviewer_note": str_prop,
+            },
+            ["decision"],
+            read_only=False,
+        ),
+        _tool(
             "memory_audit_events",
             "List owner-scoped tamper-evident audit events for the bound Access. "
             "Never returns memory text and cannot override owner.",
@@ -1114,6 +1168,9 @@ class McpMemoryServer:
             "memory_handoff_import": McpMemoryServer._tool_handoff_import,
             "memory_explain_recall": McpMemoryServer._tool_explain_recall,
             "memory_why_not": McpMemoryServer._tool_why_not,
+            "memory_list_proposals": McpMemoryServer._tool_list_proposals,
+            "memory_propose": McpMemoryServer._tool_propose,
+            "memory_review_proposal": McpMemoryServer._tool_review_proposal,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -1301,11 +1358,16 @@ class McpMemoryServer:
             name == "memory_handoff_import"
             and arguments.get("dry_run", True) is False
         )
+        review_execute = (
+            name == "memory_review_proposal"
+            and arguments.get("dry_run", True) is False
+        )
         mutating = (
             name in WRITE_TOOLS
             or name in STUDY_WRITE_TOOLS
             or ingest_execute
             or handoff_execute
+            or review_execute
         )
         dry_apply = (
             name == "memory_consolidate_apply"
@@ -2361,6 +2423,120 @@ class McpMemoryServer:
             now=self._now(),
         )
         return result.to_dict()
+
+    def _tool_list_proposals(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({"proposal_id", "status", "limit", "include_preview"}),
+        )
+        proposal_id = _as_str(args, "proposal_id", required=False, max_bytes=128)
+        status = _as_str(args, "status", required=False, max_bytes=16)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=500)
+        include_preview = _as_bool(args, "include_preview", default=False)
+        if proposal_id:
+            item = get_proposal(
+                self.service,
+                self.access,
+                proposal_id,
+                include_preview=include_preview,
+                now=self._now(),
+            )
+            if item is None:
+                raise LookupError("proposal is not visible")
+            return {"proposal": item}
+        items = list_proposals(
+            self.service,
+            self.access,
+            status=status,
+            limit=100 if limit is None else limit,
+            include_preview=include_preview,
+            now=self._now(),
+        )
+        return {"count": len(items), "proposals": items}
+
+    def _tool_propose(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({"action", "payload", "proposer", "source_ref", "rationale"}),
+        )
+        action = _as_str(args, "action", required=True, max_bytes=32)
+        payload = args.get("payload")
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object")
+        proposer = _as_raw_str(args, "proposer", required=False, max_bytes=256)
+        source_ref = _as_raw_str(args, "source_ref", required=False, max_bytes=256)
+        rationale = _as_raw_str(args, "rationale", required=False, max_bytes=1024)
+        assert action is not None
+        return propose_change(
+            self.service,
+            self.access,
+            action,
+            payload,
+            proposer="" if proposer is None else proposer,
+            source_ref="" if source_ref is None else source_ref,
+            rationale="" if rationale is None else rationale,
+            now=self._now(),
+            surface="mcp",
+            actor=self.access.session,
+        )
+
+    def _tool_review_proposal(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({
+                "proposal_id",
+                "proposal_ids",
+                "decision",
+                "dry_run",
+                "allow_secrets",
+                "reviewer_note",
+            }),
+        )
+        decision = _as_str(args, "decision", required=True, max_bytes=16)
+        assert decision is not None
+        dry_run = _as_bool(args, "dry_run", default=True)
+        allow_secrets = _as_bool(args, "allow_secrets", default=False)
+        note = _as_raw_str(args, "reviewer_note", required=False, max_bytes=1024)
+        ids: list[str] = []
+        proposal_id = _as_str(args, "proposal_id", required=False, max_bytes=128)
+        if proposal_id:
+            ids.append(proposal_id)
+        raw_ids = args.get("proposal_ids")
+        if raw_ids is not None:
+            if not isinstance(raw_ids, list):
+                raise ValueError("proposal_ids must be a list of strings")
+            ids.extend(str(item) for item in raw_ids)
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise ValueError("review requires proposal_id or proposal_ids")
+        try:
+            if len(ids) == 1 and raw_ids is None:
+                return review_proposal(
+                    self.service,
+                    self.access,
+                    ids[0],
+                    decision,
+                    dry_run=dry_run,
+                    allow_secrets=allow_secrets,
+                    reviewer_note="" if note is None else note,
+                    now=self._now(),
+                    surface="mcp",
+                    actor=self.access.session,
+                )
+            return batch_review_proposals(
+                self.service,
+                self.access,
+                ids,
+                decision,
+                dry_run=dry_run,
+                allow_secrets=allow_secrets,
+                reviewer_note="" if note is None else note,
+                now=self._now(),
+                surface="mcp",
+                actor=self.access.session,
+            )
+        except StagingError as exc:
+            raise ValueError(str(exc)) from exc
 
     def _tool_audit_events(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(

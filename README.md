@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台与可解释召回调试等表征测试。全量 **500** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试与受保护记忆暂存审阅等表征测试。全量 **508** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`timeline`、`digest`、`policy`（含 `check` / `scan`）、`handoff`（含 `export` / `verify` / `import`）、`explain-recall`、`why-not`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`timeline`、`digest`、`policy`（含 `check` / `scan`）、`handoff`（含 `export` / `verify` / `import`）、`explain-recall`、`why-not`、`propose`、`proposals`、`review-proposal`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -194,9 +194,25 @@ layered-memory --db dest.db --owner v --session s2 --project p2 handoff import \
 
 本地控制台提供需鉴权的只读 `POST /api/handoff/export` 与 `POST /api/handoff/verify`（只接受内联 packet，JSON `allow_nan=False`），以及 `POST /api/handoff/import`（默认 `dry_run: true`；`dry_run: false` 需要写权限；拒绝服务器路径）。MCP 工具为只读 `memory_handoff_export` / `memory_handoff_verify`，以及 `memory_handoff_import`（默认 dry-run；`dry_run=false` 时 `--read-only` 拒绝）。客户端不能覆盖 `owner` / permissions / `now`。
 
+### 受保护记忆暂存、变更提案与批量审阅
+
+`src/layered_memory/staging.py` 把 create / correct_summary / forget / link 变更先写入旁路表 `memory_proposals`，审阅通过后才落到活记忆。表仅在 `propose` 或执行审阅时懒创建；`list_proposals` / `get_proposal` / `doctor` / dry-run 审阅在表不存在时返回空结果且零写入。提案对文本字段跑只读 `policy.scan_text`，卫生报告只保留规则 ID 与计数，不回显原始密钥。相同 pending 指纹幂等去重。`review_proposal` 默认 `dry_run=True`；批准时若有密钥/PII 命中且未显式 `allow_secrets`，以结构化错误拒绝。执行批准会原子应用 `remember` / `correct_summary` / `forget` / `graph.link`，并写只含元数据的审计事件。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p propose \
+  --action create --kind fact --summary '猪脚饭' --json
+layered-memory --db memory.db --owner u --session s --project p proposals --json
+layered-memory --db memory.db --owner u --session s --project p review-proposal \
+  --proposal-id <id> --decision approve --json
+layered-memory --db memory.db --owner u --session s --project p review-proposal \
+  --proposal-id <id> --decision approve --execute --json
+```
+
+本地控制台提供需鉴权的只读 `GET /api/staging/proposals`、`POST /api/staging/propose` 与 `POST /api/staging/review`（默认 dry-run；JSON `allow_nan=False`）。`--read-only` 拒绝 propose 与执行审阅（403）。MCP 工具为只读 `memory_list_proposals`、写工具 `memory_propose`，以及默认 dry-run 的 `memory_review_proposal`（`dry_run=false` 时 `--read-only` 拒绝）。客户端不能覆盖 `owner` / permissions / `now`。`doctor` 在表不存在时报告 pending=0 且不建表。
+
 ### 本地 Web 工作台
 
-可选 `layered-memory-web` 单页控制台在保留原有 remember / recall / confirm / forget / scopes / search 验收功能的同时，提供离线工作台标签页：Overview & Health（`GET /api/health/doctor`、`GET /api/audit/verify`）、Context Packer（`POST /api/pack`）、Timeline & Digest（`GET /api/timeline`、`GET /api/digest`）、Policy & Secret Scan（`POST /api/policy/check`、`POST /api/policy/scan`）、Graph & Consolidate（`GET /api/graph/recall`、`GET /api/graph/neighbors`、只读 `GET /api/consolidate/plan`）、Handoff & Export（`POST /api/handoff/export`、`POST /api/handoff/verify`、`GET /api/export/markdown`）。页面零 CDN / 外部字体 / 外部脚本，动态内容经 `textContent` / `document.createElement` 渲染。只读 `GET /api/workbench/capabilities` 需操作者令牌，不访问数据库，JSON `allow_nan=False`，返回已启用模块与路由清单。
+可选 `layered-memory-web` 单页控制台在保留原有 remember / recall / confirm / forget / scopes / search 验收功能的同时，提供离线工作台标签页：Overview & Health（`GET /api/health/doctor`、`GET /api/audit/verify`）、Context Packer（`POST /api/pack`）、Timeline & Digest（`GET /api/timeline`、`GET /api/digest`）、Policy & Secret Scan（`POST /api/policy/check`、`POST /api/policy/scan`）、Graph & Consolidate（`GET /api/graph/recall`、`GET /api/graph/neighbors`、只读 `GET /api/consolidate/plan`）、Handoff & Export（`POST /api/handoff/export`、`POST /api/handoff/verify`、`GET /api/export/markdown`）、Staging & Review（`GET /api/staging/proposals`、`POST /api/staging/propose`、`POST /api/staging/review`）。页面零 CDN / 外部字体 / 外部脚本，动态内容经 `textContent` / `document.createElement` 渲染。只读 `GET /api/workbench/capabilities` 需操作者令牌，不访问数据库，JSON `allow_nan=False`，返回已启用模块与路由清单。
 
 ### 可验证快照包与原子恢复
 

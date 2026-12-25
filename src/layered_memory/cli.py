@@ -66,6 +66,14 @@ from layered_memory.policy import (
     scan_payload,
 )
 from layered_memory.explain import explain_recall, render_explain_markdown, why_not
+from layered_memory.staging import (
+    StagingError,
+    batch_review_proposals,
+    get_proposal,
+    list_proposals,
+    propose_change,
+    review_proposal,
+)
 from layered_memory.timeline import build_digest, build_timeline
 
 
@@ -121,7 +129,7 @@ _PARENT_VALUE_FLAGS = frozenset({
     "--db", "--owner", "--session", "--project", "--perm", "--now",
 })
 _PARENT_SWITCHES = frozenset({
-    "-h", "--help", "-V", "--package-version",
+    "-h", "--help", "-V", "--package-version", "--read-only",
 })
 
 
@@ -812,6 +820,175 @@ def cmd_why_not(ns: argparse.Namespace) -> int:
         exclude_superseded=bool(ns.exclude_superseded),
     )
     _print_explain(report, ns)
+    return 0
+
+
+def _staging_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "staging_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    if ns.now is not None:
+        return stamp(ns.now)
+    return None
+
+
+def _staging_read_only(ns: argparse.Namespace) -> bool:
+    return bool(getattr(ns, "read_only", False) or getattr(ns, "staging_read_only", False))
+
+
+def _staging_service(ns: argparse.Namespace, *, write: bool) -> MemoryService:
+    db_path = Path(ns.db)
+    if not write:
+        if not db_path.is_file():
+            raise ValueError("database does not exist")
+        return MemoryService(db_path, read_only=True)
+    if _staging_read_only(ns):
+        raise PermissionError("server is read-only")
+    return MemoryService(db_path)
+
+
+def _staging_payload_from_ns(ns: argparse.Namespace) -> dict[str, Any]:
+    raw = getattr(ns, "payload", None)
+    payload: dict[str, Any] = {}
+    if raw:
+        loaded = json.loads(raw)
+        if not isinstance(loaded, dict):
+            raise ValueError("payload must be a JSON object")
+        payload.update(loaded)
+    for key in (
+        "kind",
+        "summary",
+        "scope",
+        "memory_id",
+        "new_summary",
+        "source_id",
+        "target_id",
+        "relation",
+        "note",
+        "fact_key",
+    ):
+        value = getattr(ns, key, None)
+        if value not in (None, ""):
+            payload[key] = value
+    if getattr(ns, "confidence", None) is not None:
+        payload["confidence"] = ns.confidence
+    if getattr(ns, "ttl", None) is not None:
+        payload["ttl"] = ns.ttl
+    if getattr(ns, "expires_at", None) is not None:
+        payload["expires_at"] = ns.expires_at
+    if getattr(ns, "confirmed", False):
+        payload["confirmed"] = True
+    if getattr(ns, "weight", None) is not None:
+        payload["weight"] = ns.weight
+    return payload
+
+
+def cmd_propose(ns: argparse.Namespace) -> int:
+    if _staging_read_only(ns):
+        raise PermissionError("server is read-only")
+    result = propose_change(
+        _staging_service(ns, write=True),
+        _access(ns),
+        ns.action,
+        _staging_payload_from_ns(ns),
+        proposer=getattr(ns, "proposer", "") or "",
+        source_ref=getattr(ns, "source_ref", "") or "",
+        rationale=getattr(ns, "rationale", "") or "",
+        now=_staging_now(ns),
+        surface="cli",
+        actor=str(ns.session),
+    )
+    _print(result)
+    return 0
+
+
+def cmd_proposals(ns: argparse.Namespace) -> int:
+    service = _staging_service(ns, write=False)
+    access = _access(ns)
+    proposal_id = getattr(ns, "proposal_id", None)
+    include_preview = bool(getattr(ns, "preview", False))
+    now = _staging_now(ns)
+    if proposal_id:
+        item = get_proposal(
+            service,
+            access,
+            proposal_id,
+            include_preview=include_preview,
+            now=now,
+        )
+        if item is None:
+            _print({"ok": False, "error": "proposal is not visible"})
+            return 1
+        _print(item)
+        return 0
+    items = list_proposals(
+        service,
+        access,
+        status=getattr(ns, "status", None),
+        limit=int(getattr(ns, "limit", 100) or 100),
+        include_preview=include_preview,
+        now=now,
+    )
+    _print({"count": len(items), "proposals": items})
+    return 0
+
+
+def _review_ids(ns: argparse.Namespace) -> list[str]:
+    ids: list[str] = []
+    single = getattr(ns, "proposal_id", None)
+    if single:
+        ids.append(str(single))
+    raw_many = getattr(ns, "proposal_ids", None)
+    if raw_many:
+        ids.extend(part.strip() for part in str(raw_many).split(",") if part.strip())
+    # Preserve order while dropping duplicates.
+    return list(dict.fromkeys(ids))
+
+
+def cmd_review_proposal(ns: argparse.Namespace) -> int:
+    execute = bool(getattr(ns, "execute", False))
+    if execute and _staging_read_only(ns):
+        raise PermissionError("server is read-only")
+    ids = _review_ids(ns)
+    if not ids:
+        raise ValueError("review-proposal requires --proposal-id or --proposal-ids")
+    service = _staging_service(ns, write=execute)
+    access = _access(ns)
+    dry_run = not execute
+    allow_secrets = bool(getattr(ns, "allow_secrets", False))
+    reviewer_note = getattr(ns, "note", "") or ""
+    now = _staging_now(ns)
+    try:
+        if len(ids) == 1 and not getattr(ns, "proposal_ids", None):
+            result = review_proposal(
+                service,
+                access,
+                ids[0],
+                ns.decision,
+                dry_run=dry_run,
+                allow_secrets=allow_secrets,
+                reviewer_note=reviewer_note,
+                now=now,
+                surface="cli",
+                actor=str(ns.session),
+            )
+        else:
+            result = batch_review_proposals(
+                service,
+                access,
+                ids,
+                ns.decision,
+                dry_run=dry_run,
+                allow_secrets=allow_secrets,
+                reviewer_note=reviewer_note,
+                now=now,
+                surface="cli",
+                actor=str(ns.session),
+            )
+    except StagingError as exc:
+        _print(exc.to_dict())
+        return 2
+    _print(result)
     return 0
 
 
@@ -1728,6 +1905,14 @@ def build_parser() -> argparse.ArgumentParser:
             "Must appear before the subcommand."
         ),
     )
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help=(
+            "Reject mutating staging commands (propose and executed reviews). "
+            "Must appear before the subcommand."
+        ),
+    )
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -2117,6 +2302,85 @@ def build_parser() -> argparse.ArgumentParser:
     handoff_import.add_argument("--json", action="store_true", help="Print import JSON")
     handoff_import.set_defaults(func=cmd_handoff_dispatch)
     handoff.set_defaults(func=cmd_handoff_dispatch, handoff_cmd=None)
+
+    propose = sub.add_parser(
+        "propose",
+        help=(
+            "Stage a guarded memory change-set proposal. "
+            "Does not mutate live memory until review --execute."
+        ),
+    )
+    propose.add_argument(
+        "--action",
+        required=True,
+        choices=("create", "correct_summary", "forget", "link"),
+    )
+    propose.add_argument("--payload", default=None, help="JSON object with action payload fields")
+    propose.add_argument("--kind", default=None)
+    propose.add_argument("--summary", default=None)
+    propose.add_argument("--scope", default=None, choices=("user", "project", "session"))
+    propose.add_argument("--confidence", type=float, default=None)
+    propose.add_argument("--ttl", type=float, default=None)
+    propose.add_argument("--expires-at", dest="expires_at", type=float, default=None)
+    propose.add_argument("--confirmed", action="store_true")
+    propose.add_argument("--fact-key", dest="fact_key", default=None)
+    propose.add_argument("--memory-id", dest="memory_id", default=None)
+    propose.add_argument("--new-summary", dest="new_summary", default=None)
+    propose.add_argument("--source-id", dest="source_id", default=None)
+    propose.add_argument("--target-id", dest="target_id", default=None)
+    propose.add_argument("--relation", default=None)
+    propose.add_argument("--note", default=None)
+    propose.add_argument("--weight", type=float, default=None)
+    propose.add_argument("--proposer", default="")
+    propose.add_argument("--source-ref", dest="source_ref", default="")
+    propose.add_argument("--rationale", default="")
+    propose.add_argument("--now", dest="staging_now", type=float, default=None)
+    propose.add_argument("--json", action="store_true", help="Print proposal JSON (CLI default)")
+    propose.add_argument("--read-only", dest="staging_read_only", action="store_true")
+    propose.set_defaults(func=cmd_propose)
+
+    proposals = sub.add_parser(
+        "proposals",
+        help="List or show staged proposals. Read-only; missing table returns an empty list.",
+    )
+    proposals.add_argument("--proposal-id", dest="proposal_id", default=None)
+    proposals.add_argument(
+        "--status",
+        default=None,
+        choices=("pending", "approved", "rejected"),
+    )
+    proposals.add_argument("--limit", type=int, default=100)
+    proposals.add_argument("--preview", action="store_true")
+    proposals.add_argument("--now", dest="staging_now", type=float, default=None)
+    proposals.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    proposals.add_argument("--read-only", dest="staging_read_only", action="store_true")
+    proposals.set_defaults(func=cmd_proposals)
+
+    review = sub.add_parser(
+        "review-proposal",
+        help=(
+            "Approve or reject staged proposals. Defaults to dry-run unless --execute."
+        ),
+    )
+    review.add_argument("--proposal-id", dest="proposal_id", default=None)
+    review.add_argument(
+        "--proposal-ids",
+        dest="proposal_ids",
+        default=None,
+        help="Comma-separated proposal ids for batch review",
+    )
+    review.add_argument("--decision", required=True, choices=("approve", "reject"))
+    review.add_argument(
+        "--execute",
+        action="store_true",
+        help="Apply the review. Default is dry-run with zero live-memory writes.",
+    )
+    review.add_argument("--allow-secrets", dest="allow_secrets", action="store_true")
+    review.add_argument("--note", default="")
+    review.add_argument("--now", dest="staging_now", type=float, default=None)
+    review.add_argument("--json", action="store_true", help="Print review JSON (CLI default)")
+    review.add_argument("--read-only", dest="staging_read_only", action="store_true")
+    review.set_defaults(func=cmd_review_proposal)
 
     confirm = sub.add_parser(
         "confirm",
@@ -2910,6 +3174,13 @@ def main(argv: list[str] | None = None) -> int:
         code = ns.func(ns)
         _record_cli_audit(ns, code)
         return code
+    except StagingError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        try:
+            _record_cli_audit(ns, 2)
+        except Exception:
+            pass
+        return 2
     except (ValueError, LookupError, PermissionError, OSError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         try:

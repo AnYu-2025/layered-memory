@@ -29,6 +29,7 @@ from layered_memory import (
 )
 from layered_memory.audit import AUDIT_INDEXES, AUDIT_TABLE, verify_chain
 from layered_memory.graph import GRAPH_INDEXES, GRAPH_TABLE, inspect_graph_counts
+from layered_memory.staging import PROPOSALS_INDEXES, PROPOSALS_TABLE, inspect_proposal_counts
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
 
@@ -622,10 +623,16 @@ def run_doctor(
         else:
             missing_tables = sorted(EXPECTED_TABLES - tables)
             missing_indexes = sorted(EXPECTED_INDEXES - indexes)
-            extra_tables = sorted(tables - EXPECTED_TABLES - {GRAPH_TABLE, AUDIT_TABLE})
+            extra_tables = sorted(
+                tables - EXPECTED_TABLES - {GRAPH_TABLE, AUDIT_TABLE, PROPOSALS_TABLE}
+            )
             extra_indexes = sorted(
                 name for name in (
-                    indexes - EXPECTED_INDEXES - set(GRAPH_INDEXES) - set(AUDIT_INDEXES)
+                    indexes
+                    - EXPECTED_INDEXES
+                    - set(GRAPH_INDEXES)
+                    - set(AUDIT_INDEXES)
+                    - set(PROPOSALS_INDEXES)
                 )
                 if not name.startswith("sqlite_autoindex_")
             )
@@ -905,6 +912,33 @@ def run_doctor(
                 "backlog.counts",
                 "warn",
                 "skipped operational counts because schema is incomplete",
+            ))
+
+        if PROPOSALS_TABLE in tables:
+            try:
+                counts = inspect_proposal_counts(path, owner=owner)
+                checks.append(_check(
+                    "staging.pending",
+                    "ok",
+                    "pending staging proposal counts collected",
+                    pending_count=counts["pending_count"],
+                    approved_count=counts["approved_count"],
+                    rejected_count=counts["rejected_count"],
+                    total_count=counts["total_count"],
+                ))
+            except sqlite3.Error as exc:
+                checks.append(_check(
+                    "staging.pending",
+                    "error",
+                    f"staging proposal inspection failed: {type(exc).__name__}",
+                ))
+        else:
+            checks.append(_check(
+                "staging.pending",
+                "ok",
+                "skipped staging proposal counts because the table is absent",
+                pending_count=0,
+                available=False,
             ))
 
         if GRAPH_TABLE in tables:

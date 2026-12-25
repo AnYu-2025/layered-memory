@@ -63,6 +63,14 @@ from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_tex
 from layered_memory.packer import pack_context
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.explain import explain_recall, why_not
+from layered_memory.staging import (
+    StagingError,
+    batch_review_proposals,
+    get_proposal,
+    list_proposals,
+    propose_change,
+    review_proposal,
+)
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.web_ui import workbench_capabilities
 from layered_memory.snapshots import (
@@ -299,6 +307,7 @@ class MemoryWebApp:
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
         request_timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
         snapshots_dir: Path | str | None = None,
+        read_only: bool = False,
     ) -> None:
         self.db_path = Path(db_path).resolve()
         self.owner = owner.strip()
@@ -323,7 +332,8 @@ class MemoryWebApp:
             raise ValueError("request_timeout_sec must be > 0")
         self.request_timeout_sec = float(request_timeout_sec)
         self._lock = threading.RLock()
-        self.service = MemoryService(self.db_path)
+        self.read_only = bool(read_only)
+        self.service = MemoryService(self.db_path, read_only=self.read_only)
         self.graph = MemoryGraph(self.service)
         self.audit = AuditLog(self.service)
         self.consolidate = ConsolidationAdvisor(self.service)
@@ -571,7 +581,7 @@ class MemoryWebApp:
                         candidate.unlink()
                 reset_now = _opt_float(payload.get("now"))
                 self.current_now = float(100 * DAY) if reset_now is None else reset_now
-                self.service = MemoryService(self.db_path)
+                self.service = MemoryService(self.db_path, read_only=self.read_only)
                 self.graph = MemoryGraph(self.service)
                 self.audit = AuditLog(self.service)
                 self.consolidate = ConsolidationAdvisor(self.service)
@@ -1163,6 +1173,124 @@ class MemoryWebApp:
                 json.dumps(payload_out, ensure_ascii=False, allow_nan=False)
                 return {"ok": True, "dropped_permissions": dropped, **payload_out}
 
+            if path == "/api/staging/propose":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
+                blocked = sorted(
+                    key for key in payload
+                    if key in {
+                        "owner", "permissions", "db", "access", "path",
+                        "file", "input", "filename", "filepath",
+                    }
+                )
+                if blocked:
+                    raise ValueError(
+                        "staging propose cannot override server Access or accept file paths: "
+                        + ", ".join(blocked)
+                    )
+                action = payload.get("action")
+                if not isinstance(action, str):
+                    raise ValueError("action must be a string")
+                raw_payload = payload.get("payload")
+                if raw_payload is None:
+                    raw_payload = {
+                        key: payload[key]
+                        for key in (
+                            "kind", "summary", "scope", "confidence", "ttl",
+                            "expires_at", "confirmed", "fact_key", "memory_id",
+                            "new_summary", "source_id", "target_id", "relation",
+                            "note", "weight",
+                        )
+                        if key in payload
+                    }
+                if not isinstance(raw_payload, dict):
+                    raise ValueError("payload must be a JSON object")
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                proposed = propose_change(
+                    self.service,
+                    access,
+                    action,
+                    raw_payload,
+                    proposer="" if payload.get("proposer") is None else str(payload.get("proposer")),
+                    source_ref="" if payload.get("source_ref") is None else str(payload.get("source_ref")),
+                    rationale="" if payload.get("rationale") is None else str(payload.get("rationale")),
+                    now=at,
+                    surface="web",
+                    actor=access.session,
+                )
+                json.dumps(proposed, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **proposed}
+
+            if path == "/api/staging/review":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {
+                        "owner", "permissions", "db", "access", "path",
+                        "file", "input", "filename", "filepath",
+                    }
+                )
+                if blocked:
+                    raise ValueError(
+                        "staging review cannot override server Access or accept file paths: "
+                        + ", ".join(blocked)
+                    )
+                if "dry_run" in payload and not isinstance(payload["dry_run"], bool):
+                    raise ValueError("dry_run must be a boolean")
+                if "allow_secrets" in payload and not isinstance(payload["allow_secrets"], bool):
+                    raise ValueError("allow_secrets must be a boolean")
+                dry_run = payload.get("dry_run", True)
+                if self.read_only and dry_run is False:
+                    raise PermissionError("server is read-only")
+                decision = payload.get("decision")
+                if not isinstance(decision, str):
+                    raise ValueError("decision must be approve or reject")
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                note = "" if payload.get("reviewer_note") is None else str(payload.get("reviewer_note"))
+                ids: list[str] = []
+                if payload.get("proposal_id") not in (None, ""):
+                    ids.append(str(payload.get("proposal_id")))
+                raw_ids = payload.get("proposal_ids")
+                if raw_ids is not None:
+                    if not isinstance(raw_ids, list):
+                        raise ValueError("proposal_ids must be a list of strings")
+                    ids.extend(str(item) for item in raw_ids)
+                ids = list(dict.fromkeys(ids))
+                if not ids:
+                    raise ValueError("review requires proposal_id or proposal_ids")
+                try:
+                    if len(ids) == 1 and raw_ids is None:
+                        reviewed = review_proposal(
+                            self.service,
+                            access,
+                            ids[0],
+                            decision,
+                            dry_run=bool(dry_run),
+                            allow_secrets=bool(payload.get("allow_secrets", False)),
+                            reviewer_note=note,
+                            now=at,
+                            surface="web",
+                            actor=access.session,
+                        )
+                    else:
+                        reviewed = batch_review_proposals(
+                            self.service,
+                            access,
+                            ids,
+                            decision,
+                            dry_run=bool(dry_run),
+                            allow_secrets=bool(payload.get("allow_secrets", False)),
+                            reviewer_note=note,
+                            now=at,
+                            surface="web",
+                            actor=access.session,
+                        )
+                except StagingError as exc:
+                    raise ValueError(str(exc)) from exc
+                json.dumps(reviewed, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **reviewed}
+
             if path == "/api/consolidate/apply":
                 blocked = sorted(
                     key for key in payload
@@ -1750,6 +1878,53 @@ class MemoryWebApp:
             )
             json.dumps(result, ensure_ascii=False, allow_nan=False)
             return {"ok": True, "dropped_permissions": dropped, **result}
+
+    def dispatch_staging_proposals(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only proposal listing. Query clocks never mutate current_now."""
+        with self._lock:
+            access, dropped, at, _since, _until = self._timeline_query_access(
+                query,
+                allowed={
+                    "session",
+                    "project",
+                    "now",
+                    "proposal_id",
+                    "status",
+                    "limit",
+                    "preview",
+                },
+                label="staging proposals",
+            )
+            proposal_id = (query.get("proposal_id") or [""])[0]
+            status = (query.get("status") or [""])[0]
+            preview_raw = (query.get("preview") or ["0"])[0]
+            include_preview = str(preview_raw).lower() in {"1", "true", "yes"}
+            limit_raw = (query.get("limit") or ["100"])[0]
+            if not str(limit_raw).isdigit():
+                raise ValueError("limit must be an integer")
+            if proposal_id:
+                item = get_proposal(
+                    self.service,
+                    access,
+                    str(proposal_id),
+                    include_preview=include_preview,
+                    now=at,
+                )
+                if item is None:
+                    raise LookupError("proposal is not visible")
+                json.dumps(item, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, "proposal": item}
+            items = list_proposals(
+                self.service,
+                access,
+                status=None if status in (None, "") else str(status),
+                limit=int(limit_raw),
+                include_preview=include_preview,
+                now=at,
+            )
+            payload = {"count": len(items), "proposals": items}
+            json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **payload}
 
     def dispatch_timeline(self, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated read-only episodic timeline. Query clocks never mutate current_now."""
@@ -2518,6 +2693,30 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
                 return
+            if parsed.path == "/api/staging/proposals":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    self._send_json(HTTPStatus.OK, app.dispatch_staging_proposals(qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
             if parsed.path == "/api/timeline":
                 origin_err = self._check_origin_and_fetch_site()
                 if origin_err is not None:
@@ -2724,6 +2923,11 @@ def build_web_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project", default="p-default", help="Default project name (pass '' for None)")
     parser.add_argument("--perm", action="append", default=[], help="Allowed operator permission (repeatable; default: full operator set)")
     parser.add_argument("--now", type=float, default=float(100 * DAY), help="Initial simulated business clock in seconds")
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Open the database read-only and reject mutating staging requests",
+    )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765; pass 0 for random free port)")
     parser.add_argument(
@@ -2788,6 +2992,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_reset=allow_reset,
             allowed_hosts=allowed_hosts,
             snapshots_dir=args.snapshots_dir,
+            read_only=bool(args.read_only),
         )
         if args.seed_demo:
             app.run_scenarios("l1_search", target="live")

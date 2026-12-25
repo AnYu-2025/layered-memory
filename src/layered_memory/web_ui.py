@@ -66,6 +66,15 @@ WORKBENCH_MODULES: tuple[dict[str, Any], ...] = (
             "GET /api/export/markdown",
         ),
     },
+    {
+        "id": "staging",
+        "title": "Staging & Review",
+        "routes": (
+            "GET /api/staging/proposals",
+            "POST /api/staging/propose",
+            "POST /api/staging/review",
+        ),
+    },
 )
 
 CAPABILITIES_ROUTE = "GET /api/workbench/capabilities"
