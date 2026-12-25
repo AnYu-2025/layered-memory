@@ -107,7 +107,7 @@
   .btn {
     border: 1px solid transparent; border-radius: 8px;
     padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
-    background: var(--navy); color: #fff;
+    background: var(--navy); color: #fff; white-space: nowrap;
   }
   .btn:hover { opacity: 0.92; }
   .btn.secondary { background: #EEF2F7; color: var(--navy); border-color: #CBD5E1; }
@@ -137,10 +137,10 @@
   .ticket-box {
     background: #F0FDF4; border: 1px solid #86EFAC; border-radius: 10px; padding: 12px; margin-top: 10px;
   }
-  .table-wrap { overflow-x: auto; width: 100%; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .table-wrap { overflow-x: auto; width: 100%; -webkit-overflow-scrolling: touch; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 520px; }
   th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-  th { background: #F1F5F9; color: var(--navy); font-weight: 700; }
+  th { background: #F1F5F9; color: var(--navy); font-weight: 700; white-space: nowrap; }
   .toast {
     position: fixed; right: 18px; bottom: 20px; z-index: 60;
     background: var(--navy); color: #fff; padding: 10px 16px; border-radius: 10px;
