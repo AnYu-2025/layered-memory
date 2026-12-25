@@ -471,6 +471,54 @@ class StudyLedgerModulesTest(unittest.TestCase):
         found = tablet_glossary.hybrid_search(tablet_svc, self.acc, "Virtual Memory", now=self.t0)
         self.assertEqual(len(found.hits), 1)
 
+    def test_batched_snapshot_forecast_indexes_and_glossary_cache_coherency(self) -> None:
+        import sqlite3
+        from layered_memory.study_glossary import StudyGlossary
+
+        for i in range(6):
+            self.study.capture_note(
+                self.acc,
+                question=f"Q{i}",
+                raw_transcript=f"R{i}",
+                source_key=f"batch-{i}",
+                summary=f"批量快照测试笔记 {i}",
+                canonical_key=f"bck-{i}",
+                details=[Detail("ext", "扩展", f"val-{i}", depth=3)],
+                now=self.t0 + i,
+            )
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 10)
+        self.assertEqual(len(snap["cards"]), 6)
+        forecasts = self.study.forecast_decay(self.acc, now=self.t0 + 10)
+        self.assertEqual(len(forecasts), 6)
+        self.assertTrue(all(f["non_permanent_fields"] == 1 for f in forecasts))
+
+        conn = sqlite3.connect(str(self.study.sidecar_path))
+        try:
+            idx_names = {
+                str(r[0])
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()
+            }
+        finally:
+            conn.close()
+        for expected in (
+            "idx_study_cards_owner_course_created",
+            "idx_review_schedule_owner_course",
+            "idx_review_attempts_owner_mem_passed",
+            "idx_review_attempts_owner_mem_id",
+        ):
+            self.assertIn(expected, idx_names)
+
+        # Two separate StudyGlossary instances sharing one sidecar DB must stay coherent
+        g1 = self.study.glossary
+        g2 = StudyGlossary(self.study.sidecar_path)
+        g1.upsert_term("stu", "CS-OS", "cache-k", "缓存术语", ["Cache Term"], now=self.t0)
+        self.assertEqual([e.canonical_key for e in g2.list_terms("stu", "CS-OS")], ["cache-k"])
+        g2.upsert_term("stu", "CS-OS", "cache-k2", "第二个术语", [], now=self.t0 + 5)
+        self.assertEqual(
+            {e.canonical_key for e in g1.list_terms("stu", "CS-OS")},
+            {"cache-k", "cache-k2"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

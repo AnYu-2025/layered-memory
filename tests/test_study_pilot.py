@@ -194,6 +194,28 @@ class StudyPilotTest(unittest.TestCase):
         )
         self.assertTrue(q_exact["eligible_48h"])
 
+    def test_salt_cache_and_write_stdout_utf8_fallback(self) -> None:
+        import io
+        from layered_memory.study_pilot import _write_stdout_utf8
+
+        h1 = self.pilot.pseudonymize("CACHE-STU")
+        h2 = self.pilot.pseudonymize("CACHE-STU")
+        self.assertEqual(h1, h2)
+        self.assertIsNotNone(self.pilot._salt_cache)
+
+        raw_buf = io.BytesIO()
+
+        class _AsciiTextStream:
+            def __init__(self) -> None:
+                self.buffer = raw_buf
+
+            def write(self, s: str) -> int:
+                return len(s.encode("ascii"))
+
+        with mock.patch("sys.stdout", _AsciiTextStream()):
+            _write_stdout_utf8("试点中文输出")
+        self.assertEqual(raw_buf.getvalue().decode("utf-8").strip(), "试点中文输出")
+
 
 if __name__ == "__main__":
     unittest.main()

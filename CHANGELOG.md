@@ -2,6 +2,23 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
+## Cross-platform compatibility & StudyLedger performance polish (0.4.2)
+
+Additive performance, compatibility, and PR #10 memo refinements only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Performance (200-card / 10-term local Windows 11 Python 3.13.7 benchmark)
+- `study_guardrail.py`: added composite sidecar indexes (`idx_study_cards_owner_course_created`, `idx_review_schedule_owner_course`, `idx_review_attempts_owner_mem_passed`, `idx_review_attempts_owner_mem_id`), batched `_read_memory_rows` (chunked `<= 500`), and batched `forecast_decay` field counts (`get_workspace_snapshot`: `79.07 ms → 10.86 ms`, **7.28x**; `forecast_decay`: `5.12 ms → 1.64 ms`, **3.12x**).
+- `study_relay.py`: batched `_public_field_keys_batch` and `_started_map_batch` for delta and Markdown exports (`export_delta_packet`: `1304.24 ms → 910.84 ms`, **1.43x**).
+- `study_glossary.py`: stat-coherent `(mtime_ns, size)` per-instance term cache with write invalidation (`20x hybrid_search`: `142.35 ms → 136.72 ms`).
+- `study_pilot.py`: cached per-instance HMAC salt bytes (`50x pseudonymize`: `13.27 ms → 0.51 ms`, **26.02x**).
+
+### Compatibility & PR #10 memo polish
+- Added `PRAGMA busy_timeout = 10000;` across all sidecar SQLite connectors, bounded Windows `PermissionError` retry around `FileRelayTransport.publish`'s `os.replace`, and UTF-8 stdout fallback (`_write_stdout_utf8`) for non-UTF-8 Windows consoles in `study_eval.py` and `study_pilot.py`.
+- `web.py` & `study_web.py`: added `make_http_server` / `format_listen_url` supporting IPv6 literal binds (e.g. `::1` -> `http://[::1]:port/`) and safe small-body (`<= 4 KiB`) draining + `Connection: close` on early 403/400 POST rejections to prevent transient Winsock `WinError 10053` resets.
+- `study_ui.html`: cleared `relayExportText`, `pilotSmokeResult`, and `armedEraseId` on course switch; sliced `s.available_courses` before appending; added mobile `font-size: 16px` input rule (iOS auto-zoom fix), `AbortController` fetch timeouts (15s / 45s for smoke), and `Enter`/`Escape` handling on `#input-new-course`.
+- `study_eval.py`: clarified `cold_start_ms` as in-process reopen/init latency under warm OS page cache (`cold_start_note`).
+- Added 6 regression/compatibility tests (**231** tests total) and synced docs.
+
 ## StudyLedger PR #9 follow-up hardening, UX polish & docs refresh (0.4.2)
 
 Additive sidecar refinements, UI polish, and documentation only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
