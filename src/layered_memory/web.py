@@ -52,6 +52,7 @@ from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
 from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
+from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.snapshots import (
     SnapshotError,
     create_snapshot,
@@ -1369,6 +1370,126 @@ class MemoryWebApp:
                 return {"ok": True, "dropped_permissions": dropped, **body}, True
             return exported, False
 
+    def _timeline_query_access(
+        self,
+        query: dict[str, list[str]],
+        *,
+        allowed: set[str],
+        label: str,
+    ) -> tuple[Access, list[str], float, float | None, float | None]:
+        extra = sorted(key for key in query if key not in allowed)
+        if extra:
+            raise ValueError(
+                f"{label} does not accept client-supplied owner, permissions, or unknown parameters"
+            )
+        sess = query.get("session", [None])[0]
+        proj = query.get("project", ["__default__"])[0]
+        now_q = query.get("now", [None])[0]
+        now_val = float(now_q) if now_q not in (None, "") else None
+        if now_val is not None and not math.isfinite(now_val):
+            raise ValueError("query parameter 'now' must be a finite number")
+        since_q = query.get("since", [None])[0]
+        until_q = query.get("until", [None])[0]
+        since_val = float(since_q) if since_q not in (None, "") else None
+        until_val = float(until_q) if until_q not in (None, "") else None
+        if since_val is not None and not math.isfinite(since_val):
+            raise ValueError("query parameter 'since' must be a finite number")
+        if until_val is not None and not math.isfinite(until_val):
+            raise ValueError("query parameter 'until' must be a finite number")
+        payload: dict[str, Any] = {}
+        if sess:
+            payload["session"] = sess
+        if proj != "__default__":
+            payload["project"] = None if proj in (None, "") else proj
+        access, dropped = self.resolve_access(payload)
+        at = self.current_now if now_val is None else now_val
+        return access, dropped, at, since_val, until_val
+
+    def dispatch_timeline(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only episodic timeline. Query clocks never mutate current_now."""
+        with self._lock:
+            access, dropped, at, since_val, until_val = self._timeline_query_access(
+                query,
+                allowed={"session", "project", "now", "since", "until", "bucket", "limit"},
+                label="timeline",
+            )
+            bucket = (query.get("bucket") or ["day"])[0]
+            limit_raw = (query.get("limit") or ["200"])[0]
+            if not str(limit_raw).isdigit():
+                raise ValueError("limit must be an integer")
+            result = build_timeline(
+                self.service,
+                access,
+                since=since_val,
+                until=until_val,
+                bucket=bucket,
+                limit=int(limit_raw),
+                now=at,
+            )
+            payload = result.to_dict()
+            json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **payload}
+
+    def dispatch_digest(
+        self, query: dict[str, list[str]]
+    ) -> tuple[Any, bool]:
+        """Authenticated read-only digest. Query clocks never mutate current_now."""
+        with self._lock:
+            access, dropped, at, since_val, until_val = self._timeline_query_access(
+                query,
+                allowed={
+                    "session",
+                    "project",
+                    "now",
+                    "since",
+                    "until",
+                    "expiring_within_seconds",
+                    "expiring_days",
+                    "top_terms",
+                    "limit",
+                    "format",
+                },
+                label="digest",
+            )
+            fmt = (query.get("format") or ["json"])[0]
+            if fmt not in {"json", "markdown"}:
+                raise ValueError("format must be json or markdown")
+            horizon_raw = (query.get("expiring_within_seconds") or [""])[0]
+            days_raw = (query.get("expiring_days") or [""])[0]
+            if horizon_raw not in (None, "") and days_raw not in (None, ""):
+                raise ValueError("pass expiring_within_seconds or expiring_days, not both")
+            if days_raw not in (None, ""):
+                if not str(days_raw).isdigit():
+                    raise ValueError("expiring_days must be an integer")
+                horizon = float(int(days_raw) * 86400)
+            elif horizon_raw not in (None, ""):
+                horizon = float(horizon_raw)
+                if not math.isfinite(horizon):
+                    raise ValueError("expiring_within_seconds must be a finite number")
+            else:
+                horizon = float(7 * 86400)
+            top_raw = (query.get("top_terms") or ["10"])[0]
+            limit_raw = (query.get("limit") or ["500"])[0]
+            if not str(top_raw).isdigit():
+                raise ValueError("top_terms must be an integer")
+            if not str(limit_raw).isdigit():
+                raise ValueError("limit must be an integer")
+            result = build_digest(
+                self.service,
+                access,
+                since=since_val,
+                until=until_val,
+                expiring_within_seconds=horizon,
+                top_terms=int(top_raw),
+                limit=int(limit_raw),
+                now=at,
+            )
+            if fmt == "markdown":
+                return result.render_markdown(), False
+            payload = result.to_dict()
+            json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **payload}, True
+
     def run_scenarios(self, scenario_id: str = "all", *, target: str = "isolated") -> dict[str, Any]:
         """Run ReAct acceptance verification scenarios against isolated or live DB."""
         valid = {"l1_search", "tickets", "evidence_arbitration", "staged_decay", "permissions_erase", "batch_roundtrip"}
@@ -1998,6 +2119,61 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         HTTPStatus.BAD_REQUEST,
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
+                return
+            if parsed.path == "/api/timeline":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    self._send_json(HTTPStatus.OK, app.dispatch_timeline(qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            if parsed.path == "/api/digest":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    exported, as_json = app.dispatch_digest(qs)
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                    return
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                    return
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                    return
+                if as_json:
+                    self._send_json(HTTPStatus.OK, exported)
+                else:
+                    self._send_markdown(HTTPStatus.OK, exported)
                 return
             if parsed.path == "/api/export/markdown":
                 origin_err = self._check_origin_and_fetch_site()

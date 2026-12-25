@@ -51,6 +51,7 @@ from layered_memory.snapshots import (
     restore_snapshot,
     verify_snapshot,
 )
+from layered_memory.timeline import build_digest, build_timeline
 
 
 DEFAULT_PERMS = (
@@ -502,6 +503,55 @@ def cmd_ingest(ns: argparse.Namespace) -> int:
         _print(payload)
     else:
         _print(payload)
+    return 0
+
+
+def _timeline_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "timeline_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    return ns.now
+
+
+def cmd_timeline(ns: argparse.Namespace) -> int:
+    result = build_timeline(
+        _service(ns),
+        _access(ns),
+        since=getattr(ns, "since", None),
+        until=getattr(ns, "until", None),
+        bucket=ns.bucket,
+        limit=ns.limit,
+        now=_timeline_now(ns),
+    )
+    if ns.json:
+        _print(result.to_dict())
+    else:
+        markdown = result.render_markdown()
+        sys.stdout.write(markdown)
+        if markdown and not markdown.endswith("\n"):
+            sys.stdout.write("\n")
+    return 0
+
+
+def cmd_digest(ns: argparse.Namespace) -> int:
+    days = getattr(ns, "expiring_days", 7)
+    if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+        raise ValueError("expiring_days must be an integer >= 0")
+    result = build_digest(
+        _service(ns),
+        _access(ns),
+        since=getattr(ns, "since", None),
+        until=getattr(ns, "until", None),
+        expiring_within_seconds=float(days) * 86400.0,
+        now=_timeline_now(ns),
+    )
+    if ns.json:
+        _print(result.to_dict())
+    else:
+        markdown = result.render_markdown()
+        sys.stdout.write(markdown)
+        if markdown and not markdown.endswith("\n"):
+            sys.stdout.write("\n")
     return 0
 
 
@@ -1610,6 +1660,35 @@ def build_parser() -> argparse.ArgumentParser:
     export_md.add_argument("--now", dest="ingest_now", type=float, default=None)
     export_md.add_argument("--output", default=None, help="Write Markdown to this path")
     export_md.set_defaults(func=cmd_export_md)
+
+    timeline = sub.add_parser(
+        "timeline",
+        help=(
+            "Group Access-visible memories into deterministic UTC day or ISO week buckets. "
+            "Read-only; never returns field values."
+        ),
+    )
+    timeline.add_argument("--since", type=float, default=None)
+    timeline.add_argument("--until", type=float, default=None)
+    timeline.add_argument("--bucket", default="day", choices=("day", "week"))
+    timeline.add_argument("--limit", type=int, default=200)
+    timeline.add_argument("--now", dest="timeline_now", type=float, default=None)
+    timeline.add_argument("--json", action="store_true", help="Print TimelineResult JSON (CLI default)")
+    timeline.set_defaults(func=cmd_timeline)
+
+    digest = sub.add_parser(
+        "digest",
+        help=(
+            "Build a deterministic Access-scoped session digest and decay forecast. "
+            "Read-only; without --json, prints Markdown."
+        ),
+    )
+    digest.add_argument("--since", type=float, default=None)
+    digest.add_argument("--until", type=float, default=None)
+    digest.add_argument("--expiring-days", type=int, default=7)
+    digest.add_argument("--now", dest="timeline_now", type=float, default=None)
+    digest.add_argument("--json", action="store_true", help="Print DigestResult JSON")
+    digest.set_defaults(func=cmd_digest)
 
     confirm = sub.add_parser(
         "confirm",

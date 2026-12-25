@@ -45,6 +45,7 @@ from layered_memory.graph import MemoryGraph
 from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
 from layered_memory.snapshots import snapshot_readiness
+from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.mcp_study import (
     STUDY_WRITE_TOOLS,
     StudyMcpBridge,
@@ -700,6 +701,34 @@ def tool_definitions() -> list[JsonDict]:
             read_only=True,
         ),
         _tool(
+            "memory_timeline",
+            "Group Access-visible memories into deterministic UTC day or ISO week "
+            "buckets. Read-only; never returns field values. Access and now are "
+            "server-bound.",
+            {
+                "since": num_prop,
+                "until": num_prop,
+                "bucket": {"type": "string", "enum": ["day", "week"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_digest",
+            "Build a deterministic Access-scoped session digest and decay forecast. "
+            "Read-only; never returns field values. Access and now are server-bound.",
+            {
+                "since": num_prop,
+                "until": num_prop,
+                "expiring_within_seconds": num_prop,
+                "top_terms": {"type": "integer", "minimum": 1, "maximum": 50},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
             "memory_pack_context",
             "Pack visible summaries into a token-budgeted prompt. Read-only; "
             "never returns field values. Access and now are server-bound.",
@@ -968,6 +997,8 @@ class McpMemoryServer:
             "memory_pack_context": McpMemoryServer._tool_pack_context,
             "memory_ingest_text": McpMemoryServer._tool_ingest_text,
             "memory_export_markdown": McpMemoryServer._tool_export_markdown,
+            "memory_timeline": McpMemoryServer._tool_timeline,
+            "memory_digest": McpMemoryServer._tool_digest,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -1954,6 +1985,51 @@ class McpMemoryServer:
             now=self._now(),
         )
         return exported.to_dict()
+
+    def _tool_timeline(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"since", "until", "bucket", "limit"}))
+        since = _as_float(args, "since", required=False)
+        until = _as_float(args, "until", required=False)
+        bucket = _as_str(args, "bucket", required=False, max_bytes=8)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=200)
+        result = build_timeline(
+            self.service,
+            self.access,
+            since=since,
+            until=until,
+            bucket="day" if bucket is None else bucket,
+            limit=200 if limit is None else limit,
+            now=self._now(),
+        )
+        return result.to_dict()
+
+    def _tool_digest(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({
+                "since",
+                "until",
+                "expiring_within_seconds",
+                "top_terms",
+                "limit",
+            }),
+        )
+        since = _as_float(args, "since", required=False)
+        until = _as_float(args, "until", required=False)
+        horizon = _as_float(args, "expiring_within_seconds", required=False)
+        top_terms = _as_int(args, "top_terms", required=False, lower=1, upper=50)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=500)
+        result = build_digest(
+            self.service,
+            self.access,
+            since=since,
+            until=until,
+            expiring_within_seconds=7 * 86400 if horizon is None else horizon,
+            top_terms=10 if top_terms is None else top_terms,
+            limit=500 if limit is None else limit,
+            now=self._now(),
+        )
+        return result.to_dict()
 
     def _tool_audit_events(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(
