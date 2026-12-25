@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包与确定性记忆去重/冲突整合等表征测试。全量 **451** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合与确定性 token 预算上下文打包等表征测试。全量 **461** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`consolidate`（含 `plan` / `apply`）、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`consolidate`（含 `plan` / `apply`）、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -112,6 +112,19 @@ layered-memory doctor --db memory.db --owner u --deep --json
 ```
 
 退出码：`ok` 为 0；`warn` 默认为 0，`--strict` 时为 1；`error`（库缺失、无法打开或损坏）为 2。本地控制台提供 `GET /api/health/doctor`（需操作者令牌，可选 `?deep=1`）。MCP 只读资源为 `memory://health`。
+
+### 确定性 token 预算上下文打包
+
+`src/layered_memory/packer.py` 把当前 `Access` 可见的摘要装进不超过 `budget_tokens` 的提示词。估算器是纯 Python、确定性的：空白为 0，非空至少 1 个 token；CJK 一字一 token，其余非空白字符按每 4 字 1 token 向上取整。打包只读，不写库，也不创建 `memory_links` 或 `memory_audit_log`。默认只输出摘要，不返回 L2 字段值或密钥；检索 L1 命中保持摘要剥离。可选 `--include-graph` 沿可见边扩展；若存在 `supersedes` 边，被更新候选默认抑制且不改图谱。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p pack \
+  --query '猪脚饭' --budget-tokens 800 --format markdown
+layered-memory --db memory.db --owner u --session s --project p pack \
+  --query '猪脚饭' --format xml --json
+```
+
+不带 `--json` 时，stdout 直接打印 `rendered`，便于管道送入提示词。本地控制台提供需鉴权的只读 `POST /api/pack`（校验 `budget_tokens` / `format` / `max_hops`，JSON `allow_nan=False`）。MCP 只读工具为 `memory_pack_context`；`--read-only` 下仍可用，客户端不能覆盖 `owner` / permissions / `now`。
 
 ### 确定性去重、冲突检测与受保护整合
 

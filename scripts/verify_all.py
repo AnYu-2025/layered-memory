@@ -108,6 +108,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         "audit.py",
         "snapshots.py",
         "consolidate.py",
+        "packer.py",
     ):
         opt_mod = root / "src" / "layered_memory" / opt_name
         if opt_mod.is_file():

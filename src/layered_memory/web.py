@@ -50,6 +50,7 @@ from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.packer import pack_context
 from layered_memory.snapshots import (
     SnapshotError,
     create_snapshot,
@@ -568,6 +569,60 @@ class MemoryWebApp:
                 return self.run_scenarios(scenario_id, target=target)
 
             access, dropped = self.resolve_access(payload)
+            if path == "/api/pack":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {"owner", "permissions", "db", "access", "path"}
+                )
+                if blocked:
+                    raise ValueError(
+                        "pack cannot override server Access: " + ", ".join(blocked)
+                    )
+                query = payload.get("query", "")
+                if query is None:
+                    query = ""
+                if not isinstance(query, str):
+                    raise ValueError("query must be a string")
+                budget_raw = payload.get("budget_tokens", 800)
+                if isinstance(budget_raw, bool) or not isinstance(budget_raw, int):
+                    raise ValueError("budget_tokens must be an integer")
+                fmt = payload.get("format", "markdown")
+                if not isinstance(fmt, str):
+                    raise ValueError("format must be markdown, xml, or json")
+                include_graph = payload.get("include_graph", False)
+                if not isinstance(include_graph, bool):
+                    raise ValueError("include_graph must be a boolean")
+                hops_raw = payload.get("max_hops", 1)
+                if isinstance(hops_raw, bool) or not isinstance(hops_raw, int):
+                    raise ValueError("max_hops must be an integer")
+                suppress = payload.get("suppress_superseded", True)
+                if not isinstance(suppress, bool):
+                    raise ValueError("suppress_superseded must be a boolean")
+                limit_raw = payload.get("limit", 50)
+                if isinstance(limit_raw, bool) or not isinstance(limit_raw, int):
+                    raise ValueError("limit must be an integer")
+                allow_truncate = payload.get("allow_truncate", False)
+                if not isinstance(allow_truncate, bool):
+                    raise ValueError("allow_truncate must be a boolean")
+                now_override = _opt_float(payload.get("now"))
+                pack_now = self.current_now if now_override is None else now_override
+                packed = pack_context(
+                    self.service,
+                    access,
+                    query,
+                    budget_tokens=budget_raw,
+                    format=fmt,
+                    include_graph=include_graph,
+                    max_hops=hops_raw,
+                    suppress_superseded=suppress,
+                    limit=limit_raw,
+                    now=pack_now,
+                    allow_truncate=allow_truncate,
+                )
+                packed_payload = packed.to_dict()
+                json.dumps(packed_payload, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **packed_payload}
+
             if path == "/api/decay":
                 at = _opt_float(payload.get("now"))
                 decay = _decay_request(

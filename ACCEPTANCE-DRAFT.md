@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**451 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**461 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -90,6 +90,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 11 | `tests/test_audit.py`（防篡改审计日志：哈希链创建/校验、字段篡改/删行/伪造哈希、线程与多进程 `BEGIN IMMEDIATE` 不分叉、跨 owner 隔离与隐私金丝雀、确定性导出与 manifest SHA-256、CLI/Web/MCP `--read-only` 拒绝写入审计与提权拒绝、doctor 静默/断链隐私报告） |
 | 11 | `tests/test_snapshots.py`（可验证快照包：WAL 在线备份一致性、create/verify/restore/diff 往返、库字节/清单哈希/审计行篡改检测、路径穿越/绝对路径/符号链接/多余成员/超大成员拒绝、覆盖保护与 pre-restore 备份、WAL/SHM 清理、隐私金丝雀、CLI/Web 路径穿越拒绝与 MCP `memory://snapshot-readiness`） |
 | 11 | `tests/test_consolidate.py`（确定性去重/冲突/受保护整合：CJK+English 近重复聚类与赢家选择、图谱 contradicts 与 key/极性冲突、跨 owner/project/session/过期/遗忘隔离、dry-run 零副作用、execute 写 supersedes/可选遗忘与隐私审计金丝雀、CLI/Web/MCP `--read-only` 与提权拒绝） |
+| 10 | `tests/test_packer.py`（确定性 token 预算打包：CJK+English 估算、三格式 `used_tokens <= budget`、XML 逃逸、supersedes 抑制与无 `memory_links` 零写入、图谱扩展隔离、跨 owner/project/session/过期/遗忘/L1 与 L2 字段隔离、CLI/Web/MCP `--read-only` 与提权拒绝） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -169,7 +170,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **451 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **461 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

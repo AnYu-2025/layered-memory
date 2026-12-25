@@ -40,6 +40,10 @@ validates the planned changes within the write transaction.
 
 `layered_memory.audit` stores companion table `memory_audit_log` in the MemoryService database. Events form a SHA-256 hash chain and never include memory text, field values, graph notes, or secrets. Query and export are scoped to `Access.owner`. MCP `memory_audit_events` and `memory://audit` cannot override owner. Doctor verifies the chain only when the table already exists and reports `checked` plus `first_broken_seq` only. The older `audit --memory-id` command remains an owner-level raw SQLite view and can still show hidden text.
 
+## Deterministic context packer
+
+`layered_memory.packer` is strictly read-only. It never writes memory rows and never creates `memory_links` or `memory_audit_log`. Candidate retrieval, graph expansion, and packing stay inside the bound `Access`: cross-owner, cross-project, cross-session, expired, and forgotten memories are excluded. Packed prompts contain L1 summaries only and never return raw L2 field values or secrets. Search L1 hits keep summary redaction. XML output escapes `&`, `<`, `>`, and quotes so stored text cannot break out of `<memory_context>`. `supersedes` suppression reads existing links and does not mutate them. MCP `memory_pack_context` is allowed under `--read-only` and cannot override owner, permissions, or `now`.
+
 ## Deterministic consolidation advisor
 
 `layered_memory.consolidate` plans duplicate clusters and conflicts only over memories currently visible to the bound `Access`. Cross-owner, cross-project, cross-session, expired, and forgotten rows are excluded and never compared. Plans and CLI/Web/MCP payloads return ids, similarity scores, reason codes, and counts; they do not return raw L2 text or secrets. Dry-run apply performs no writes and does not create `memory_links` or `memory_audit_log`. Execute re-checks visibility, requires write permission, and records one audit event with counts only. MCP clients cannot override owner, permissions, or `now`.
@@ -199,6 +203,7 @@ wraps the public `MemoryService` API with these boundaries:
 - **Decay preview**: `memory_decay_preview` calls public `preview_decay` and
   does not mutate the live file.
 - **Graph tools**: `memory_link` / `memory_unlink` are write tools; `memory_neighbors` / `memory_graph_recall` are read-only. Tool arguments cannot override `owner`, permissions, or `now`.
+- **Pack tool**: `memory_pack_context` is read-only, allowed under `--read-only`, and returns visible summaries only. Tool arguments cannot override `owner`, permissions, or `now`.
 - **Resources**: `memory://stats`, `memory://recent`, and `memory://item/<id>`
   are read-only. Candidate ids may be listed from the bound owner, but each
   item is hydrated through `get_memory`, so scope, expiry, and summary

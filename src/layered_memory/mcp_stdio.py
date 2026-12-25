@@ -42,6 +42,7 @@ from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import run_doctor
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.graph import MemoryGraph
+from layered_memory.packer import pack_context
 from layered_memory.snapshots import snapshot_readiness
 from layered_memory.mcp_study import (
     STUDY_WRITE_TOOLS,
@@ -673,6 +674,23 @@ def tool_definitions() -> list[JsonDict]:
             destructive=True,
         ),
         _tool(
+            "memory_pack_context",
+            "Pack visible summaries into a token-budgeted prompt. Read-only; "
+            "never returns field values. Access and now are server-bound.",
+            {
+                "query": str_prop,
+                "budget_tokens": {"type": "integer", "minimum": 32, "maximum": 1000000},
+                "format": {"type": "string", "enum": ["markdown", "xml", "json"]},
+                "include_graph": bool_prop,
+                "max_hops": {"type": "integer", "minimum": 0, "maximum": 2},
+                "suppress_superseded": bool_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "allow_truncate": bool_prop,
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
             "memory_audit_events",
             "List owner-scoped tamper-evident audit events for the bound Access. "
             "Never returns memory text and cannot override owner.",
@@ -921,6 +939,7 @@ class McpMemoryServer:
             "memory_audit_events": McpMemoryServer._tool_audit_events,
             "memory_consolidate_plan": McpMemoryServer._tool_consolidate_plan,
             "memory_consolidate_apply": McpMemoryServer._tool_consolidate_apply,
+            "memory_pack_context": McpMemoryServer._tool_pack_context,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -1825,6 +1844,40 @@ class McpMemoryServer:
             surface="mcp",
             actor=self.access.session,
         )
+
+    def _tool_pack_context(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({
+                "query",
+                "budget_tokens",
+                "format",
+                "include_graph",
+                "max_hops",
+                "suppress_superseded",
+                "limit",
+                "allow_truncate",
+            }),
+        )
+        query = _as_raw_str(args, "query", required=False, max_bytes=4096)
+        budget = _as_int(args, "budget_tokens", required=False, lower=32, upper=1_000_000)
+        fmt = _as_str(args, "format", required=False, max_bytes=16)
+        hops = _as_int(args, "max_hops", required=False, lower=0, upper=2)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        packed = pack_context(
+            self.service,
+            self.access,
+            "" if query is None else query,
+            budget_tokens=800 if budget is None else budget,
+            format="markdown" if fmt is None else fmt,
+            include_graph=_as_bool(args, "include_graph", default=False),
+            max_hops=1 if hops is None else hops,
+            suppress_superseded=_as_bool(args, "suppress_superseded", default=True),
+            limit=50 if limit is None else limit,
+            now=self._now(),
+            allow_truncate=_as_bool(args, "allow_truncate", default=False),
+        )
+        return packed.to_dict()
 
     def _tool_audit_events(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(

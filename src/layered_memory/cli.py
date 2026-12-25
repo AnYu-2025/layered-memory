@@ -36,6 +36,7 @@ from layered_memory.batch import _audit_connect, export_memories, import_jsonl, 
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.doctor import doctor_exit_code, format_doctor_text, report_json, run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.packer import pack_context
 from layered_memory.snapshots import (
     SnapshotError,
     create_snapshot,
@@ -370,6 +371,29 @@ def cmd_graph_recall(ns: argparse.Namespace) -> int:
         now=ns.now,
     )
     _print(result)
+    return 0
+
+
+def cmd_pack(ns: argparse.Namespace) -> int:
+    packed = pack_context(
+        _service(ns),
+        _access(ns),
+        ns.query,
+        budget_tokens=ns.budget_tokens,
+        format=ns.format,
+        include_graph=bool(ns.include_graph),
+        max_hops=ns.max_hops,
+        suppress_superseded=not bool(ns.no_suppress_superseded),
+        limit=ns.limit,
+        now=ns.now,
+    )
+    if ns.json:
+        json.dump(packed.to_dict(), sys.stdout, ensure_ascii=False, indent=2, allow_nan=False)
+        sys.stdout.write("\n")
+    else:
+        sys.stdout.write(packed.rendered)
+        if packed.rendered and not packed.rendered.endswith("\n"):
+            sys.stdout.write("\n")
     return 0
 
 
@@ -1402,6 +1426,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     graph_recall.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
     graph_recall.set_defaults(func=cmd_graph_recall)
+
+    pack = sub.add_parser(
+        "pack",
+        help=(
+            "Pack visible L1 summaries into a token-budgeted prompt. "
+            "Read-only; never returns field values. Without --json, prints rendered text."
+        ),
+    )
+    pack.add_argument("--query", default="", help="Search query; empty packs recent visible memories")
+    pack.add_argument("--budget-tokens", type=int, default=800)
+    pack.add_argument("--format", default="markdown", choices=("markdown", "xml", "json"))
+    pack.add_argument("--include-graph", action="store_true")
+    pack.add_argument("--max-hops", type=int, default=1)
+    pack.add_argument(
+        "--no-suppress-superseded",
+        action="store_true",
+        help="Keep candidates even when a visible supersedes edge points at them",
+    )
+    pack.add_argument("--limit", type=int, default=50)
+    pack.add_argument("--json", action="store_true", help="Print PackedContext.to_dict() JSON")
+    pack.set_defaults(func=cmd_pack)
 
     consolidate = sub.add_parser(
         "consolidate",
