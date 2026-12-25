@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from layered_memory.batch import _audit_connect, export_memories, import_jsonl
-from layered_memory.service import DAY, Access, Hit, MemoryService
+from layered_memory.batch import _audit_connect, export_memory, import_jsonl
+from layered_memory.service import DAY, Access, Hit, MemoryService, stamp
 
 
 _CONCEPT_SPLIT_RE = re.compile(r"[\s,，。；;、:：()（）\[\]【】\"'“”‘’/\\+\-_=]+")
@@ -69,10 +69,16 @@ def write_stdout_utf8(text: str) -> None:
             stream.write(text.encode("ascii", errors="replace").decode("ascii") + "\n")
 
 
-def _protected_field_keys_batch(db_path: Path | str, memory_ids: Iterable[str]) -> dict[str, set[str]]:
-    """Batch-load field keys that have a permission lock or are ``reflection``."""
-    ids = list(dict.fromkeys(str(m) for m in memory_ids if m))
-    out: dict[str, set[str]] = {}
+def _public_field_keys_batch(
+    db_path: Path | str, memory_ids: Iterable[str], *, now: float, max_depth: int = 10,
+) -> dict[str, tuple[list[str], list[str]]]:
+    """Select transfer candidates per card. Values still require public service calls.
+
+    Filter expired siblings before all-or-nothing reads, even before decay runs.
+    Each pair lists pinned keys first, then ordinary keys.
+    """
+    ids = list(dict.fromkeys(memory_ids))
+    out: dict[str, tuple[list[str], list[str]]] = {mid: ([], []) for mid in ids}
     if not ids:
         return out
     db = _audit_connect(db_path)
@@ -81,13 +87,16 @@ def _protected_field_keys_batch(db_path: Path | str, memory_ids: Iterable[str]) 
             chunk = ids[start : start + 500]
             placeholders = ",".join("?" for _ in chunk)
             rows = db.execute(
-                f"""SELECT memory_id, key FROM fields
+                f"""SELECT memory_id, key, permanent FROM fields
                     WHERE memory_id IN ({placeholders}) AND deleted IS NULL
-                      AND (permission IS NOT NULL OR key = 'reflection')""",
-                chunk,
-            ).fetchall()
-            for r in rows:
-                out.setdefault(str(r["memory_id"]), set()).add(str(r["key"]))
+                      AND permission IS NULL AND key != 'reflection'
+                      AND depth <= ? AND (expires IS NULL OR expires > ?)
+                    ORDER BY memory_id, depth, key""",
+                (*chunk, max_depth, now),
+            )
+            for row in rows:
+                pinned, ordinary = out[row["memory_id"]]
+                (pinned if row["permanent"] else ordinary).append(row["key"])
         return out
     finally:
         db.close()
@@ -634,26 +643,9 @@ class StudyGlossary:
     ) -> dict[str, Any]:
         """Export a bundle strictly scoped to the active course (project or user)."""
         course_ids = _list_course_memory_ids(svc.path, access.owner, access.project)
-        protected_map = _protected_field_keys_batch(svc.path, course_ids)
-        all_blocked = {"reflection"} | {k for keys in protected_map.values() for k in keys}
-        safe_field_keys = tuple(
-            str(k).strip()
-            for k in field_keys
-            if str(k).strip() and str(k).strip() not in all_blocked
-        )
-        raw_rows = (
-            export_memories(
-                svc,
-                access,
-                memory_ids=course_ids,
-                all_owner=False,
-                now=now,
-                include_details=True,
-                field_keys=safe_field_keys,
-            )
-            if course_ids
-            else []
-        )
+        at = stamp(now)
+        keys_by_id = _public_field_keys_batch(svc.path, course_ids, now=at, max_depth=1)
+        requested = tuple(dict.fromkeys(str(k).strip() for k in field_keys))
         visible_rows: list[dict[str, Any]] = []
         skipped = 0
         import_ops: list[dict[str, Any]] = []
@@ -672,27 +664,22 @@ class StudyGlossary:
                         ckey_map[str(crow["memory_id"])] = ck
         finally:
             conn_ck.close()
-        for row in raw_rows:
-            if "error" in row:
+        for mid in course_ids:
+            pinned, ordinary = keys_by_id[mid]
+            wanted = [k for k in requested if k in ordinary]
+            clean_row = export_memory(svc, access, mid, field_keys=wanted, now=at)
+            if clean_row is None:
                 skipped += 1
                 continue
-            mid = str(row["memory_id"])
-            blocked = protected_map.get(mid, set())
-            clean_row = dict(row)
-            clean_fields = {
-                str(k): str(v)
-                for k, v in (row.get("fields") or {}).items()
-                if str(k) not in blocked and str(k) != "reflection"
-            }
+            clean_fields = clean_row["fields"]
             clean_perm_fields = {
-                str(k): str(v)
-                for k, v in (row.get("permanent_fields") or {}).items()
-                if str(k) not in blocked and str(k) != "reflection"
+                k: v for k, v in clean_row["permanent_fields"].items() if k in pinned
             }
-            if "fields" in clean_row:
-                clean_row["fields"] = clean_fields
-            if "permanent_fields" in clean_row:
-                clean_row["permanent_fields"] = clean_perm_fields
+            clean_row["permanent_fields"] = clean_perm_fields
+            if "permanent_catalog" in clean_row:
+                clean_row["permanent_catalog"] = [
+                    entry for entry in clean_row["permanent_catalog"] if entry["key"] in clean_perm_fields
+                ]
             visible_rows.append(clean_row)
             summary = clean_row.get("summary")
             if summary:
@@ -722,7 +709,7 @@ class StudyGlossary:
             "format": COURSE_BUNDLE_FORMAT,
             "owner": access.owner,
             "course_id": access.project,
-            "exported_at": float(now if now is not None else time.time()),
+            "exported_at": at,
             "glossary_terms": terms,
             "memories": visible_rows,
             "skipped_not_visible": skipped,

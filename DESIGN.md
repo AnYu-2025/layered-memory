@@ -143,7 +143,7 @@
 
 每个阶段无论是否改到数据，都会写入 `retention_jobs`，避免重入。阶段若改了数据则 `version`/`revision` +1，**不加** `summary_revision`。
 
-90 天阶段结束后：若摘要已是 NULL 且没有任何 `deleted IS NULL` 的字段（永久字段若还在会阻止这一步），则调用 `_forget`，动作 `forget/memory`。
+从第 90 天起，每次执行衰减都重新判断是否需要遗忘，即使第 90 天的任务已记录。若摘要已是 NULL 且没有任何 `deleted IS NULL` 的字段（永久字段若还在会阻止这一步），则调用 `_forget`，动作 `forget/memory`。
 
 要点：
 
@@ -156,16 +156,36 @@
 
 ## 5. 票据（tickets）
 
-- 由 `field_catalog` 签发（需要 `memory:read_pinned`，且摘要当时 live、version 匹配）。
+- `field_catalog` 同时返回短期点与约束，`issue_detail_ticket` 只签发票据。两者都需要 `memory:read_pinned`、当前可见的摘要与匹配的 version。
 - 票只覆盖**非永久**且调用者可见、depth ≤ `max_depth` 的字段。永久字段走 `permanent_field_catalog` / `read_permanent_details`。
 - 票存在**进程内内存**（`MemoryService._tickets`），带 `threading.Lock`。不写库，多进程/多实例不共享。
 - 过期用 `time.monotonic() + 5` 秒，**不**使用业务时间 `now=`。用 `now=` 把业务时钟拨到未来，票仍可能有效。
 - 绑定 `access.location`（owner, session, project），不绑定权限集合。打开时会再次检查 `_summary_live` 与字段 permission。
-- 当前实现：**不一次性消费**；5 秒内可反复打开子集键。查找失败（过期、location 不符、键超出票面）时返回 None；**0.4.1 起过期票在 `_ticket_for` 查找时从字典剔除**（抑制缓慢泄漏）。
+- 当前实现：**不一次性消费**；5 秒内可反复打开子集键。查找失败（过期、location 不符、键超出票面）时返回 None；签发时在锁内按顺序清理已到期票据，查找时也会移除命中的过期票。
 - 确认或其它导致 `version` 变化的操作会使票失效（`_open_ticket` 校验 version）。
 - `open_details` / `retrieve_locked` 不再要求 `memory:read_pinned`，持票即可。`retrieve_locked` 在票无效时仍返回短时 point 与约束。
 
 ---
+
+### 事务与导入约定
+
+```python
+from layered_memory import Access, Draft, MemoryService
+
+svc = MemoryService("memory.db")
+access = Access("u", "s", None, frozenset({"conversation:write", "memory:write"}))
+with svc.atomic() as tx:
+    point = tx.record_point(access, "午饭", "猪脚饭", source_key="lunch-1")
+    admission = tx.consolidate(access, point, Draft("午饭选猪脚饭", "lunch-1"), admission_score=1)
+    if admission.status == "rejected":
+        raise ValueError("摘要未获准入")
+```
+
+- 只有通过 `tx` 调用的操作参加本次 SQLite 写事务。块正常退出时提交，异常退出时回滚。服务返回的 `None`、`False`、`rejected` 不会自动抛异常，调用者可以像上例一样决定是否回滚。
+- `tx.atomic()` 用保存点支持嵌套。事务句柄只在创建线程和当前块内有效，拥有独立票据池，退出后票据失效。事务期间会占用 SQLite 写锁，避免在块内等待外部输入或通过原句柄另开写事务。
+- `batch.import_jsonl(svc, access, stream, atomic=True)` 统一将写入失败、准入拒绝和版本未命中视为错误，搜索无匹配仍然成功。加 `stop_on_error=False` 可继续检查，其余行只看到成功行的写入和占位符。默认逐行模式保留原有服务返回值语义。
+- `dry_run=True` 优先于 `atomic`，始终回滚。Python 和 Web 直接在事务中预演。CLI 先用 SQLite backup 创建临时副本，避免初始化时创建或升级目标库，需要可容纳副本的临时空间。预演与正式导入之间数据库可能变化，执行时会重新校验。
+- `POST /api/batch/import` 接受字符串 `jsonl` 和可选布尔值 `atomic`、`dry_run`、`continue_on_error`。HTTP 200 仅表示请求处理完成，请检查 `errors`、`rolled_back`、`applied` 和各行结果。
 
 ## 6. 已知不变量（实现必须保持）
 

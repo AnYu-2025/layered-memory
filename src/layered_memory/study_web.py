@@ -66,6 +66,12 @@ def _req_float(val: Any, name: str) -> float:
     return num
 
 
+def _req_bool(val: Any, name: str) -> bool:
+    if not isinstance(val, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return val
+
+
 def _req_int(val: Any, name: str) -> int:
     if val is None or isinstance(val, bool):
         raise ValueError(f"{name} must be an integer (not boolean or null)")
@@ -482,11 +488,16 @@ class StudyWebApp:
                     if not isinstance(detail_updates_raw, dict):
                         raise ValueError("detail_updates must be an object")
                     detail_updates = {str(k): str(v) for k, v in detail_updates_raw.items()}
+                raw_concepts = payload.get("key_concepts")
+                if isinstance(raw_concepts, list) and not all(isinstance(c, str) for c in raw_concepts):
+                    raise ValueError("key_concepts must contain strings")
                 res = self.study.correct_note(
                     acc,
                     _req_str(payload.get("memory_id"), "memory_id"),
                     _req_int(payload["version"], "version"),
-                    new_summary=(str(payload["new_summary"]) if payload.get("new_summary") not in (None, "") else None),
+                    new_summary=(_req_str(payload["new_summary"], "new_summary")
+                                 if payload.get("new_summary") not in (None, "") else None),
+                    key_concepts=_as_str_list(raw_concepts) if raw_concepts is not None else None,
                     detail_updates=detail_updates,
                     reason=str(payload.get("reason") or ""),
                     observed_at=_opt_float(payload.get("observed_at")),
@@ -526,7 +537,8 @@ class StudyWebApp:
                     _req_str(payload.get("memory_id"), "memory_id"),
                     _req_str(payload.get("response_text", ""), "response_text", allow_empty=True),
                     now=eff_now,
-                    auto_confirm=bool(payload.get("auto_confirm", False)),
+                    version=_req_int(payload["version"], "version") if "version" in payload else None,
+                    auto_confirm=_req_bool(payload.get("auto_confirm", False), "auto_confirm"),
                     pass_threshold=_req_float(payload.get("pass_threshold", 0.60), "pass_threshold"),
                 )
                 return {"ok": True, "result": res}
@@ -538,7 +550,7 @@ class StudyWebApp:
                     _req_int(payload["version"], "version"),
                     field_keys=_as_str_list(payload.get("field_keys")),
                     now=eff_now,
-                    force_unverified=bool(payload.get("force_unverified", False)),
+                    force_unverified=_req_bool(payload.get("force_unverified", False), "force_unverified"),
                 )
                 return {"ok": True, "result": res}
 

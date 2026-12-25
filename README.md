@@ -32,7 +32,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台与 StudyLedger 学迹模块/前端框架等表征测试。全量 **249** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台与 StudyLedger 学迹模块/前端框架等表征测试。全量 **295** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -76,12 +76,37 @@ layered-memory -V
 
 退出码：**0** 成功；**1** 目标未命中或操作未生效；**2** 参数/权限错误或无法打开数据库。
 
+### 批量导入与预演
+
+下面的例子先预演两条操作，再一起提交。预演执行真实的权限、版本与字段校验，使用临时 SQLite 快照，结束后删除快照。目标库尚不存在时，预演不会创建它。
+
+```bash
+cat > lunch.jsonl <<'JSONL'
+{"op":"record","source_key":"lunch-1","question":"午饭","answer":"猪脚饭","summary":"午饭选猪脚饭","alias":"meal"}
+{"op":"confirm","memory_id":"$meal_memory_id","version":"$meal_version"}
+JSONL
+layered-memory --db memory.db --owner u --session s import lunch.jsonl --dry-run --continue-on-error
+layered-memory --db memory.db --owner u --session s import lunch.jsonl --atomic
+layered-memory --db memory.db --owner u --session s export --all-owner -o visible.jsonl
+```
+
+| 模式 | 提交行为 |
+| --- | --- |
+| 默认逐行 | 遇错停止，保留已完成的行。单条 `record` 的摘要处理抛出异常时，同一行新建的观测点也回滚。 |
+| `--atomic` | 整批一起提交。任一行出错、版本未命中、准入被拒或写操作返回失败时全部回滚。 |
+| `--dry-run` | 按整批模式校验，始终回滚。预演产生的 ID 只在本次预演中有效。 |
+
+三种模式都可加 `--continue-on-error` 收集后续错误。输出中的 `errors` 是错误行数，`ok` 是未报错的行数。请用 `rolled_back` 和 `applied` 判断是否提交，回滚时 `applied` 为 0。空行和以 `#` 开头的注释不计入结果，错误行号对应源文件。导出的 JSONL 是可见内容快照；导入要求每行有 `op` 的操作脚本。
+
+本地控制台在“底层 SQLite 审计与 JSONL 批处理”页提供相同的三种操作。Python 调用见 [事务与导入约定](DESIGN.md#事务与导入约定)。
+
 ### 票据与修正（要点）
 
-- 详情票在进程内存，5 秒（`time.monotonic`）过期，绑定 location，不写库；**过期票在下次查找时从进程 map 驱逐**。跨进程请用 `read-fields` 或同进程 `session`；`--token=值`（票可能以 `-` 开头）。
+- 详情票在进程内存，5 秒（`time.monotonic`）过期，绑定 location，不写库；查找时删除当前过期票，签发时清理积压的过期票。跨进程请用 `read-fields` 或同进程 `session`；`--token=值`（票可能以 `-` 开头）。
 - `correct-summary` / `attest` 在摘要设了 `permission` 时必须持有该权限；省略 `--observed-at` 时**保留**已有 `observed`。
 - `confirm` 拒绝已过期字段。`expires` 仍压过已钉住的 `permanent`（衰减可清）。
-- Export 对 summary-live 记忆走 `get_memory`；仅权限/过期/作用域不可见时仍报 `not_visible_via_public_api`。
+- 按 ID 或 `--all-owner` 导出时直接调用 `get_memory`，指定 `--query` 时仅检索一次，保留 L1 摘要隐藏规则。有效选择器无匹配时输出为空。详情读取失败时检查每行的 `fields_error`。
+- `export -o` 在目标目录中写完临时文件后再替换，拒绝写入当前数据库及其 WAL、SHM 和回滚日志，也拒绝符号链接和多硬链接文件。
 
 
 ## 库用法（摘录）

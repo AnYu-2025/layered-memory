@@ -928,6 +928,18 @@
       }
     };
 
+    const runBatch = async (mode) => {
+      setBatchOutput(null);
+      const preview = mode === "dry_run";
+      const res = await callPost("/api/batch/import", {
+        jsonl: batchJsonl,
+        dry_run: preview,
+        atomic: mode === "atomic",
+        continue_on_error: preview,
+      }, preview ? "预演全部操作" : mode === "atomic" ? "整批提交" : "逐行提交");
+      if (res) setBatchOutput(res);
+    };
+
     const inspectAudit = async (memoryId, pointId = null) => {
       const res = await callPost("/api/audit", { memory_id: memoryId, point_id: pointId }, "执行 Owner 级只读 SQLite 底层审计");
       if (res) {
@@ -1338,18 +1350,25 @@
             ),
 
             h("div", { className: "card" },
-              h("h3", {}, "JSONL 批处理导入 / 全量公开 API 导出 (batch.py)"),
-              h("label", { className: "field-lbl" }, "JSONL 导入脚本（支持 $last_memory_id / $alias_memory_id 占位符）"),
-              h("textarea", { rows: 6, className: "mono mb-2", value: batchJsonl, onInput: (e) => setBatchJsonl(e.target.value) }),
+              h("h3", {}, "JSONL 批处理"),
+              h("label", { className: "field-lbl", for: "batch-source" }, "每行一条操作，可用 $last_memory_id 或 $别名_memory_id 引用前面的结果。"),
+              h("textarea", {
+                id: "batch-source", rows: 6, className: "mono mb-2", value: batchJsonl,
+                disabled: busy, spellcheck: "false",
+                onInput: (e) => { setBatchJsonl(e.target.value); setBatchOutput(null); },
+              }),
+              h("p", { className: "muted" }, "预演会检查所有行，不保存更改。整批提交遇错全部回滚，逐行提交遇错保留之前已完成的操作。"),
               h("div", { className: "row mb-3" },
                 h("button", {
-                  className: "btn-primary btn-sm",
-                  disabled: busy,
-                  onClick: async () => {
-                    const res = await callPost("/api/batch/import", { jsonl: batchJsonl }, "执行 JSONL 批处理导入");
-                    if (res) setBatchOutput(res);
-                  },
-                }, "执行 JSONL 导入 (import_jsonl)"),
+                  className: "btn-primary", disabled: busy || !batchJsonl.trim(),
+                  onClick: () => runBatch("dry_run"),
+                }, "预演全部操作"),
+                h("button", {
+                  disabled: busy || !batchJsonl.trim(), onClick: () => runBatch("atomic"),
+                }, "整批提交"),
+                h("button", {
+                  disabled: busy || !batchJsonl.trim(), onClick: () => runBatch("incremental"),
+                }, "逐行提交"),
                 h("button", {
                   className: "btn-ok btn-sm",
                   disabled: busy,
@@ -1357,8 +1376,22 @@
                     const res = await callPost("/api/batch/export", { all_owner: true, include_details: true }, "执行 --all-owner 全量公开 API 导出");
                     if (res) setBatchOutput(res);
                   },
-                }, "导出当前 Owner 全量 JSONL (export --all-owner)")
+                }, "导出当前用户的 JSONL")
               ),
+              batchOutput && batchOutput.mode
+                ? h("div", { role: "status", className: "mb-2" },
+                    h("div", { className: "row" },
+                      h("span", { className: "badge " + (batchOutput.errors ? "err" : "ok") },
+                        batchOutput.mode === "dry_run" ? "预演结束，未写入"
+                          : batchOutput.rolled_back ? "整批已回滚"
+                          : batchOutput.errors ? "遇错停止" : "执行完成"),
+                      "已检查 " + batchOutput.results.length + " 行 · 错误 " + batchOutput.errors + " 行 · 已执行 " + batchOutput.applied + " 行"
+                    ),
+                    batchOutput.results.filter(r => r.error).map(r =>
+                      h("div", { className: "mono mt-2" }, "第 " + r.line + " 行 · " + r.error)
+                    )
+                  )
+                : null,
               batchOutput
                 ? h("pre", { className: "json-view" }, JSON.stringify(batchOutput, null, 2))
                 : null

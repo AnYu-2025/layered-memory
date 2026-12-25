@@ -23,8 +23,11 @@ cat > "$BATCH" << JSONL
 {"op":"append","memory_id":"\$m_memory_id","version":"\$last_version","fields":{"phone":"10086"},"now":${NOW}}
 {"op":"search","query":"猪脚饭","now":${NOW}}
 JSONL
-echo "== import =="
-"${LM[@]}" --db "$DB" --owner u --session s --project p --now "$NOW" import "$BATCH"
+echo "== preview: no changes =="
+"${LM[@]}" --db "$DB" --owner u --session s --project p --now "$NOW" import "$BATCH" --dry-run
+test ! -s "$DB"
+echo "== atomic import =="
+"${LM[@]}" --db "$DB" --owner u --session s --project p --now "$NOW" import "$BATCH" --atomic
 echo "== export with query =="
 "${LM[@]}" --db "$DB" --owner u --session s --project p --now "$NOW" \
   export --all-owner --query 猪脚饭 --field phone -o "$OUT"

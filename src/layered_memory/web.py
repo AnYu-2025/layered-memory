@@ -43,8 +43,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from layered_memory import DAY, Access, Detail, Draft, Hit, MemoryService, Ticket, __version__
-from layered_memory.batch import export_memories, import_jsonl
-from layered_memory.cli import DEFAULT_PERMS, _audit_connect, _audit_memory, _audit_point
+from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report
+from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -476,47 +476,48 @@ class MemoryWebApp:
             now_val = self._resolve_now(payload)
 
             if path == "/api/record":
-                point_id = self.service.record_point(
-                    access,
-                    str(payload["question"]),
-                    str(payload["answer"]),
-                    source_key=str(payload["source_key"]),
-                    now=now_val,
-                )
-                result: dict[str, Any] = {"ok": True, "point_id": point_id, "dropped_permissions": dropped}
-                summary = _opt_str(payload.get("summary"))
-                if summary is not None:
-                    details = _parse_details(payload.get("details"))
-                    exp_val = _opt_float(
-                        payload.get("expires_at") if "expires_at" in payload else payload.get("expires")
-                    )
-                    draft = Draft(
-                        summary=summary,
-                        fact_key=_opt_str(payload.get("fact_key")) or str(payload["source_key"]),
-                        scope=str(payload.get("scope") or "user"),
-                        kind=str(payload.get("kind") or "fact"),
-                        canonical_key=_opt_str(payload.get("canonical_key")),
-                        permission=_opt_str(payload.get("permission")),
-                        expires_at=exp_val,
-                        valid_from=_opt_float(payload.get("valid_from")),
-                        valid_to=_opt_float(payload.get("valid_to")),
-                        observed_at=_opt_float(payload.get("observed_at")),
-                        details=details,
-                    )
-                    adm = self.service.consolidate(
+                with self.service.atomic() as tx:
+                    point_id = tx.record_point(
                         access,
-                        point_id,
-                        draft,
-                        admission_score=float(payload.get("admission_score", 1.0)),
+                        str(payload["question"]),
+                        str(payload["answer"]),
+                        source_key=str(payload["source_key"]),
                         now=now_val,
                     )
-                    result["admission"] = {
-                        "status": adm.status,
-                        "accepted": adm.memory_id is not None,
-                        "memory_id": adm.memory_id,
-                        "version": adm.version,
-                        "pending_details": list(adm.pending_details),
-                    }
+                    result: dict[str, Any] = {"ok": True, "point_id": point_id, "dropped_permissions": dropped}
+                    summary = _opt_str(payload.get("summary"))
+                    if summary is not None:
+                        details = _parse_details(payload.get("details"))
+                        exp_val = _opt_float(
+                            payload.get("expires_at") if "expires_at" in payload else payload.get("expires")
+                        )
+                        draft = Draft(
+                            summary=summary,
+                            fact_key=_opt_str(payload.get("fact_key")) or str(payload["source_key"]),
+                            scope=str(payload.get("scope") or "user"),
+                            kind=str(payload.get("kind") or "fact"),
+                            canonical_key=_opt_str(payload.get("canonical_key")),
+                            permission=_opt_str(payload.get("permission")),
+                            expires_at=exp_val,
+                            valid_from=_opt_float(payload.get("valid_from")),
+                            valid_to=_opt_float(payload.get("valid_to")),
+                            observed_at=_opt_float(payload.get("observed_at")),
+                            details=details,
+                        )
+                        adm = tx.consolidate(
+                            access,
+                            point_id,
+                            draft,
+                            admission_score=float(payload.get("admission_score", 1.0)),
+                            now=now_val,
+                        )
+                        result["admission"] = {
+                            "status": adm.status,
+                            "accepted": adm.memory_id is not None,
+                            "memory_id": adm.memory_id,
+                            "version": adm.version,
+                            "pending_details": list(adm.pending_details),
+                        }
                 return result
 
             if path == "/api/search":
@@ -735,22 +736,20 @@ class MemoryWebApp:
                 return {"ok": True, "count": len(rows), "rows": rows, "jsonl": jsonl_text}
 
             if path == "/api/batch/import":
-                jsonl_src = str(payload.get("jsonl") or "")
-                cont = bool(payload.get("continue_on_error", False))
+                jsonl_src = payload.get("jsonl")
+                if not isinstance(jsonl_src, str):
+                    raise ValueError("jsonl must be a string")
+                for key in ("continue_on_error", "atomic", "dry_run"):
+                    if key in payload and not isinstance(payload[key], bool):
+                        raise ValueError(f"{key} must be a boolean")
+                atomic = payload.get("atomic", False)
+                dry_run = payload.get("dry_run", False)
                 results = import_jsonl(
-                    self.service,
-                    access,
-                    io.StringIO(jsonl_src),
-                    now=now_val,
-                    stop_on_error=not cont,
+                    self.service, access, io.StringIO(jsonl_src), now=now_val,
+                    stop_on_error=not payload.get("continue_on_error", False),
+                    atomic=atomic, dry_run=dry_run,
                 )
-                errs = [r for r in results if "error" in r]
-                return {
-                    "ok": True,
-                    "results": results,
-                    "errors": len(errs),
-                    "applied": len(results) - len(errs),
-                }
+                return {"ok": True, **import_report(results, atomic=atomic, dry_run=dry_run)}
 
             raise KeyError(f"Unknown endpoint: {path}")
 

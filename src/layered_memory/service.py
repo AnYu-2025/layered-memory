@@ -6,7 +6,9 @@ import re
 import secrets
 import sqlite3
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -263,7 +265,7 @@ class Ticket:
 class MemoryService:
     def __init__(
         self, path, *, short_seconds=0.04, points_per_second=250, short_cap=24
-    ):
+    ) -> None:
         self.path = str(Path(path).resolve()) if str(path) not in ("", ":memory:") else ""
         if not self.path:
             raise ValueError("use a SQLite file")
@@ -275,6 +277,8 @@ class MemoryService:
         self.short_limit = math.floor(min(cap, seconds * speed))
         self._tickets: dict[str, Ticket] = {}
         self._ticket_lock = Lock()
+        self._bound_db: sqlite3.Connection | None = None
+        self._closed = False
 
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         with self._transaction(write=True) as db:
@@ -304,7 +308,47 @@ class MemoryService:
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @contextmanager
-    def _transaction(self, *, write=False):
+    def atomic(self) -> Iterator[MemoryService]:
+        """Group operations on the yielded service into one SQLite transaction.
+
+        Only the yielded handle participates. It is thread-confined, has its
+        own ticket cache and expires at block exit. An exception rolls back
+        the block. Nested blocks on that handle use SQLite savepoints.
+        """
+        with self._transaction(write=True) as db:
+            session = copy(self)
+            session._bound_db = db
+            session._tickets = {}
+            session._ticket_lock = Lock()
+            try:
+                yield session
+            finally:
+                session._closed = True
+                session._bound_db = None
+                session._tickets.clear()
+
+    @contextmanager
+    def _transaction(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+        if self._closed:
+            raise RuntimeError("transaction handle has expired")
+        if self._bound_db is not None:
+            db = self._bound_db
+            # SQLite resolves repeated savepoint names to the innermost one.
+            # Never restart an implicitly aborted transaction (e.g. disk full).
+            if not db.in_transaction:
+                raise RuntimeError("transaction was aborted")
+            db.execute("SAVEPOINT memory_call")
+            try:
+                yield db
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK TO memory_call")
+                    db.execute("RELEASE memory_call")
+                raise
+            else:
+                db.execute("RELEASE memory_call")
+            return
+
         db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
         db.row_factory = sqlite3.Row
         try:
@@ -907,37 +951,51 @@ class MemoryService:
         max_depth=1,
         now=None,
     ):
+        return self._issue_ticket(
+            access, memory_id, version, max_depth, now, include_search=True, query=query
+        )
+
+    def issue_detail_ticket(
+        self, access, memory_id, version, *, max_depth=1, now=None
+    ) -> str | None:
+        """Issue a five-second detail ticket without collecting search context."""
+        result = self._issue_ticket(access, memory_id, version, max_depth, now)
+        return None if result is None else result[1]
+
+    def _issue_ticket(
+        self, access, memory_id, version, max_depth, now, *, include_search=False, query=""
+    ):
         self._require(access, "memory:read_pinned")
         bounded_int(version, 1, MAX_ID, "version")
         bounded_int(max_depth, 1, 10, "max_depth")
         at = stamp(now)
-        with self._transaction(write=True) as db:
+        with self._transaction() as db:
             m = self._memory(db, memory_id)
             if not self._summary_live(access, m, at) or m["version"] != version:
                 return None
             fields = self._field_rows(db, access, m, at, max_depth)
-            visible = {
-                key: field
-                for key, field in fields.items()
-                if not field["permanent"]
-            }
-            token = secrets.token_urlsafe(24)
-            with self._ticket_lock:
-                self._tickets[token] = Ticket(
-                    access.location,
-                    memory_id,
-                    version,
-                    frozenset(visible),
-                    max_depth,
-                    time.monotonic() + 5,
-                )
-            hits, constraints = self._search(db, access, query, at, 0)
-            search = Search(
-                self._short_ids(db, access, query, at),
-                hits,
-                constraints,
+            visible = frozenset(key for key, field in fields.items() if not field["permanent"])
+            search = None
+            if include_search:
+                _, constraints = self._search(db, access, query, at, 0, constraints_only=True)
+                search = Search(self._short_ids(db, access, query, at), (), constraints)
+
+        token = secrets.token_urlsafe(24)
+        with self._ticket_lock:
+            issued = time.monotonic()
+            # Fixed TTL and serialized issuance keep deadlines in insertion order.
+            # Collect unused expired tokens even if nobody ever looks them up.
+            expired = []
+            for old_token, ticket in self._tickets.items():
+                if ticket.deadline > issued:
+                    break
+                expired.append(old_token)
+            for old_token in expired:
+                del self._tickets[old_token]
+            self._tickets[token] = Ticket(
+                access.location, memory_id, version, visible, max_depth, issued + 5
             )
-            return search, token
+        return search, token
 
     @staticmethod
     def _requested_keys(keys):
@@ -1031,28 +1089,38 @@ class MemoryService:
         *,
         constraints_only=False,
     ):
-        rows = db.execute(
-            """SELECT m.*,
-                      (SELECT MAX(a.observed) FROM attestations a
-                       WHERE a.memory_id = m.id
-                         AND a.revision = m.summary_revision
-                         AND a.recorded <= ?
-                         AND a.observed <= ?) AS verified_at
-               FROM memories m
-               WHERE m.owner = ? AND m.forgotten = 0""",
-            (at, at, access.owner),
-        ).fetchall()
+        if constraints_only:
+            rows = db.execute(
+                """SELECT * FROM memories
+                   WHERE owner = ? AND forgotten = 0
+                     AND permanent = 1 AND kind = 'constraint'""",
+                (access.owner,),
+            )
+        else:
+            rows = db.execute(
+                """SELECT m.*,
+                          (SELECT MAX(a.observed) FROM attestations a
+                           WHERE a.memory_id = m.id
+                             AND a.revision = m.summary_revision
+                             AND a.recorded <= ?
+                             AND a.observed <= ?) AS verified_at
+                   FROM memories m
+                   WHERE m.owner = ? AND m.forgotten = 0""",
+                (at, at, access.owner),
+            )
         visible = []
-        constraints = []
+        constraint_groups = {}
+        specificity = {"session": 3, "project": 2, "user": 1}
         for m in rows:
             if not self._summary_live(access, m, at):
                 continue
             if m["permanent"] and m["kind"] == "constraint":
-                constraints.append(
-                    Hit(m["id"], m["version"], "L2", 1.0, m["summary"], True)
-                )
-                continue
-            if constraints_only:
+                # Constraints use scope specificity, then confirmation order.
+                key = (m["kind"], m["canonical_key"] or m["id"])
+                order = (specificity.get(m["scope"], 0), m["confirmed_seq"] or 0)
+                if key not in constraint_groups or order > constraint_groups[key][0]:
+                    hit = Hit(m["id"], m["version"], "L2", 1.0, m["summary"], True)
+                    constraint_groups[key] = (order, hit)
                 continue
             r = relevance(query, m["summary"])
             if r < 0.30:
@@ -1134,15 +1202,6 @@ class MemoryService:
                 )
             winners.append(preferred[1])
 
-        # Constraints use scope specificity, then confirmation order.
-        constraint_groups = {}
-        specificity = {"session": 3, "project": 2, "user": 1}
-        for hit in constraints:
-            m = next(row for row in rows if row["id"] == hit.memory_id)
-            key = (m["kind"], m["canonical_key"] or m["id"])
-            order = (specificity.get(m["scope"], 0), m["confirmed_seq"] or 0)
-            if key not in constraint_groups or order > constraint_groups[key][0]:
-                constraint_groups[key] = (order, hit)
         selected_constraints = tuple(item[1] for item in constraint_groups.values())
         selected_constraints = tuple(
             sorted(selected_constraints, key=lambda h: (h.permanent, h.score, h.memory_id), reverse=True)
@@ -1326,23 +1385,20 @@ class MemoryService:
                            (memory_id, stage, executed) VALUES (?, ?, ?)""",
                         (mid, stage, at),
                     )
-                    if stage == 90:
-                        current = db.execute(
-                            "SELECT summary FROM memories WHERE id = ?",
-                            (mid,),
-                        ).fetchone()
-                        remaining = db.execute(
-                            """SELECT 1 FROM fields
-                               WHERE memory_id = ? AND deleted IS NULL
-                               LIMIT 1""",
-                            (mid,),
-                        ).fetchone()
-                        if (
-                            current is not None
-                            and current["summary"] is None
-                            and remaining is None
-                        ):
-                            self._forget(db, mid, at)
-                            actions.append((mid, "forget", "memory", None))
-                            break
+
+                # A pinned summary or field can expire long after the last stage.
+                # Recheck even when a previous run already completed all jobs.
+                if at >= self._retention_start(m) + 90 * DAY:
+                    empty = db.execute(
+                        """SELECT 1 FROM memories m
+                           WHERE m.id = ? AND m.summary IS NULL
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM fields f
+                                 WHERE f.memory_id = m.id AND f.deleted IS NULL
+                             )""",
+                        (mid,),
+                    ).fetchone()
+                    if empty is not None:
+                        self._forget(db, mid, at)
+                        actions.append((mid, "forget", "memory", None))
         return tuple(actions)

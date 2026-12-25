@@ -13,7 +13,7 @@
 | `append_details` / `append` | `memory:write` + `memory:manage_fields` | 不能复用已占用键；**`now >= started+75d` → `None`/`null` version**，即使摘要 search 在 ~90d 前仍可命中 |
 | `correct_detail` / `correct-detail` | 同上；永久字段另需 `memory:confirm`（摘要不活跃时还要 `memory:read_pinned`） | CLI 已封装 |
 | `confirm_memory` / `confirm` | `memory:write` + `memory:confirm` | 过期或不可见字段 → `None`/`null` version（不可再 pin）；不存在的键同样 → `None` |
-| `field_catalog` / `catalog` | `memory:read_pinned` | 签发进程内 5s 票（monotonic）；**过期票在查找时从进程字典驱逐**（0.4.1）；跨进程无效 |
+| `issue_detail_ticket` / `field_catalog` / `catalog` | `memory:read_pinned` | 签发进程内 5s 票（monotonic）；**过期票在查找时从进程字典驱逐**（0.4.1）；跨进程无效 |
 | `open_details` / `open-details` | （无额外 `_require`） | 持票 + location；跨进程无效 |
 | `read-fields` / `session` | 同 catalog | 同进程兑现 |
 | `read_permanent_details` / `permanent-read` | `memory:read_pinned` | |
@@ -25,7 +25,8 @@
 | `audit` | （只读打开 SQLite） | **owner 级 raw**：只按 `--owner` 过滤，绕过 `--perm`/scope；可见 hidden 文案与 forgotten 行；不写库、不发票 |
 | `get_memory` | （无专门读权限；靠作用域 + 摘要 permission） | 按 id 取 summary-live `Hit`（level=`ID`）；export 对 live 摘要走此路径 |
 | `export` | search / `get_memory` / `memory:read_pinned`；`--all-owner` raw-audit 只发现 id | 非 summary-live 且无永久字段 → `not_visible_via_public_api`；字段值仍走公开 API |
-| `import` | 各 op 所需权限见上表 | JSONL；默认遇错即停 |
+| `import` | 各 op 所需权限见上表 | 逐行、`--atomic` 与 `--dry-run` 执行相同权限检查 |
+| `MemoryService.atomic()` | 块内每次调用仍检查其所需权限 | 独立事务句柄和票据池，离开块后失效 |
 
 给摘要或字段赋 `permission` 时，调用方必须已持有该权限字符串。
 

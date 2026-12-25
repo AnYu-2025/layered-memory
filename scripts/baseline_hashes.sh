@@ -4,4 +4,4 @@
 # Exported so shellcheck (and sourced callers) treat them as intentional.
 export UPSTREAM_SHA="9be6b577160eea93c81e575ce1316dbec7a9be92204cb9890b40a9eb8ac306bb"
 # Authoring-box pin for the 0.4.2 service.py tree (update when intentionally editing service).
-export SERVICE_SHA="bb1306a9c29a333ef9719a9de2963ac8df760a09e91a469b6cd4256b6989a4af"
+export SERVICE_SHA="6acebc1f58161e192c2653f089f18963a6d6b27a00ef5a541126660d7924c3c4"

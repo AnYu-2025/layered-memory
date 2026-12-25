@@ -35,7 +35,7 @@ fi
 
 echo "== examples =="
 bash examples/run_all.sh >/tmp/lm-morning-examples.out
-tail -1 /tmp/lm-morning-examples.out | grep -q 'ALL EXAMPLES OK'
+[[ "$(tail -n 1 /tmp/lm-morning-examples.out)" == "ALL EXAMPLES OK" ]]
 
 if [[ -d "$SNAP" ]]; then
   echo "== snapshot hygiene ($SNAP) =="

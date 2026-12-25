@@ -2,7 +2,7 @@
 
 本文档说明基于团队自研 `layered-memory`（0.4.2，Schema v4）构建的 **学迹（StudyLedger，第二十届全国大学生软件创新大赛 · 赛题 1 · 方案 B）** 全部可选模块、命令行入口、安全边界与真实性声明。
 
-> **核心不变式**：`upstream/layered_memory.py` 与 `src/layered_memory/service.py` SHA-256 基线保持不变；`MemoryService` Schema v4 主库表结构零侵入；零第三方运行时依赖、零外部 CDN / Node.js 依赖。所有学习工作流扩展表均存放在独立的旁路 SQLite 文件 `<db_stem>.study.db` 中。
+> **核心不变式**：`upstream/layered_memory.py` 保持原样，现行服务与原始基线的 SHA-256 分别记录在 `scripts/baseline_hashes.sh`；`MemoryService` Schema v4 主库表结构零侵入；零第三方运行时依赖、零外部 CDN / Node.js 依赖。所有学习工作流扩展表均存放在独立的旁路 SQLite 文件 `<db_stem>.study.db` 中。
 
 ---
 
@@ -17,6 +17,20 @@
 | `src/layered_memory/study_ingest.py` | 无状态 AI 边界、隐私脱敏、草稿抽取与苏格拉底提示 | `sanitize_for_stateless_api` 在抽取/外发前脱敏密钥、邮箱、手机号、身份证、学号与反思行且不回显原值；定义 `OcrProvider` / `AsrProvider` / `LlmDraftProvider` 协议；默认提供零依赖离线 `LocalHeuristicDraftProvider`（含常见中文 CS OCR 错字检测）；可选 `OpenAICompatibleStatelessProvider` 强制 HTTPS、SSRF IP/DNS/IPv4-mapped IPv6 拦截、禁用重定向、响应上限与密钥脱敏；L1–L3 苏格拉底提示强制走 `get_memory` 可见性检查、元数据脱敏与防泄密回退。 |
 | `src/layered_memory/study_pilot.py` | 实验三脱敏校园试点与 48h 闭卷 A/B 统计 | 维护 `study_pilot_meta`（每库随机盐）、`study_pilot_participants`、`study_pilot_events`、`study_pilot_quizzes`；参与者代号即时 HMAC-SHA256 匿名化，闭卷作答原文不落库；按未舍入秒差判定 `>= 48.0 * 3600.0` 资格；输出诚实描述统计与样本量 `n`（`p_value=None`，绝不伪造显著性）。 |
 | `src/layered_memory/study_web.py` + `src/layered_memory/study_ui.html` | 移动端优先零依赖 PWA 前端工作台 | 六大视图（课程与采集含关键词搜索/筛选标签/一键应用 OCR 纠错建议、双栏纠错与实时字数差异提示/勘误并排对比、护栏复习台含到期排序/掌握度进度条/Ctrl+Enter/原地 L1–L3 提示与 5s 票据倒计时、术语与混合检索含快捷别名标签与原地编辑、透明账本/游标增量接力/复制下载导入 JSON/评测与试点面板、**个性化设置**标签页支持浅色/深色/纸张护眼/高对比主题、字号、密度、动效、手势/FAB、复习及格阈值、自动确认、默认来源/课次、设备名与导出范围）；内置 `StudyNet` 在/离线状态徽章、内联 SVG 六栏底栏与复习角标、快速采集悬浮按钮 FAB、可折叠离线队列、滑动切页、安全区适配与 `44px` 触控热区、顶栏课程切换/新建、`/manifest.webmanifest` 与严格必填字符串/拒布尔/`NaN`/`Inf` 校验。 |
+
+---
+
+### 纠错、复习与旧库升级
+
+在“双栏纠错与勘误”中修正摘要时，可以同时更新复习要点。例如把 `DNS 54` 改成 `DNS 53`，自动提取模式下评分将使用 `DNS` 和 `53`。如需自己指定要点，在复习要点框内用逗号分隔多项。清空后随新摘要恢复自动提取。
+
+- `correct_note` 和 `POST /api/study/correct` 在摘要实际变化时接受 `key_concepts`。省略时保留原有模式，已有自定义要点继续使用。传入非空列表会改用自定义要点，传入空列表会恢复自动提取。仅修改要点不会创建新版本。
+- 在学迹中更正摘要或详情后，复习计划从一天后重新开始。累计次数与历史成绩保留。普通确认要求当前记忆版本有通过记录。即使在核心服务中直接更正摘要，旧成绩也不能用于确认新版本。已经钉住的记忆仍遵循主库规则。
+- `POST /api/study/quiz/submit` 可携带出题时的 `version`，工作台自动发送。版本过期时请求返回 400，不计分，请重新出题。并发提交使用旁路库写事务更新成绩与计划，避免次数丢失。
+- 首次打开旧旁路库时会新增 `study_cards.concepts_auto` 和 `review_attempts.memory_version`。旧要点与最早已知摘要的自动提取结果完全相同才推断为自动生成。手工填写但恰好相同的要点也会被归入自动模式。旧成绩没有可验证的版本号，再次确认前需要重新自测。
+- 主库和旁路库应使用不同文件。升级前请一并备份。主库内的采集与纠错使用事务，异常时回滚。若某个详情更新返回未命中，已完成的修订仍写日志并返回 `partial_error`。两个文件分别提交，不提供跨文件的崩溃原子性。
+
+全量包和增量接力按卡片独立筛选可公开字段，排除个人反思、权限字段及已过期字段。Markdown 仅请求永久字段。导出使用公开 API 读取值，保留原有作用域和版本检查。
 
 ---
 

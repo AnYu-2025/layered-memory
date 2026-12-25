@@ -29,6 +29,7 @@ from layered_memory.service import DAY, Access
 from layered_memory.study_glossary import (
     _fallback_concepts_from_summary,
     _list_course_memory_ids,
+    _public_field_keys_batch,
     _validate_bundle_op,
     _validate_bundle_term,
 )
@@ -202,36 +203,6 @@ class StudyRelayService:
         finally:
             conn.close()
 
-    def _public_field_keys_batch(self, memory_ids: list[str]) -> dict[str, tuple[list[str], list[str]]]:
-        """Batch-load (permanent_keys, non_permanent_keys) without permission locks or reflection."""
-        ids = list(dict.fromkeys(str(m) for m in memory_ids if m))
-        out: dict[str, tuple[list[str], list[str]]] = {mid: ([], []) for mid in ids}
-        if not ids:
-            return out
-        db = _audit_connect(self.svc.path)
-        try:
-            for start in range(0, len(ids), 500):
-                chunk = ids[start : start + 500]
-                placeholders = ",".join("?" for _ in chunk)
-                rows = db.execute(
-                    f"""SELECT memory_id, key, permanent FROM fields
-                        WHERE memory_id IN ({placeholders}) AND deleted IS NULL AND permission IS NULL
-                        ORDER BY memory_id, depth, key""",
-                    chunk,
-                ).fetchall()
-                for r in rows:
-                    k = str(r["key"])
-                    if k == "reflection":
-                        continue
-                    perm_keys, soft_keys = out[str(r["memory_id"])]
-                    if r["permanent"]:
-                        perm_keys.append(k)
-                    else:
-                        soft_keys.append(k)
-            return out
-        finally:
-            db.close()
-
     def _started_map_batch(self, owner: str, memory_ids: list[str]) -> dict[str, float]:
         ids = list(dict.fromkeys(str(m) for m in memory_ids if m))
         if not ids:
@@ -252,24 +223,17 @@ class StudyRelayService:
         finally:
             db.close()
 
-    def _public_field_keys(self, memory_id: str) -> tuple[list[str], list[str]]:
-        """Return (permanent_keys, non_permanent_keys) that have NO permission lock and are not reflection."""
-        return self._public_field_keys_batch([memory_id]).get(memory_id, ([], []))
-
     def _read_unrestricted_fields(
         self,
         access: Access,
         memory_id: str,
         version: int,
-        summary: str | None,
         *,
         now: float,
-        preloaded_keys: tuple[list[str], list[str]] | None = None,
+        preloaded_keys: tuple[list[str], list[str]],
     ) -> tuple[dict[str, str], dict[str, str]]:
         """Read only non-permission-gated, non-reflection field values via public APIs."""
-        perm_keys, soft_keys = (
-            preloaded_keys if preloaded_keys is not None else self._public_field_keys(memory_id)
-        )
+        perm_keys, soft_keys = preloaded_keys
         perm_vals: dict[str, str] = {}
         soft_vals: dict[str, str] = {}
         if "memory:read_pinned" not in access.permissions:
@@ -280,12 +244,9 @@ class StudyRelayService:
             )
             if got_perm:
                 perm_vals = {str(k): str(v) for k, v in got_perm.items()}
-        if soft_keys and summary:
-            cat = self.svc.field_catalog(
-                access, summary, memory_id, version, max_depth=10, now=now
-            )
-            if cat is not None:
-                _s, token = cat
+        if soft_keys:
+            token = self.svc.issue_detail_ticket(access, memory_id, version, max_depth=10, now=now)
+            if token is not None:
                 got_soft = self.svc.open_details(access, token, soft_keys, now=now)
                 if got_soft:
                     soft_vals = {str(k): str(v) for k, v in got_soft.items()}
@@ -418,7 +379,7 @@ class StudyRelayService:
             mid for mid in course_ids
             if not ((meta := meta_map.get(mid)) is not None and (meta["forgotten"] or meta["text_erased"]))
         ]
-        field_keys_map = self._public_field_keys_batch(candidate_ids)
+        field_keys_map = _public_field_keys_batch(self.svc.path, candidate_ids, now=eff_now)
         missing_meta_ids = [mid for mid in candidate_ids if mid not in meta_map]
         started_map = self._started_map_batch(access.owner, missing_meta_ids) if (since > 0.0 and missing_meta_ids) else {}
         import_ops: list[dict[str, Any]] = []
@@ -445,9 +406,8 @@ class StudyRelayService:
                 access,
                 mid,
                 hit.version,
-                hit.summary,
                 now=eff_now,
-                preloaded_keys=field_keys_map.get(mid, ([], [])),
+                preloaded_keys=field_keys_map[mid],
             )
             merged_fields = {**soft_vals, **perm_vals}
             op: dict[str, Any] = {
@@ -707,7 +667,7 @@ class StudyRelayService:
             mid for mid in course_ids
             if not ((meta := meta_map.get(mid)) is not None and (meta["forgotten"] or meta["text_erased"]))
         ]
-        field_keys_map = self._public_field_keys_batch(candidate_ids)
+        field_keys_map = _public_field_keys_batch(self.svc.path, candidate_ids, now=eff_now)
         note_count = 0
         note_sections: list[str] = []
         for mid in candidate_ids:
@@ -730,9 +690,8 @@ class StudyRelayService:
                 access,
                 mid,
                 hit.version,
-                hit.summary,
                 now=eff_now,
-                preloaded_keys=field_keys_map.get(mid, ([], [])),
+                preloaded_keys=(field_keys_map[mid][0], []),
             )
             if perm_vals:
                 for fk, fv in perm_vals.items():

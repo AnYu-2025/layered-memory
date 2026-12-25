@@ -236,9 +236,12 @@ def check_unit_tests(root: Path = ROOT) -> None:
     if proc.returncode != 0:
         sys.stderr.write(proc.stdout + "\n" + proc.stderr + "\n")
         raise RuntimeError(f"unittest exited with code {proc.returncode}")
-    summary = [ln for ln in (proc.stderr + "\n" + proc.stdout).splitlines() if ln.strip()]
-    tail = " | ".join(summary[-2:]) if summary else "OK"
-    print(f"  {tail}")
+    # unittest writes its summary to stderr. Tests may print unrelated
+    # diagnostics to stdout, including the output of the repository gates.
+    summary = [ln for ln in proc.stderr.splitlines() if ln.strip()]
+    if not any(re.match(r"Ran [1-9][0-9]* tests? in ", line) for line in summary):
+        raise RuntimeError(f"Missing positive unittest count: {proc.stderr}")
+    print("  " + " | ".join(summary[-2:]))
 
 
 def check_types(root: Path = ROOT, *, require: bool = False) -> None:

@@ -18,6 +18,8 @@ import re
 import shlex
 import sqlite3
 import sys
+import tempfile
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +30,7 @@ from layered_memory.service import (
     Draft,
     MemoryService,
 )
-from layered_memory.batch import export_memories, import_jsonl, write_jsonl
+from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report, write_jsonl
 
 
 DEFAULT_PERMS = (
@@ -264,31 +266,32 @@ def _search_dict(search) -> dict[str, Any]:
 def cmd_record(ns: argparse.Namespace) -> int:
     svc = _service(ns)
     access = _access(ns)
-    point_id = svc.record_point(
-        access, ns.question, ns.answer, source_key=ns.source_key, now=ns.now
-    )
-    result: dict[str, Any] = {"point_id": point_id}
-    if ns.summary:
-        admission = svc.consolidate(
-            access,
-            point_id,
-            Draft(
-                ns.summary,
-                ns.fact_key or ns.source_key,
-                scope=ns.scope,
-                kind=ns.kind,
-                canonical_key=ns.canonical_key,
-                details=_details_from_items(ns.field),
-            ),
-            admission_score=ns.admission_score,
-            now=ns.now,
+    with svc.atomic() as tx:
+        point_id = tx.record_point(
+            access, ns.question, ns.answer, source_key=ns.source_key, now=ns.now
         )
-        result["admission"] = {
-            "status": admission.status,
-            "memory_id": admission.memory_id,
-            "version": admission.version,
-            "pending_details": list(admission.pending_details),
-        }
+        result: dict[str, Any] = {"point_id": point_id}
+        if ns.summary:
+            admission = tx.consolidate(
+                access,
+                point_id,
+                Draft(
+                    ns.summary,
+                    ns.fact_key or ns.source_key,
+                    scope=ns.scope,
+                    kind=ns.kind,
+                    canonical_key=ns.canonical_key,
+                    details=_details_from_items(ns.field),
+                ),
+                admission_score=ns.admission_score,
+                now=ns.now,
+            )
+            result["admission"] = {
+                "status": admission.status,
+                "memory_id": admission.memory_id,
+                "version": admission.version,
+                "pending_details": list(admission.pending_details),
+            }
     _print(result)
     return 0
 
@@ -480,6 +483,22 @@ def cmd_correct_summary(ns: argparse.Namespace) -> int:
 
 def cmd_export(ns: argparse.Namespace) -> int:
     """Export memories via public APIs (optional raw-audit id discovery)."""
+    output = None
+    if ns.output:
+        # Check before constructing the service: opening SQLite can create
+        # or recover its database, WAL and rollback journal.
+        try:
+            db = Path(ns.db).resolve()
+            dest = Path(ns.output)
+            output = dest.parent.resolve() / dest.name
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                protected = Path(f"{db}{suffix}")
+                if output == protected or (
+                    output.exists() and protected.exists() and output.samefile(protected)
+                ):
+                    raise ValueError("export output must not overwrite SQLite files")
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f"cannot check export output: {exc}") from exc
     svc = _service(ns)
     access = _access(ns)
     rows = export_memories(
@@ -492,34 +511,41 @@ def cmd_export(ns: argparse.Namespace) -> int:
         include_details=not ns.summaries_only,
         field_keys=ns.field or (),
     )
-    if ns.output:
-        count = write_jsonl(ns.output, rows)
+    if output is not None:
+        try:
+            count = write_jsonl(output, rows)
+        except OSError as exc:
+            raise ValueError(f"cannot write export: {exc}") from exc
         _print({"written": count, "path": str(ns.output)})
     else:
         for row in rows:
-            _print(row)
+            print(json.dumps(row, ensure_ascii=False))
     return 0
 
 
 def cmd_import(ns: argparse.Namespace) -> int:
     """Replay JSONL ops through MemoryService. Stops on first bad row by default."""
-    svc = _service(ns)
     access = _access(ns)
-    path = Path(ns.file)
-    with path.open("r", encoding="utf-8") as handle:
+    with ExitStack() as stack:
+        handle = stack.enter_context(ns.file.open("r", encoding="utf-8"))
+        if ns.dry_run:
+            # Initializing a service can create or migrate its file. Preview a
+            # SQLite snapshot (including uncheckpointed WAL changes) instead.
+            tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="lm-preview-"))
+            snapshot = Path(tmp) / "preview.db"
+            if ns.db.exists():
+                with closing(_audit_connect(ns.db)) as source, closing(sqlite3.connect(snapshot)) as dest:
+                    source.backup(dest)
+            svc = MemoryService(snapshot)
+        else:
+            svc = _service(ns)
         results = import_jsonl(
-            svc,
-            access,
-            handle,
-            now=ns.now,
-            stop_on_error=not ns.continue_on_error,
+            svc, access, handle, now=ns.now, stop_on_error=not ns.continue_on_error,
+            atomic=ns.atomic, dry_run=ns.dry_run,
         )
-    errors = [row for row in results if "error" in row]
-    _print({"results": results, "errors": len(errors), "ok": len(results) - len(errors)})
-    if errors and not ns.continue_on_error:
-        return 1
-    return 0 if not errors else 1
-
+    report = import_report(results, atomic=ns.atomic, dry_run=ns.dry_run)
+    _print({**report, "ok": len(results) - report["errors"]})
+    return 1 if report["errors"] else 0
 
 
 def cmd_classify(ns: argparse.Namespace) -> int:
@@ -544,14 +570,6 @@ def cmd_append(ns: argparse.Namespace) -> int:
     )
     _print({"version": version})
     return 0 if version is not None else 1
-
-
-def _audit_connect(path: Path) -> sqlite3.Connection:
-    # Percent-encode the path via Path.as_uri() so ?, #, %, spaces, and Windows drives work cleanly.
-    uri = f"{Path(path).resolve().as_uri()}?mode=ro"
-    db = sqlite3.connect(uri, uri=True)
-    db.row_factory = sqlite3.Row
-    return db
 
 
 def _audit_memory(db: sqlite3.Connection, access: Access, memory_id: str) -> dict[str, Any] | None:
@@ -1294,6 +1312,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Keep going after a bad row (default: stop)",
     )
+    import_cmd.add_argument(
+        "--atomic", action="store_true",
+        help="Commit all rows together, rolling back on errors, rejected operations or version misses",
+    )
+    import_cmd.add_argument(
+        "--dry-run", action="store_true",
+        help="Simulate atomic import on a temporary snapshot without changing the target database",
+    )
     import_cmd.set_defaults(func=cmd_import)
 
     return parser
@@ -1312,7 +1338,7 @@ def main(argv: list[str] | None = None) -> int:
     ns = parser.parse_args(argv_list)
     try:
         return ns.func(ns)
-    except (ValueError, PermissionError, sqlite3.Error) as exc:
+    except (ValueError, OSError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

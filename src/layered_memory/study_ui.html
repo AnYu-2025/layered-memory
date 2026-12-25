@@ -716,7 +716,9 @@
       if (!this.selectedCardId || !alive.some((c) => c.memory_id === this.selectedCardId)) {
         this.selectedCardId = alive.length ? alive[0].memory_id : null;
       }
-      if (this.activeQuiz && !alive.some((c) => c.memory_id === this.activeQuiz.memory_id)) {
+      const isCurrent = (quiz) => alive.some((c) => c.memory_id === quiz.memory_id && c.version === quiz.version);
+      if (this.lastQuizResult && !isCurrent(this.lastQuizResult)) this.lastQuizResult = null;
+      if (this.activeQuiz && !isCurrent(this.activeQuiz)) {
         this.activeQuiz = null;
         this.activeHints = [];
       }
@@ -1099,6 +1101,10 @@
                   <span class="pill" id="correct-diff-badge">未修改（${(cur.summary || "").length} 字）</span>
                   <button type="button" class="btn secondary sm" id="btn-reset-summary">恢复当前摘要</button>
                 </div>
+                <label for="correct-concepts">复习要点（随摘要修订）</label>
+                <input id="correct-concepts" name="key_concepts" type="text"
+                  value="${cur.concepts_auto ? "" : esc(cur.key_concepts.join(", "))}" placeholder="留空时从新摘要自动提取">
+                <p class="note-sub">多项用逗号分隔。摘要变更后，保留历次成绩，重新从 1 天后开始复习。钉为永久前需通过新版自测。</p>
                 <label>修订原因（记入旁路审计日志）</label>
                 <input type="text" name="reason" placeholder="如：修正 OCR 错字 缺页中段 -> 缺页中断">
                 <div class="btn-row">
@@ -1206,6 +1212,7 @@
         <div id="socratic-hints-box" style="margin-top:6px;">${hintsHtml}</div>
         <form id="form-quiz-submit">
           <input type="hidden" name="memory_id" value="${esc(q.memory_id)}">
+          <input type="hidden" name="version" value="${esc(q.version)}">
           <label>用你自己的话作答（提交后按要点覆盖率评分并揭示标准摘要）</label>
           <textarea id="input-quiz-resp" name="response_text" placeholder="尝试回忆关键概念与处理流程…" required></textarea>
           <div class="btn-row">
@@ -1899,6 +1906,8 @@
           memory_id: fd.get("memory_id"),
           version: Number(fd.get("version")),
           new_summary: fd.get("new_summary"),
+          key_concepts: fd.get("key_concepts") === fCor.elements.key_concepts.defaultValue
+            ? undefined : fd.get("key_concepts"),
           reason: fd.get("reason"),
         });
         const res = r.result || {};
@@ -1935,6 +1944,7 @@
         const fd = new FormData(fQuiz);
         const r = await StudyApi.post("/api/study/quiz/submit", {
           memory_id: fd.get("memory_id"),
+          version: Number(fd.get("version")),
           response_text: fd.get("response_text"),
           pass_threshold: Number(StudyStore.prefs.pass_threshold || 0.6),
           auto_confirm: Boolean(StudyStore.prefs.auto_confirm_on_pass),
