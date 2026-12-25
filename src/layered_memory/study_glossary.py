@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sqlite3
 import sys
 import time
@@ -21,7 +22,37 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl
-from layered_memory.service import Access, Hit, MemoryService
+from layered_memory.service import DAY, Access, Hit, MemoryService
+
+
+_CONCEPT_SPLIT_RE = re.compile(r"[\s,，。；;、:：()（）\[\]【】\"'“”‘’/\\+\-_=]+")
+
+
+def _clean_concepts(concepts: Iterable[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in concepts:
+        c = str(raw).strip()
+        if not c:
+            continue
+        k = c.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(c)
+    return out
+
+
+def _fallback_concepts_from_summary(summary: str) -> list[str]:
+    parts = [p.strip() for p in _CONCEPT_SPLIT_RE.split(summary) if len(p.strip()) >= 2]
+    return _clean_concepts(parts[:5])
+
+
+def _has_table(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
 
 
 def write_stdout_utf8(text: str) -> None:
@@ -627,6 +658,20 @@ class StudyGlossary:
         skipped = 0
         import_ops: list[dict[str, Any]] = []
         scope = "project" if access.project else "user"
+        cid_norm = _normalize_course_id(access.project)
+        ckey_map: dict[str, str] = {}
+        conn_ck = self._connect()
+        try:
+            if _has_table(conn_ck, "study_cards"):
+                for crow in conn_ck.execute(
+                    "SELECT memory_id, canonical_key FROM study_cards WHERE owner = ? AND course_id = ?",
+                    (access.owner, cid_norm),
+                ).fetchall():
+                    ck = str(crow["canonical_key"] or "").strip()
+                    if ck:
+                        ckey_map[str(crow["memory_id"])] = ck
+        finally:
+            conn_ck.close()
         for row in raw_rows:
             if "error" in row:
                 skipped += 1
@@ -660,6 +705,8 @@ class StudyGlossary:
                     "summary": str(summary),
                     "scope": scope,
                 }
+                if mid in ckey_map:
+                    op["canonical_key"] = ckey_map[mid]
                 if merged_fields:
                     op["fields"] = merged_fields
                 import_ops.append(op)
@@ -740,8 +787,76 @@ class StudyGlossary:
             else []
         )
         errors = [r for r in replay_results if "error" in r]
+        eff_now = float(now if now is not None else time.time())
+        cid_norm = _normalize_course_id(access.project)
+        registered_cards = 0
+        card_inserts: list[tuple[Any, ...]] = []
+        sched_inserts: list[tuple[Any, ...]] = []
+        for idx, r in enumerate(replay_results):
+            if "error" in r:
+                continue
+            adm = r.get("admission")
+            if isinstance(adm, dict) and adm.get("memory_id"):
+                new_mid = str(adm["memory_id"])
+                line_idx = int(r.get("line", idx + 1)) - 1
+                src_op = sanitized_ops[line_idx] if 0 <= line_idx < len(sanitized_ops) else {}
+                ckey_val = str(src_op.get("canonical_key") or new_mid[:12]).strip() or new_mid[:12]
+                raw_q = str(src_op.get("question") or f"bundle:{new_mid[:8]}")
+                raw_a = str(src_op.get("summary") or src_op.get("answer") or "")
+                skey = str(src_op.get("source_key") or f"bundle-{idx}")
+                pid_val = int(r["point_id"]) if isinstance(r.get("point_id"), int) else 0
+                concepts_json = json.dumps(_fallback_concepts_from_summary(raw_a), ensure_ascii=False)
+                card_inserts.append((
+                    new_mid,
+                    access.owner,
+                    access.session,
+                    access.project,
+                    cid_norm,
+                    access.session,
+                    ckey_val,
+                    pid_val,
+                    skey,
+                    "bundle_import",
+                    "bundle_import",
+                    raw_q,
+                    raw_a,
+                    concepts_json,
+                    0,
+                    0,
+                    eff_now,
+                    eff_now,
+                ))
+                sched_inserts.append((new_mid, access.owner, cid_norm, eff_now + DAY))
+
+        if card_inserts:
+            conn_reg = self._connect()
+            try:
+                if _has_table(conn_reg, "study_cards"):
+                    for row_vals in card_inserts:
+                        cur = conn_reg.execute(
+                            """INSERT OR IGNORE INTO study_cards (
+                                   memory_id, owner, session, project, course_id, lecture_id,
+                                   canonical_key, point_id, source_key, source_type, source_ref,
+                                   raw_question, raw_answer, key_concepts_json,
+                                   has_sensitive_reflection, is_demo, created_at, updated_at
+                               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            row_vals,
+                        )
+                        if cur.rowcount > 0:
+                            registered_cards += 1
+                    if _has_table(conn_reg, "review_schedule"):
+                        conn_reg.executemany(
+                            """INSERT OR IGNORE INTO review_schedule (
+                                   memory_id, owner, course_id, stage_index, next_review_at
+                               ) VALUES (?, ?, ?, 0, ?)""",
+                            sched_inserts,
+                        )
+                    conn_reg.commit()
+            finally:
+                conn_reg.close()
         return {
             "imported_terms": imported_terms,
             "replayed_ops": len(replay_results) - len(errors),
+            "registered_cards": registered_cards,
             "errors": errors,
         }

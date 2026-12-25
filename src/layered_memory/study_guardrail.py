@@ -26,12 +26,123 @@ from typing import Any, Iterable
 
 from layered_memory.cli import _audit_connect
 from layered_memory.service import DAY, Access, Detail, Draft, MemoryService
-from layered_memory.study_glossary import StudyGlossary, default_sidecar_path
+from layered_memory.study_glossary import (
+    StudyGlossary,
+    _clean_concepts,
+    _fallback_concepts_from_summary,
+    default_sidecar_path,
+)
 
 
 REVIEW_INTERVAL_DAYS: tuple[int, ...] = (1, 3, 7)
 DEFAULT_PASS_THRESHOLD = 0.60
 DECAY_MILESTONE_DAYS: tuple[int, ...] = (30, 45, 60, 75, 90)
+
+VALID_THEMES = frozenset({"light", "dark", "sepia", "high_contrast"})
+VALID_FONT_SCALES = frozenset({"normal", "large", "xlarge"})
+VALID_DENSITIES = frozenset({"comfortable", "compact"})
+VALID_PREF_SOURCE_TYPES = frozenset({"ocr_board", "asr_voice", "manual_note"})
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+DEFAULT_USER_PREFS: dict[str, Any] = {
+    "theme": "light",
+    "font_scale": "normal",
+    "density": "comfortable",
+    "reduce_motion": False,
+    "swipe_nav": True,
+    "show_fab": True,
+    "compact_banner": False,
+    "pass_threshold": 0.60,
+    "auto_confirm_on_pass": False,
+    "search_limit": 10,
+    "default_source_type": "ocr_board",
+    "default_lecture": "",
+    "device_name": "local-web",
+    "markdown_permanent_only": True,
+}
+
+
+def validate_user_prefs(patch: dict[str, Any], base: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Strictly validate and merge a partial user preference update."""
+    if not isinstance(patch, dict):
+        raise ValueError("preferences must be a JSON object")
+    unknown = sorted(set(patch.keys()) - set(DEFAULT_USER_PREFS.keys()))
+    if unknown:
+        raise ValueError(f"Unknown preference keys: {', '.join(unknown)}")
+    merged = dict(DEFAULT_USER_PREFS)
+    if base is not None:
+        for k, v in base.items():
+            if k in DEFAULT_USER_PREFS:
+                merged[k] = v
+
+    enum_rules: dict[str, frozenset[str]] = {
+        "theme": VALID_THEMES,
+        "font_scale": VALID_FONT_SCALES,
+        "density": VALID_DENSITIES,
+        "default_source_type": VALID_PREF_SOURCE_TYPES,
+    }
+    bool_keys = (
+        "reduce_motion",
+        "swipe_nav",
+        "show_fab",
+        "compact_banner",
+        "auto_confirm_on_pass",
+        "markdown_permanent_only",
+    )
+
+    for key, val in patch.items():
+        if key in enum_rules:
+            if not isinstance(val, str) or val not in enum_rules[key]:
+                raise ValueError(f"Invalid value for {key!r}: {val!r}; allowed={sorted(enum_rules[key])}")
+            merged[key] = val
+        elif key in bool_keys:
+            if not isinstance(val, bool):
+                raise ValueError(f"Preference {key!r} must be a boolean")
+            merged[key] = val
+        elif key == "pass_threshold":
+            if isinstance(val, bool) or val is None:
+                raise ValueError("pass_threshold must be a finite number between 0.40 and 1.00")
+            try:
+                num = float(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("pass_threshold must be a finite number between 0.40 and 1.00") from exc
+            if not math.isfinite(num) or num < 0.40 or num > 1.00:
+                raise ValueError(f"pass_threshold must be within [0.40, 1.00]; got {val!r}")
+            merged[key] = round(num, 2)
+        elif key == "search_limit":
+            if isinstance(val, bool) or val is None:
+                raise ValueError("search_limit must be an integer between 1 and 50")
+            if isinstance(val, int):
+                lim = val
+            elif isinstance(val, float):
+                if not math.isfinite(val) or not val.is_integer():
+                    raise ValueError("search_limit must be an integer between 1 and 50")
+                lim = int(val)
+            elif isinstance(val, str) and val.strip():
+                try:
+                    lim = int(val.strip())
+                except ValueError as exc:
+                    raise ValueError("search_limit must be an integer between 1 and 50") from exc
+            else:
+                raise ValueError("search_limit must be an integer between 1 and 50")
+            if lim < 1 or lim > 50:
+                raise ValueError(f"search_limit must be within [1, 50]; got {lim}")
+            merged[key] = lim
+        elif key == "default_lecture":
+            if not isinstance(val, str):
+                raise ValueError("default_lecture must be a string")
+            cleaned = val.strip()
+            if len(cleaned) > 64 or _CTRL_CHAR_RE.search(cleaned):
+                raise ValueError("default_lecture must be <= 64 chars with no control characters")
+            merged[key] = cleaned
+        elif key == "device_name":
+            if not isinstance(val, str):
+                raise ValueError("device_name must be a string")
+            cleaned = val.strip()
+            if not cleaned or len(cleaned) > 48 or _CTRL_CHAR_RE.search(cleaned):
+                raise ValueError("device_name must be 1..48 chars with no control characters")
+            merged[key] = cleaned
+    return merged
 
 _STUDY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS study_cards (
@@ -111,32 +222,17 @@ CREATE INDEX IF NOT EXISTS idx_review_attempts_owner_mem_passed
     ON review_attempts(owner, memory_id, passed);
 CREATE INDEX IF NOT EXISTS idx_review_attempts_owner_mem_id
     ON review_attempts(owner, memory_id, id DESC);
-"""
 
-_TOKEN_SPLIT_RE = re.compile(r"[\s,，。；;、:：()（）\[\]【】\"'“”‘’/\\+\-_=]+")
+CREATE TABLE IF NOT EXISTS study_preferences (
+    owner TEXT PRIMARY KEY,
+    prefs_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+"""
 
 
 def _course_key(project: str | None) -> str:
     return project.strip() if project and project.strip() else "__global__"
-
-
-def _clean_concepts(concepts: Iterable[str]) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for raw in concepts:
-        c = str(raw).strip()
-        if not c:
-            continue
-        k = c.lower()
-        if k not in seen:
-            seen.add(k)
-            out.append(c)
-    return out
-
-
-def _fallback_concepts_from_summary(summary: str) -> list[str]:
-    parts = [p.strip() for p in _TOKEN_SPLIT_RE.split(summary) if len(p.strip()) >= 2]
-    return _clean_concepts(parts[:5])
 
 
 def _normalize_match_text(text: str) -> str:
@@ -228,6 +324,77 @@ class StudyLedgerService:
         finally:
             db.close()
 
+    def get_preferences(self, owner: str) -> dict[str, Any]:
+        """Return persisted non-sensitive UI/study preferences merged onto defaults."""
+        merged = dict(DEFAULT_USER_PREFS)
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT prefs_json FROM study_preferences WHERE owner = ?",
+                (owner,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is not None:
+            try:
+                raw = json.loads(str(row["prefs_json"]))
+            except (json.JSONDecodeError, TypeError, ValueError):
+                raw = None
+            if isinstance(raw, dict):
+                for key, val in raw.items():
+                    if key not in DEFAULT_USER_PREFS:
+                        continue
+                    try:
+                        merged = validate_user_prefs({key: val}, base=merged)
+                    except ValueError:
+                        continue
+        return merged
+
+    def update_preferences(
+        self,
+        owner: str,
+        patch: dict[str, Any],
+        *,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Validate and persist a partial user preference update in the sidecar DB."""
+        eff_now = float(now if now is not None else time.time())
+        current = self.get_preferences(owner)
+        updated = validate_user_prefs(patch, base=current)
+        conn = self._connect()
+        try:
+            conn.execute(
+                """INSERT INTO study_preferences (owner, prefs_json, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(owner) DO UPDATE SET
+                       prefs_json = excluded.prefs_json,
+                       updated_at = excluded.updated_at""",
+                (owner, json.dumps(updated, ensure_ascii=False, sort_keys=True), eff_now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return updated
+
+    def reset_preferences(self, owner: str, *, now: float | None = None) -> dict[str, Any]:
+        """Reset an owner's persisted preferences back to defaults."""
+        eff_now = float(now if now is not None else time.time())
+        defaults = dict(DEFAULT_USER_PREFS)
+        conn = self._connect()
+        try:
+            conn.execute(
+                """INSERT INTO study_preferences (owner, prefs_json, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(owner) DO UPDATE SET
+                       prefs_json = excluded.prefs_json,
+                       updated_at = excluded.updated_at""",
+                (owner, json.dumps(defaults, ensure_ascii=False, sort_keys=True), eff_now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return defaults
+
     def _build_card_dict(
         self,
         row: sqlite3.Row,
@@ -267,6 +434,7 @@ class StudyLedgerService:
             out["started"] = float(mem_row["started"])
             out["observed"] = float(mem_row["observed"]) if mem_row["observed"] is not None else None
             out["memory_forgotten"] = bool(mem_row["forgotten"])
+            out["forgotten"] = bool(row["forgotten"]) or bool(mem_row["forgotten"])
         if sched_row is not None:
             out["schedule"] = {
                 "stage_index": int(sched_row["stage_index"]),
@@ -301,6 +469,16 @@ class StudyLedgerService:
         is_demo: bool = False,
     ) -> dict[str, Any]:
         """Record raw OCR/ASR observation point + draft consolidated study card."""
+        canonical_key = str(canonical_key).strip()
+        question = str(question).strip()
+        summary = str(summary).strip()
+        source_key = str(source_key).strip()
+        if not canonical_key:
+            raise ValueError("canonical_key must not be empty")
+        if not question:
+            raise ValueError("question must not be empty")
+        if not summary:
+            raise ValueError("summary must not be empty")
         eff_now = float(now if now is not None else time.time())
         detail_list = list(details)
         has_reflection = bool(reflection and reflection.strip())

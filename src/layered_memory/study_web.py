@@ -90,6 +90,14 @@ def _opt_str(val: Any) -> str | None:
     return s if s else None
 
 
+def _req_str(val: Any, name: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(val, str):
+        raise ValueError(f"{name} must be a string")
+    if not allow_empty and not val.strip():
+        raise ValueError(f"{name} must not be empty")
+    return val if allow_empty else val.strip()
+
+
 def _as_str_list(val: Any) -> list[str]:
     if val is None or val == "":
         return []
@@ -111,10 +119,10 @@ def _parse_details(items: Any) -> tuple[Detail, ...]:
     for raw in items:
         if not isinstance(raw, dict):
             raise ValueError("each detail item must be an object")
-        key = str(raw["key"])
-        value = str(raw["value"])
+        key = _req_str(raw.get("key"), "detail.key")
+        value = _req_str(raw.get("value"), "detail.value", allow_empty=True)
         label = str(raw.get("label") or key)
-        depth = int(raw.get("depth", 1))
+        depth = _req_int(raw.get("depth", 1), "depth")
         perm = _opt_str(raw.get("permission"))
         exp = _opt_float(raw.get("expires_at") if "expires_at" in raw else raw.get("expires"))
         out.append(Detail(key=key, label=label, value=value, depth=depth, permission=perm, expires_at=exp))
@@ -145,9 +153,20 @@ class StudyWebApp:
         self.default_course = default_course
         self.default_lecture = default_lecture
         self.allowed_permissions = frozenset(allowed_permissions)
-        self.current_now = float(initial_now)
-        self.allowed_hosts = allowed_hosts if allowed_hosts is not None else frozenset(LOOPBACK_HOSTS)
+        init_now = float(initial_now)
+        if not math.isfinite(init_now):
+            raise ValueError("initial_now must be a finite number")
+        self.current_now = init_now
+        self.allowed_hosts = (
+            frozenset(_normalize_host_label(h) for h in allowed_hosts)
+            if allowed_hosts is not None
+            else frozenset(LOOPBACK_HOSTS)
+        )
+        if int(max_body_bytes) < 1:
+            raise ValueError("max_body_bytes must be >= 1")
         self.max_body_bytes = int(max_body_bytes)
+        if float(request_timeout_sec) <= 0:
+            raise ValueError("request_timeout_sec must be > 0")
         self.request_timeout_sec = float(request_timeout_sec)
         self.deployment_mode = str(deployment_mode or "loopback_local")
         self.operator_token = secrets.token_urlsafe(24)
@@ -188,6 +207,7 @@ class StudyWebApp:
             "operator_token": self.operator_token,
             "demo_seeded": self._demo_seeded,
             "deployment_mode": self.deployment_mode,
+            "preferences": self.study.get_preferences(self.owner),
         }
         payload = json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/")
         return html.replace("__STUDY_BOOTSTRAP_JSON__", payload)
@@ -196,7 +216,21 @@ class StudyWebApp:
         """Seed an explicitly demo-badged 《操作系统 CS-OS-2026Fall》 study scenario."""
         with self._lock:
             if self._demo_seeded:
-                return {"ok": True, "already_seeded": True, "is_demo": True}
+                return {"ok": True, "already_seeded": True, "is_demo": True, "course": self.default_course}
+            conn_chk = sqlite3.connect(str(self.study.sidecar_path), timeout=10.0)
+            conn_chk.execute("PRAGMA busy_timeout = 10000;")
+            try:
+                existing_demo = conn_chk.execute(
+                    """SELECT 1 FROM study_cards
+                       WHERE owner = ? AND course_id = ? AND source_key = ?
+                       LIMIT 1""",
+                    (self.owner, self.default_course, "demo-os-tlb-w3"),
+                ).fetchone()
+            finally:
+                conn_chk.close()
+            if existing_demo is not None:
+                self._demo_seeded = True
+                return {"ok": True, "already_seeded": True, "is_demo": True, "course": self.default_course}
 
             t_base = self.current_now
             course = self.default_course
@@ -350,6 +384,7 @@ class StudyWebApp:
             snap["last_export_until_ts"] = self.relay.get_last_export_cursor(acc)
             snap["relay_history"] = self.relay.list_relay_history(acc)
             snap["pilot_report"] = self.pilot.generate_pilot_report(acc)
+            snap["preferences"] = self.study.get_preferences(self.owner)
             return snap
 
     def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -402,14 +437,32 @@ class StudyWebApp:
             if path == "/api/study/seed-demo":
                 return self.seed_demo()
 
+            if path == "/api/study/preferences":
+                if "preferences" in payload:
+                    raw_patch = payload["preferences"]
+                    if not isinstance(raw_patch, dict):
+                        raise ValueError("preferences must be a JSON object")
+                    patch = raw_patch
+                else:
+                    patch = {
+                        k: v for k, v in payload.items()
+                        if k not in ("course", "lecture", "now", "permissions")
+                    }
+                updated = self.study.update_preferences(self.owner, patch, now=eff_now)
+                return {"ok": True, "result": updated}
+
+            if path == "/api/study/preferences/reset":
+                reset_prefs = self.study.reset_preferences(self.owner, now=eff_now)
+                return {"ok": True, "result": reset_prefs}
+
             if path == "/api/study/capture":
                 res = self.study.capture_note(
                     acc,
-                    question=str(payload["question"]),
-                    raw_transcript=str(payload["raw_transcript"]),
-                    source_key=str(payload.get("source_key") or f"cap-{secrets.token_hex(4)}"),
-                    summary=str(payload["summary"]),
-                    canonical_key=str(payload["canonical_key"]),
+                    question=_req_str(payload.get("question"), "question"),
+                    raw_transcript=_req_str(payload.get("raw_transcript"), "raw_transcript"),
+                    source_key=_opt_str(payload.get("source_key")) or f"cap-{secrets.token_hex(4)}",
+                    summary=_req_str(payload.get("summary"), "summary"),
+                    canonical_key=_req_str(payload.get("canonical_key"), "canonical_key"),
                     source_type=str(payload.get("source_type") or "ocr_board"),
                     source_ref=str(payload.get("source_ref") or ""),
                     key_concepts=_as_str_list(payload.get("key_concepts")),
@@ -431,7 +484,7 @@ class StudyWebApp:
                     detail_updates = {str(k): str(v) for k, v in detail_updates_raw.items()}
                 res = self.study.correct_note(
                     acc,
-                    str(payload["memory_id"]),
+                    _req_str(payload.get("memory_id"), "memory_id"),
                     _req_int(payload["version"], "version"),
                     new_summary=(str(payload["new_summary"]) if payload.get("new_summary") not in (None, "") else None),
                     detail_updates=detail_updates,
@@ -444,12 +497,12 @@ class StudyWebApp:
             if path == "/api/study/errata":
                 res = self.study.submit_errata(
                     acc,
-                    canonical_key=str(payload["canonical_key"]),
-                    question=str(payload["question"]),
-                    raw_errata_text=str(payload["raw_errata_text"]),
-                    source_key=str(payload.get("source_key") or f"err-{secrets.token_hex(4)}"),
-                    new_summary=str(payload["new_summary"]),
-                    evidence_key=str(payload.get("evidence_key") or f"ev-{secrets.token_hex(4)}"),
+                    canonical_key=_req_str(payload.get("canonical_key"), "canonical_key"),
+                    question=_req_str(payload.get("question"), "question"),
+                    raw_errata_text=_req_str(payload.get("raw_errata_text"), "raw_errata_text"),
+                    source_key=_opt_str(payload.get("source_key")) or f"err-{secrets.token_hex(4)}",
+                    new_summary=_req_str(payload.get("new_summary"), "new_summary"),
+                    evidence_key=_opt_str(payload.get("evidence_key")) or f"ev-{secrets.token_hex(4)}",
                     source_ref=str(payload.get("source_ref") or ""),
                     key_concepts=_as_str_list(payload.get("key_concepts")),
                     details=_parse_details(payload.get("details")),
@@ -460,7 +513,9 @@ class StudyWebApp:
                 return {"ok": True, "result": res}
 
             if path == "/api/study/quiz/start":
-                quiz = self.study.get_recall_quiz(acc, str(payload["memory_id"]), now=eff_now)
+                quiz = self.study.get_recall_quiz(
+                    acc, _req_str(payload.get("memory_id"), "memory_id"), now=eff_now
+                )
                 if quiz is None:
                     return {"ok": False, "error": "Memory not live or study card not found", "type": "NotFoundError"}
                 return {"ok": True, "result": quiz}
@@ -468,8 +523,8 @@ class StudyWebApp:
             if path == "/api/study/quiz/submit":
                 res = self.study.submit_recall_attempt(
                     acc,
-                    str(payload["memory_id"]),
-                    str(payload.get("response_text") or ""),
+                    _req_str(payload.get("memory_id"), "memory_id"),
+                    _req_str(payload.get("response_text", ""), "response_text", allow_empty=True),
                     now=eff_now,
                     auto_confirm=bool(payload.get("auto_confirm", False)),
                     pass_threshold=_req_float(payload.get("pass_threshold", 0.60), "pass_threshold"),
@@ -479,7 +534,7 @@ class StudyWebApp:
             if path == "/api/study/confirm":
                 res = self.study.confirm_after_recall(
                     acc,
-                    str(payload["memory_id"]),
+                    _req_str(payload.get("memory_id"), "memory_id"),
                     _req_int(payload["version"], "version"),
                     field_keys=_as_str_list(payload.get("field_keys")),
                     now=eff_now,
@@ -491,7 +546,7 @@ class StudyWebApp:
                 fkeys = _as_str_list(payload.get("field_keys")) or ["reflection"]
                 res = self.study.reveal_reflection_ticket(
                     acc,
-                    str(payload["memory_id"]),
+                    _req_str(payload.get("memory_id"), "memory_id"),
                     _req_int(payload["version"], "version"),
                     query=str(payload.get("query") or ""),
                     field_keys=fkeys,
@@ -503,8 +558,8 @@ class StudyWebApp:
                 entry = self.study.glossary.upsert_term(
                     self.owner,
                     _opt_str(payload.get("term_course")) if "term_course" in payload else acc.project,
-                    str(payload["canonical_key"]),
-                    str(payload["term"]),
+                    _req_str(payload.get("canonical_key"), "canonical_key"),
+                    _req_str(payload.get("term"), "term"),
                     _as_str_list(payload.get("aliases")),
                     definition_hint=str(payload.get("definition_hint") or ""),
                     now=eff_now,
@@ -515,13 +570,15 @@ class StudyWebApp:
                 deleted = self.study.glossary.delete_term(
                     self.owner,
                     _opt_str(payload.get("term_course")) if "term_course" in payload else acc.project,
-                    str(payload["canonical_key"]),
+                    _req_str(payload.get("canonical_key"), "canonical_key"),
                 )
                 return {"ok": True, "result": {"deleted": deleted}}
 
             if path == "/api/study/search/hybrid":
-                query = str(payload.get("query") or "")
+                query = _req_str(payload.get("query", ""), "query", allow_empty=True)
                 limit = _req_int(payload.get("limit", 10), "limit")
+                if limit < 1 or limit > 100:
+                    raise ValueError(f"limit must be within [1, 100]; got {limit}")
                 direct_res = self.svc.search(acc, query, limit=limit, now=eff_now)
                 hybrid_res = self.study.glossary.hybrid_search(
                     self.svc, acc, query, limit=limit, now=eff_now
@@ -562,7 +619,7 @@ class StudyWebApp:
             if path == "/api/study/forget":
                 res = self.study.forget_note(
                     acc,
-                    str(payload["memory_id"]),
+                    _req_str(payload.get("memory_id"), "memory_id"),
                     erase_text=bool(payload.get("erase_text", False)),
                     now=eff_now,
                 )
@@ -623,7 +680,7 @@ class StudyWebApp:
             if path == "/api/study/ingest/draft":
                 res = self.ingest.extract_note_draft(
                     acc,
-                    raw_text=str(payload["raw_text"]),
+                    raw_text=_req_str(payload.get("raw_text"), "raw_text"),
                     source_type=str(payload.get("source_type") or "ocr_board"),
                     source_ref=str(payload.get("source_ref") or ""),
                     now=eff_now,
@@ -633,7 +690,7 @@ class StudyWebApp:
             if path == "/api/study/quiz/hint":
                 res = self.ingest.generate_socratic_hint(
                     acc,
-                    str(payload["memory_id"]),
+                    _req_str(payload.get("memory_id"), "memory_id"),
                     hint_level=_req_int(payload.get("hint_level", 1), "hint_level"),
                     now=eff_now,
                 )
@@ -642,7 +699,7 @@ class StudyWebApp:
             if path == "/api/study/pilot/enroll":
                 res = self.pilot.enroll_participant(
                     acc,
-                    str(payload["participant_code"]),
+                    _req_str(payload.get("participant_code"), "participant_code"),
                     arm=_opt_str(payload.get("arm")),
                     now=eff_now,
                 )
@@ -654,8 +711,8 @@ class StudyWebApp:
                     raise ValueError("metadata must be a JSON object")
                 res = self.pilot.record_event(
                     acc,
-                    str(payload["participant_hash"]),
-                    str(payload["event_type"]),
+                    _req_str(payload.get("participant_hash"), "participant_hash"),
+                    _req_str(payload.get("event_type"), "event_type"),
                     duration_sec=_opt_float(payload.get("duration_sec")),
                     metadata=raw_meta,
                     now=eff_now,
@@ -665,9 +722,9 @@ class StudyWebApp:
             if path == "/api/study/pilot/quiz":
                 res = self.pilot.record_closed_book_quiz(
                     acc,
-                    str(payload["participant_hash"]),
-                    str(payload["memory_id"]),
-                    str(payload["response_text"]),
+                    _req_str(payload.get("participant_hash"), "participant_hash"),
+                    _req_str(payload.get("memory_id"), "memory_id"),
+                    _req_str(payload.get("response_text", ""), "response_text", allow_empty=True),
                     study_ts=_req_float(payload["study_ts"], "study_ts"),
                     quiz_ts=_opt_float(payload.get("quiz_ts")),
                     now=eff_now,
@@ -934,6 +991,8 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
             payload, body_err = self._read_post_body()
             if body_err is not None or payload is None:
                 status, err_type, err_msg = body_err or (HTTPStatus.BAD_REQUEST, "JSONError", "Invalid body")
+                if err_type == "PayloadTooLargeError":
+                    self._drain_small_unread_body()
                 self._send_json(status, {"ok": False, "error": err_msg, "type": err_type}, close_conn=True)
                 return
 

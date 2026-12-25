@@ -27,6 +27,7 @@ from typing import Any, Protocol
 from layered_memory.batch import _audit_connect, import_jsonl
 from layered_memory.service import DAY, Access
 from layered_memory.study_glossary import (
+    _fallback_concepts_from_summary,
     _list_course_memory_ids,
     _validate_bundle_op,
     _validate_bundle_term,
@@ -614,7 +615,7 @@ class StudyRelayService:
                     f"relay:{src_dev}:{pid}",
                     raw_q,
                     raw_a,
-                    "[]",
+                    json.dumps(_fallback_concepts_from_summary(raw_a), ensure_ascii=False),
                     0,
                     0,
                     eff_now,
