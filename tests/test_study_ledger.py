@@ -519,6 +519,224 @@ class StudyLedgerModulesTest(unittest.TestCase):
             {"cache-k", "cache-k2"},
         )
 
+    def test_capture_note_deduplicated_retry_is_idempotent(self) -> None:
+        r1 = self.study.capture_note(
+            self.acc,
+            question="Dedup Q",
+            raw_transcript="Dedup raw",
+            source_key="dedup-k1",
+            summary="幂等重试测试摘要",
+            canonical_key="dedup-ck",
+            now=self.t0,
+        )
+        self.assertFalse(r1["deduplicated"])
+        r2 = self.study.capture_note(
+            self.acc,
+            question="Dedup Q",
+            raw_transcript="Dedup raw",
+            source_key="dedup-k1",
+            summary="幂等重试测试摘要",
+            canonical_key="dedup-ck",
+            now=self.t0 + 60,
+        )
+        self.assertEqual(r2["memory_id"], r1["memory_id"])
+        self.assertTrue(r2["deduplicated"])
+
+    def test_bundle_strips_protected_fields_and_checks_course_id(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="Sec Q",
+            raw_transcript="Sec raw",
+            source_key="sec-bundle-1",
+            summary="安全导出测试摘要",
+            canonical_key="sec-ck",
+            details=[
+                Detail("pub_tip", "公开提示", "public-ok-val", depth=1),
+                Detail("locked_tip", "受限提示", "locked-secret-val", depth=1, permission="memory:confirm"),
+            ],
+            reflection="sensitive-reflection-secret",
+            now=self.t0,
+        )
+        bundle = self.study.glossary.export_course_bundle(
+            self.svc,
+            self.acc,
+            now=self.t0,
+            field_keys=("pub_tip", "locked_tip", "reflection"),
+        )
+        blob = str(bundle)
+        self.assertIn("public-ok-val", blob)
+        self.assertNotIn("locked-secret-val", blob)
+        self.assertNotIn("sensitive-reflection-secret", blob)
+
+        other_acc = _full_access(project="CS-NET", session="Lec01")
+        with self.assertRaises(ValueError):
+            self.study.glossary.import_course_bundle(self.svc, other_acc, bundle, now=self.t0)
+
+    def test_correct_note_partial_failure_keeps_summary_log(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Partial Q",
+            raw_transcript="Partial raw",
+            source_key="part-k1",
+            summary="初始错误摘要",
+            canonical_key="part-ck",
+            now=self.t0,
+        )
+        res = self.study.correct_note(
+            self.acc,
+            cap["memory_id"],
+            cap["version"],
+            new_summary="已修正摘要内容",
+            detail_updates={"missing_nonexistent_field": "oops"},
+            reason="fix summary only",
+            now=self.t0 + 10,
+        )
+        self.assertTrue(res["updated"])
+        self.assertEqual(res["logged_changes"], 1)
+        self.assertIn("partial_error", res)
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 10)
+        summary_logs = [l for l in snap["correction_logs"] if l["memory_id"] == cap["memory_id"]]
+        self.assertEqual(len(summary_logs), 1)
+        self.assertEqual(summary_logs[0]["new_value"], "已修正摘要内容")
+
+    def test_submit_recall_rejects_invalid_pass_threshold(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Thr Q",
+            raw_transcript="Thr raw",
+            source_key="thr-k1",
+            summary="阈值校验测试摘要",
+            canonical_key="thr-ck",
+            key_concepts=["要点A"],
+            now=self.t0,
+        )
+        for bad_thr in (-0.1, 1.5, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError, msg=str(bad_thr)):
+                self.study.submit_recall_attempt(
+                    self.acc,
+                    cap["memory_id"],
+                    "要点A",
+                    now=self.t0,
+                    pass_threshold=bad_thr,  # type: ignore[arg-type]
+                )
+
+    def test_glossary_cache_invalidation_on_wal_and_inplace_change(self) -> None:
+        import sqlite3
+        from layered_memory.study_glossary import StudyGlossary
+
+        wal_db = Path(self.tmp.name) / "wal_glossary.study.db"
+        g1 = StudyGlossary(wal_db)
+        g2 = StudyGlossary(wal_db)
+        conn = sqlite3.connect(str(wal_db))
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.commit()
+        finally:
+            conn.close()
+        g1.upsert_term("stu", "CS-OS", "k1", "AAAA", [], now=self.t0)
+        self.assertEqual([e.term for e in g2.list_terms("stu", "CS-OS")], ["AAAA"])
+        # Same-length in-place update inside WAL mode must invalidate g2's cache
+        g1.upsert_term("stu", "CS-OS", "k1", "BBBB", [], now=self.t0 + 1)
+        self.assertEqual([e.term for e in g2.list_terms("stu", "CS-OS")], ["BBBB"])
+
+    def test_user_preferences_persistence_validation_and_reset(self) -> None:
+        from layered_memory.study_guardrail import DEFAULT_USER_PREFS
+
+        defaults = self.study.get_preferences(self.acc.owner)
+        self.assertEqual(defaults, DEFAULT_USER_PREFS)
+
+        updated = self.study.update_preferences(
+            self.acc.owner,
+            {
+                "theme": "dark",
+                "font_scale": "large",
+                "density": "compact",
+                "pass_threshold": 0.75,
+                "search_limit": 20,
+                "device_name": "pixel-9-qa",
+                "show_fab": False,
+                "compact_banner": True,
+            },
+            now=self.t0,
+        )
+        self.assertEqual(updated["theme"], "dark")
+        self.assertEqual(updated["pass_threshold"], 0.75)
+        self.assertEqual(updated["device_name"], "pixel-9-qa")
+        self.assertFalse(updated["show_fab"])
+
+        # Re-open StudyLedgerService against the same DB to confirm SQLite persistence
+        reopened = StudyLedgerService(self.svc)
+        persisted = reopened.get_preferences(self.acc.owner)
+        self.assertEqual(persisted["theme"], "dark")
+        self.assertEqual(persisted["font_scale"], "large")
+        self.assertEqual(persisted["search_limit"], 20)
+        self.assertTrue(persisted["compact_banner"])
+
+        for bad_patch in (
+            {"unknown_key": 1},
+            {"theme": "neon"},
+            {"pass_threshold": True},
+            {"pass_threshold": 0.2},
+            {"pass_threshold": float("nan")},
+            {"search_limit": True},
+            {"search_limit": 0},
+            {"search_limit": 100},
+            {"show_fab": "yes"},
+            {"device_name": "   "},
+            {"device_name": "bad\nname"},
+            {"default_lecture": "x" * 80},
+        ):
+            with self.assertRaises(ValueError, msg=str(bad_patch)):
+                self.study.update_preferences(self.acc.owner, bad_patch, now=self.t0)
+
+        reset = reopened.reset_preferences(self.acc.owner, now=self.t0 + 10)
+        self.assertEqual(reset, DEFAULT_USER_PREFS)
+        self.assertEqual(reopened.get_preferences(self.acc.owner), DEFAULT_USER_PREFS)
+
+    def test_bundle_import_registers_study_cards_and_fallback_concepts(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="什么是死锁？",
+            raw_transcript="死锁是多个进程相互等待资源导致永久阻塞",
+            source_key="bnd-dl-1",
+            summary="死锁 多个进程 相互等待 资源 永久阻塞",
+            canonical_key="deadlock-ck",
+            now=self.t0,
+        )
+        bundle = self.study.glossary.export_course_bundle(self.svc, self.acc, now=self.t0 + 5)
+        self.assertEqual(bundle["import_ops"][0]["canonical_key"], "deadlock-ck")
+
+        target_db = Path(self.tmp.name) / "bundle_target.db"
+        target_svc = MemoryService(str(target_db))
+        target_study = StudyLedgerService(target_svc)
+        imp = target_study.glossary.import_course_bundle(target_svc, self.acc, bundle, now=self.t0 + 10)
+        self.assertEqual(imp["replayed_ops"], 1)
+        self.assertEqual(imp["registered_cards"], 1)
+
+        snap = target_study.get_workspace_snapshot(self.acc, now=self.t0 + 10)
+        self.assertEqual(len(snap["cards"]), 1)
+        card = snap["cards"][0]
+        self.assertEqual(card["canonical_key"], "deadlock-ck")
+        self.assertEqual(card["source_type"], "bundle_import")
+        self.assertGreaterEqual(len(card["key_concepts"]), 2)
+
+    def test_card_forgotten_syncs_when_primary_forgotten_directly(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Direct forget sync Q",
+            raw_transcript="Direct forget sync raw",
+            source_key="df-sync-1",
+            summary="主库直接遗忘后旁路视图应同步标记",
+            canonical_key="df-sync-ck",
+            now=self.t0,
+        )
+        self.assertTrue(self.svc.forget_memory(self.acc, cap["memory_id"], now=self.t0 + 5))
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 5)
+        matched = [c for c in snap["cards"] if c["memory_id"] == cap["memory_id"]]
+        self.assertEqual(len(matched), 1)
+        self.assertTrue(matched[0]["forgotten"])
+        self.assertTrue(matched[0]["memory_forgotten"])
+
 
 if __name__ == "__main__":
     unittest.main()

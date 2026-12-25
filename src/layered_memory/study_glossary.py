@@ -13,14 +13,84 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sqlite3
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl
-from layered_memory.service import Access, Hit, MemoryService
+from layered_memory.service import DAY, Access, Hit, MemoryService
+
+
+_CONCEPT_SPLIT_RE = re.compile(r"[\s,，。；;、:：()（）\[\]【】\"'“”‘’/\\+\-_=]+")
+
+
+def _clean_concepts(concepts: Iterable[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in concepts:
+        c = str(raw).strip()
+        if not c:
+            continue
+        k = c.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append(c)
+    return out
+
+
+def _fallback_concepts_from_summary(summary: str) -> list[str]:
+    parts = [p.strip() for p in _CONCEPT_SPLIT_RE.split(summary) if len(p.strip()) >= 2]
+    return _clean_concepts(parts[:5])
+
+
+def _has_table(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def write_stdout_utf8(text: str) -> None:
+    """Write UTF-8 safely even on non-UTF-8 Windows consoles without breaking StringIO mocks."""
+    stream = sys.stdout
+    try:
+        stream.write(text + "\n")
+    except UnicodeEncodeError:
+        buf = getattr(stream, "buffer", None)
+        if buf is not None:
+            buf.write((text + "\n").encode("utf-8", errors="replace"))
+            buf.flush()
+        else:
+            stream.write(text.encode("ascii", errors="replace").decode("ascii") + "\n")
+
+
+def _protected_field_keys_batch(db_path: Path | str, memory_ids: Iterable[str]) -> dict[str, set[str]]:
+    """Batch-load field keys that have a permission lock or are ``reflection``."""
+    ids = list(dict.fromkeys(str(m) for m in memory_ids if m))
+    out: dict[str, set[str]] = {}
+    if not ids:
+        return out
+    db = _audit_connect(db_path)
+    try:
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                f"""SELECT memory_id, key FROM fields
+                    WHERE memory_id IN ({placeholders}) AND deleted IS NULL
+                      AND (permission IS NOT NULL OR key = 'reflection')""",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                out.setdefault(str(r["memory_id"]), set()).add(str(r["key"]))
+        return out
+    finally:
+        db.close()
 
 
 def _list_course_memory_ids(db_path: Path | str, owner: str, course_id: str | None) -> list[str]:
@@ -214,7 +284,10 @@ class StudyGlossary:
     def __init__(self, sidecar_path: Path | str) -> None:
         self.path = Path(sidecar_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._terms_cache: dict[tuple[str, str | None, bool], tuple[tuple[int, int], list[GlossaryEntry]]] = {}
+        self._terms_cache: dict[
+            tuple[str, str | None, bool],
+            tuple[tuple[int, int, bytes, int, int], list[GlossaryEntry]],
+        ] = {}
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -223,10 +296,21 @@ class StudyGlossary:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _stat_sig(self) -> tuple[int, int] | None:
+    def _stat_sig(self) -> tuple[int, int, bytes, int, int] | None:
         try:
             st = self.path.stat()
-            return (st.st_mtime_ns, st.st_size)
+            change_counter = b""
+            if st.st_size >= 28:
+                with self.path.open("rb") as fh:
+                    fh.seek(24)
+                    change_counter = fh.read(4)
+            wal_path = self.path.with_name(f"{self.path.name}-wal")
+            try:
+                wal_st = wal_path.stat()
+                wal_mtime, wal_size = wal_st.st_mtime_ns, wal_st.st_size
+            except OSError:
+                wal_mtime, wal_size = 0, 0
+            return (st.st_mtime_ns, st.st_size, change_counter, wal_mtime, wal_size)
         except OSError:
             return None
 
@@ -550,6 +634,13 @@ class StudyGlossary:
     ) -> dict[str, Any]:
         """Export a bundle strictly scoped to the active course (project or user)."""
         course_ids = _list_course_memory_ids(svc.path, access.owner, access.project)
+        protected_map = _protected_field_keys_batch(svc.path, course_ids)
+        all_blocked = {"reflection"} | {k for keys in protected_map.values() for k in keys}
+        safe_field_keys = tuple(
+            str(k).strip()
+            for k in field_keys
+            if str(k).strip() and str(k).strip() not in all_blocked
+        )
         raw_rows = (
             export_memories(
                 svc,
@@ -558,7 +649,7 @@ class StudyGlossary:
                 all_owner=False,
                 now=now,
                 include_details=True,
-                field_keys=field_keys,
+                field_keys=safe_field_keys,
             )
             if course_ids
             else []
@@ -567,26 +658,55 @@ class StudyGlossary:
         skipped = 0
         import_ops: list[dict[str, Any]] = []
         scope = "project" if access.project else "user"
+        cid_norm = _normalize_course_id(access.project)
+        ckey_map: dict[str, str] = {}
+        conn_ck = self._connect()
+        try:
+            if _has_table(conn_ck, "study_cards"):
+                for crow in conn_ck.execute(
+                    "SELECT memory_id, canonical_key FROM study_cards WHERE owner = ? AND course_id = ?",
+                    (access.owner, cid_norm),
+                ).fetchall():
+                    ck = str(crow["canonical_key"] or "").strip()
+                    if ck:
+                        ckey_map[str(crow["memory_id"])] = ck
+        finally:
+            conn_ck.close()
         for row in raw_rows:
             if "error" in row:
                 skipped += 1
                 continue
-            visible_rows.append(row)
-            summary = row.get("summary")
+            mid = str(row["memory_id"])
+            blocked = protected_map.get(mid, set())
+            clean_row = dict(row)
+            clean_fields = {
+                str(k): str(v)
+                for k, v in (row.get("fields") or {}).items()
+                if str(k) not in blocked and str(k) != "reflection"
+            }
+            clean_perm_fields = {
+                str(k): str(v)
+                for k, v in (row.get("permanent_fields") or {}).items()
+                if str(k) not in blocked and str(k) != "reflection"
+            }
+            if "fields" in clean_row:
+                clean_row["fields"] = clean_fields
+            if "permanent_fields" in clean_row:
+                clean_row["permanent_fields"] = clean_perm_fields
+            visible_rows.append(clean_row)
+            summary = clean_row.get("summary")
             if summary:
-                merged_fields: dict[str, str] = {}
-                for k, v in (row.get("fields") or {}).items():
-                    merged_fields[str(k)] = str(v)
-                for k, v in (row.get("permanent_fields") or {}).items():
-                    merged_fields[str(k)] = str(v)
+                merged_fields: dict[str, str] = {**clean_fields, **clean_perm_fields}
                 op: dict[str, Any] = {
                     "op": "record",
-                    "question": f"relay:{row['memory_id']}",
+                    "question": f"relay:{clean_row['memory_id']}",
                     "answer": str(summary),
-                    "source_key": f"relay-{row['memory_id']}-v{row['version']}",
+                    "source_key": f"relay-{clean_row['memory_id']}-v{clean_row['version']}",
                     "summary": str(summary),
                     "scope": scope,
                 }
+                if mid in ckey_map:
+                    op["canonical_key"] = ckey_map[mid]
                 if merged_fields:
                     op["fields"] = merged_fields
                 import_ops.append(op)
@@ -623,6 +743,14 @@ class StudyGlossary:
         fmt = bundle.get("format")
         if fmt != COURSE_BUNDLE_FORMAT:
             raise ValueError(f"Unsupported bundle format {fmt!r}; expected {COURSE_BUNDLE_FORMAT!r}")
+        if "course_id" in bundle:
+            bundle_course = bundle.get("course_id")
+            if bundle_course is not None and not isinstance(bundle_course, str):
+                raise ValueError("course bundle course_id must be a string or null")
+            if _normalize_course_id(bundle_course) != _normalize_course_id(access.project):
+                raise ValueError(
+                    f"course bundle course_id mismatch: bundle={bundle_course!r}, target={access.project!r}"
+                )
 
         raw_terms = bundle.get("glossary_terms")
         if raw_terms is None:
@@ -659,8 +787,76 @@ class StudyGlossary:
             else []
         )
         errors = [r for r in replay_results if "error" in r]
+        eff_now = float(now if now is not None else time.time())
+        cid_norm = _normalize_course_id(access.project)
+        registered_cards = 0
+        card_inserts: list[tuple[Any, ...]] = []
+        sched_inserts: list[tuple[Any, ...]] = []
+        for idx, r in enumerate(replay_results):
+            if "error" in r:
+                continue
+            adm = r.get("admission")
+            if isinstance(adm, dict) and adm.get("memory_id"):
+                new_mid = str(adm["memory_id"])
+                line_idx = int(r.get("line", idx + 1)) - 1
+                src_op = sanitized_ops[line_idx] if 0 <= line_idx < len(sanitized_ops) else {}
+                ckey_val = str(src_op.get("canonical_key") or new_mid[:12]).strip() or new_mid[:12]
+                raw_q = str(src_op.get("question") or f"bundle:{new_mid[:8]}")
+                raw_a = str(src_op.get("summary") or src_op.get("answer") or "")
+                skey = str(src_op.get("source_key") or f"bundle-{idx}")
+                pid_val = int(r["point_id"]) if isinstance(r.get("point_id"), int) else 0
+                concepts_json = json.dumps(_fallback_concepts_from_summary(raw_a), ensure_ascii=False)
+                card_inserts.append((
+                    new_mid,
+                    access.owner,
+                    access.session,
+                    access.project,
+                    cid_norm,
+                    access.session,
+                    ckey_val,
+                    pid_val,
+                    skey,
+                    "bundle_import",
+                    "bundle_import",
+                    raw_q,
+                    raw_a,
+                    concepts_json,
+                    0,
+                    0,
+                    eff_now,
+                    eff_now,
+                ))
+                sched_inserts.append((new_mid, access.owner, cid_norm, eff_now + DAY))
+
+        if card_inserts:
+            conn_reg = self._connect()
+            try:
+                if _has_table(conn_reg, "study_cards"):
+                    for row_vals in card_inserts:
+                        cur = conn_reg.execute(
+                            """INSERT OR IGNORE INTO study_cards (
+                                   memory_id, owner, session, project, course_id, lecture_id,
+                                   canonical_key, point_id, source_key, source_type, source_ref,
+                                   raw_question, raw_answer, key_concepts_json,
+                                   has_sensitive_reflection, is_demo, created_at, updated_at
+                               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            row_vals,
+                        )
+                        if cur.rowcount > 0:
+                            registered_cards += 1
+                    if _has_table(conn_reg, "review_schedule"):
+                        conn_reg.executemany(
+                            """INSERT OR IGNORE INTO review_schedule (
+                                   memory_id, owner, course_id, stage_index, next_review_at
+                               ) VALUES (?, ?, ?, 0, ?)""",
+                            sched_inserts,
+                        )
+                    conn_reg.commit()
+            finally:
+                conn_reg.close()
         return {
             "imported_terms": imported_terms,
             "replayed_ops": len(replay_results) - len(errors),
+            "registered_cards": registered_cards,
             "errors": errors,
         }

@@ -731,6 +731,137 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIn("font-size: 16px;", html)
         self.assertIn("AbortController", html)
 
+    def test_state_rejects_non_finite_now_query(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token}
+        for bad_now in ("nan", "inf", "-inf"):
+            st, _, body = self._req(port, "GET", f"/api/study/state?now={bad_now}", headers=h)
+            self.assertEqual(st, 400, msg=bad_now)
+            assert isinstance(body, dict)
+            self.assertEqual(body["type"], "ValueError")
+
+    def test_mobile_ui_upgrade_elements_present(self) -> None:
+        app, port = self._start_server()
+        st, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st, 200)
+        assert isinstance(html, str)
+        for token in (
+            'id="tb-net"',
+            'id="bn-due-badge"',
+            'id="fab-capture"',
+            "touch-action: manipulation",
+            "min-height: 44px",
+            "100dvh",
+            "data-filter=",
+            "StudyNet",
+            "touchstart",
+        ):
+            self.assertIn(token, html)
+
+    def test_preferences_endpoints_bootstrap_state_and_strict_validation(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        st_idx, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st_idx, 200)
+        assert isinstance(html, str)
+        self.assertIn('"preferences"', html)
+
+        st_upd, _, upd = self._req(
+            port,
+            "POST",
+            "/api/study/preferences",
+            headers=h,
+            body=json.dumps({
+                "preferences": {
+                    "theme": "sepia",
+                    "pass_threshold": 0.8,
+                    "device_name": "qa-tablet",
+                    "compact_banner": True,
+                }
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_upd, 200)
+        assert isinstance(upd, dict)
+        self.assertEqual(upd["result"]["theme"], "sepia")
+        self.assertEqual(upd["result"]["pass_threshold"], 0.8)
+        self.assertEqual(upd["result"]["device_name"], "qa-tablet")
+
+        st_state, _, state = self._req(port, "GET", "/api/study/state", headers=h)
+        self.assertEqual(st_state, 200)
+        assert isinstance(state, dict)
+        self.assertEqual(state["preferences"]["theme"], "sepia")
+        self.assertTrue(state["preferences"]["compact_banner"])
+
+        for bad_body in (
+            {"preferences": "not-an-object"},
+            {"preferences": {"theme": "invalid"}},
+            {"preferences": {"pass_threshold": True}},
+            {"preferences": {"search_limit": 99}},
+        ):
+            st_bad, _, _ = self._req(
+                port, "POST", "/api/study/preferences", headers=h, body=json.dumps(bad_body).encode("utf-8")
+            )
+            self.assertEqual(st_bad, 400, msg=str(bad_body))
+
+        st_rst, _, rst = self._req(port, "POST", "/api/study/preferences/reset", headers=h, body=b"{}")
+        self.assertEqual(st_rst, 200)
+        assert isinstance(rst, dict)
+        self.assertEqual(rst["result"]["theme"], "light")
+        self.assertEqual(rst["result"]["pass_threshold"], 0.6)
+
+    def test_strict_required_string_and_limit_validation(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+        for path, body in (
+            ("/api/study/capture", {"question": "   ", "raw_transcript": "r", "summary": "s", "canonical_key": "k"}),
+            ("/api/study/capture", {"question": ["bad"], "raw_transcript": "r", "summary": "s", "canonical_key": "k"}),
+            ("/api/study/glossary/upsert", {"canonical_key": "k", "term": "   "}),
+            ("/api/study/search/hybrid", {"query": "tlb", "limit": 0}),
+            ("/api/study/search/hybrid", {"query": "tlb", "limit": 101}),
+            ("/api/study/ingest/draft", {"raw_text": "   "}),
+        ):
+            st, _, _ = self._req(port, "POST", path, headers=h, body=json.dumps(body).encode("utf-8"))
+            self.assertEqual(st, 400, msg=f"{path} {body}")
+
+    def test_seed_demo_persists_across_restart_and_returns_course(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-seed-persist-")
+        self.addCleanup(tmp.cleanup)
+        db_path = Path(tmp.name) / "persist.db"
+
+        app1 = StudyWebApp(db_path, initial_now=100.0 * DAY)
+        r1 = app1.seed_demo()
+        self.assertFalse(r1["already_seeded"])
+        self.assertEqual(r1["course"], app1.default_course)
+
+        # New StudyWebApp instance on same DB must detect existing demo seed
+        app2 = StudyWebApp(db_path, initial_now=100.0 * DAY)
+        r2 = app2.seed_demo()
+        self.assertTrue(r2["already_seeded"])
+        self.assertEqual(r2["course"], app2.default_course)
+
+    def test_settings_tab_and_interactive_ui_elements_present(self) -> None:
+        app, port = self._start_server()
+        st, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st, 200)
+        assert isinstance(html, str)
+        for token in (
+            'data-route="settings"',
+            'html[data-theme="dark"]',
+            'html[data-theme="sepia"]',
+            'html[data-theme="high_contrast"]',
+            'id="input-card-search"',
+            'id="draft-feedback-slot"',
+            'id="btn-apply-ocr-fix"',
+            'id="correct-diff-badge"',
+            'id="btn-copy-relay"',
+            'id="btn-download-relay"',
+            'id="btn-upload-relay-file"',
+            'id="btn-save-settings"',
+            'id="btn-reset-settings"',
+        ):
+            self.assertIn(token, html)
+
 
 if __name__ == "__main__":
     unittest.main()

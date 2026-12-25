@@ -627,6 +627,28 @@ class WebConsoleSecurityAndApiTests(unittest.TestCase):
         finally:
             srv.server_close()
 
+    def test_web_state_rejects_non_finite_now_query(self) -> None:
+        app = MemoryWebApp(self.db_path)
+        host, port, _ = self._start_http(app)
+        tok = app.operator_token
+        for bad_now in ("nan", "inf", "-inf"):
+            code, res = self._http_json(host, port, f"/api/state?now={bad_now}", token=tok)
+            self.assertEqual(code, 400, msg=bad_now)
+            self.assertEqual(res["type"], "ValueError")
+
+    def test_post_clock_rejects_non_finite_and_bool_now(self) -> None:
+        app = MemoryWebApp(self.db_path)
+        host, port, _ = self._start_http(app)
+        tok = app.operator_token
+        orig_now = app.current_now
+        for bad_now in ("nan", "inf", "-inf", True, False):
+            code, res = self._http_json(
+                host, port, "/api/clock", method="POST", token=tok, payload={"now": bad_now}
+            )
+            self.assertEqual(code, 400, msg=repr(bad_now))
+            self.assertEqual(res["type"], "ValueError")
+        self.assertEqual(app.current_now, orig_now)
+
 
 if __name__ == "__main__":
     unittest.main()

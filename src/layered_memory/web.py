@@ -27,6 +27,7 @@ import argparse
 import io
 import ipaddress
 import json
+import math
 import re
 import secrets
 import socket
@@ -187,7 +188,12 @@ def _parse_details(items: Any) -> tuple[Detail, ...]:
 def _opt_float(val: Any) -> float | None:
     if val is None or val == "":
         return None
-    return float(val)
+    if isinstance(val, bool):
+        raise ValueError("numeric parameter must not be a boolean")
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError("numeric parameter must be finite")
+    return num
 
 
 def _opt_str(val: Any) -> str | None:
@@ -287,7 +293,11 @@ class MemoryWebApp:
     def _resolve_now(self, payload: dict[str, Any]) -> float:
         raw = payload.get("now")
         if raw is not None and raw != "":
+            if isinstance(raw, bool):
+                raise ValueError("now must be a finite number (not boolean)")
             val = float(raw)
+            if not math.isfinite(val):
+                raise ValueError("now must be a finite number")
             self.current_now = val
             return val
         return self.current_now
@@ -452,7 +462,8 @@ class MemoryWebApp:
                     candidate = Path(str(self.db_path) + suffix)
                     if candidate.exists():
                         candidate.unlink()
-                self.current_now = float(payload.get("now", 100 * DAY))
+                reset_now = _opt_float(payload.get("now"))
+                self.current_now = float(100 * DAY) if reset_now is None else reset_now
                 self.service = MemoryService(self.db_path)
                 return {"ok": True, "reset": True, "now": self.current_now}
 
@@ -1257,6 +1268,8 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 now_q = qs.get("now", [None])[0]
                 try:
                     now_val = float(now_q) if now_q not in (None, "") else None
+                    if now_val is not None and not math.isfinite(now_val):
+                        raise ValueError("query parameter 'now' must be a finite number")
                     self._send_json(HTTPStatus.OK, app.get_state(session=sess, project=proj, now=now_val))
                 except Exception as exc:
                     self._send_json(
@@ -1291,6 +1304,8 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             payload, body_err = self._read_post_body()
             if body_err is not None or payload is None:
                 status, err_type, err_msg = body_err or (HTTPStatus.BAD_REQUEST, "JSONError", "Invalid body")
+                if err_type == "PayloadTooLargeError":
+                    self._drain_small_unread_body()
                 self._send_json(status, {"ok": False, "error": err_msg, "type": err_type}, close_conn=True)
                 return
 

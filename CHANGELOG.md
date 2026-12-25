@@ -2,6 +2,22 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
+## Mobile-first UI upgrade, personalized Settings tab, deep audit fixes & PR #11 memos (0.4.2)
+
+Additive bug fixes, interactive UI & mobile micro-framework upgrade, personalized Settings tab, and PR #11 memo cleanups only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Fixed
+- `study_guardrail.py`: `capture_note` handles deduplicated/retried captures idempotently without `IntegrityError` (`deduplicated=True`) and rejects empty stripped `canonical_key`/`question`/`summary`; `correct_note` persists already-committed summary correction logs even when a later `detail_updates` key fails (`partial_error`); `submit_recall_attempt` validates `pass_threshold` is finite within `[0.0, 1.0]` (rejecting booleans); `_build_card_dict` syncs `forgotten` when a card is forgotten directly via `MemoryService`/CLI.
+- `study_glossary.py`: `export_course_bundle` strips `reflection` and permission-gated fields from both `memories` and `import_ops` and preserves `canonical_key`; `import_course_bundle` validates `course_id` match when present and registers imported records into sidecar `study_cards` / `review_schedule` with derived fallback concepts (`registered_cards`).
+- `study_relay.py`: `export_delta_packet` preserves `canonical_key`, and `apply_delta_packet` registers imported records into target `study_cards` / `review_schedule` (`registered_cards`) with derived fallback quiz concepts (`_fallback_concepts_from_summary`) so relayed notes appear immediately and cannot be trivially passed with a 1-char answer.
+- `study_web.py` & `web.py`: rejected non-finite `?now=` query parameters (`NaN`, `inf`, `-inf`) with HTTP `400`; hardened `web.py` `_opt_float`/`_resolve_now`/`/api/reset-demo` to reject `bool`/`NaN`/`Inf`; added strict `_req_str`, normalized `allowed_hosts`, bounded `search/hybrid` `limit` (`1..100`), validated `StudyWebApp.__init__` args, and checked persisted `study_cards` in `seed_demo()` across restarts.
+- PR #11 memos: upgraded `StudyGlossary._stat_sig()` to include SQLite header change counter (offset 24..28) and `-wal` stat; extracted shared `write_stdout_utf8` in `study_glossary.py` reused by `study_eval.py` and `study_pilot.py`.
+
+### Added
+- `study_guardrail.py` & `study_web.py`: sidecar `study_preferences` table, strict `validate_user_prefs`, and `POST /api/study/preferences` + `POST /api/study/preferences/reset` endpoints (non-sensitive preferences only; synced in bootstrap HTML and `GET /api/study/state`).
+- `study_ui.html`: upgraded mobile-first zero-dependency UI & modular micro-framework with 6th **个性化设置** (`#settings`) tab (4 themes: `light`/`dark`/`sepia`/`high_contrast`, font scaling, density, reduce-motion, compact honesty banner, swipe-nav & FAB toggles, pass threshold slider, auto-confirm toggle, search limit, default source/lecture, device name, Markdown permanent-only default, export JSON & reset), partial DOM card search/filter + OCR draft feedback with one-click typo fix (`#btn-apply-ocr-fix`), live correction char-diff badge, due-first review queue + mastery bar + `Ctrl/Cmd+Enter`, 1-tap glossary alias search & inline edit, relay Copy/Download/JSON-file upload, fixed stale state leaks & silent failure toasts, inline SVG icons, `#bn-due-badge`, `#tb-net`, `#fab-capture`, collapsible offline queue, passive horizontal swipe navigation, sticky translucent mobile topbar, `100dvh`, safe-area insets, `touch-action: manipulation`, and `>= 44px` mobile touch targets.
+- Added 18 regression tests (**249** tests total) and synced docs.
+
 ## Cross-platform compatibility & StudyLedger performance polish (0.4.2)
 
 Additive performance, compatibility, and PR #10 memo refinements only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.

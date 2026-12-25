@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from layered_memory.batch import _audit_connect, import_jsonl
-from layered_memory.service import Access
+from layered_memory.service import DAY, Access
 from layered_memory.study_glossary import (
+    _fallback_concepts_from_summary,
     _list_course_memory_ids,
     _validate_bundle_op,
     _validate_bundle_term,
@@ -457,6 +458,8 @@ class StudyRelayService:
                 "summary": str(hit.summary),
                 "scope": scope,
             }
+            if meta is not None and meta["canonical_key"]:
+                op["canonical_key"] = str(meta["canonical_key"])
             if merged_fields:
                 op["fields"] = merged_fields
             import_ops.append(op)
@@ -576,19 +579,78 @@ class StudyRelayService:
         )
         skipped_tombstoned = 0
         errors: list[dict[str, Any]] = []
-        for r in replay_results:
-            if "error" not in r:
+        src_dev = str(packet.get("source_device") or "remote-device")
+        registered_cards = 0
+        card_inserts: list[tuple[Any, ...]] = []
+        sched_inserts: list[tuple[Any, ...]] = []
+        for idx, r in enumerate(replay_results):
+            if "error" in r:
+                err_msg = str(r["error"]).lower()
+                if "tombstone" in err_msg or "forgotten" in err_msg:
+                    skipped_tombstoned += 1
+                else:
+                    errors.append(r)
                 continue
-            err_msg = str(r["error"]).lower()
-            if "tombstone" in err_msg or "forgotten" in err_msg:
-                skipped_tombstoned += 1
-            else:
-                errors.append(r)
+            adm = r.get("admission")
+            if isinstance(adm, dict) and adm.get("memory_id"):
+                new_mid = str(adm["memory_id"])
+                line_idx = int(r.get("line", idx + 1)) - 1
+                src_op = sanitized_ops[line_idx] if 0 <= line_idx < len(sanitized_ops) else {}
+                ckey = str(src_op.get("canonical_key") or new_mid[:12])
+                raw_q = str(src_op.get("question") or f"delta:{new_mid[:8]}")
+                raw_a = str(src_op.get("summary") or src_op.get("answer") or "")
+                skey = str(src_op.get("source_key") or f"relay-{pid}-{idx}")
+                pid_val = int(r["point_id"]) if isinstance(r.get("point_id"), int) else 0
+                card_inserts.append((
+                    new_mid,
+                    access.owner,
+                    access.session,
+                    access.project,
+                    cid,
+                    access.session,
+                    ckey,
+                    pid_val,
+                    skey,
+                    "relay_import",
+                    f"relay:{src_dev}:{pid}",
+                    raw_q,
+                    raw_a,
+                    json.dumps(_fallback_concepts_from_summary(raw_a), ensure_ascii=False),
+                    0,
+                    0,
+                    eff_now,
+                    eff_now,
+                ))
+                sched_inserts.append((new_mid, access.owner, cid, eff_now + DAY))
+
+        if card_inserts:
+            conn_reg = self._connect()
+            try:
+                for row_vals in card_inserts:
+                    cur = conn_reg.execute(
+                        """INSERT OR IGNORE INTO study_cards (
+                               memory_id, owner, session, project, course_id, lecture_id,
+                               canonical_key, point_id, source_key, source_type, source_ref,
+                               raw_question, raw_answer, key_concepts_json,
+                               has_sensitive_reflection, is_demo, created_at, updated_at
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        row_vals,
+                    )
+                    if cur.rowcount > 0:
+                        registered_cards += 1
+                conn_reg.executemany(
+                    """INSERT OR IGNORE INTO review_schedule (
+                           memory_id, owner, course_id, stage_index, next_review_at
+                       ) VALUES (?, ?, ?, 0, ?)""",
+                    sched_inserts,
+                )
+                conn_reg.commit()
+            finally:
+                conn_reg.close()
 
         applied_ops = len(replay_results) - skipped_tombstoned - len(errors)
         since_val = float(packet.get("since_ts") or 0.0)
         until_val = float(packet.get("until_ts") or eff_now)
-        src_dev = str(packet.get("source_device") or "remote-device")
         history_recorded = not errors
         if history_recorded:
             self._record_history(
@@ -608,6 +670,7 @@ class StudyRelayService:
             "packet_id": pid,
             "imported_terms": imported_terms,
             "replayed_ops": applied_ops,
+            "registered_cards": registered_cards,
             "skipped_tombstoned": skipped_tombstoned,
             "errors": errors,
             "history_recorded": history_recorded,
