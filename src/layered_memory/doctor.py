@@ -30,6 +30,7 @@ from layered_memory import (
 from layered_memory.audit import AUDIT_INDEXES, AUDIT_TABLE, verify_chain
 from layered_memory.graph import GRAPH_INDEXES, GRAPH_TABLE, inspect_graph_counts
 from layered_memory.staging import PROPOSALS_INDEXES, PROPOSALS_TABLE, inspect_proposal_counts
+from layered_memory.watch import WATCHES_INDEXES, WATCHES_TABLE, inspect_watch_counts
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
 
@@ -624,7 +625,7 @@ def run_doctor(
             missing_tables = sorted(EXPECTED_TABLES - tables)
             missing_indexes = sorted(EXPECTED_INDEXES - indexes)
             extra_tables = sorted(
-                tables - EXPECTED_TABLES - {GRAPH_TABLE, AUDIT_TABLE, PROPOSALS_TABLE}
+                tables - EXPECTED_TABLES - {GRAPH_TABLE, AUDIT_TABLE, PROPOSALS_TABLE, WATCHES_TABLE}
             )
             extra_indexes = sorted(
                 name for name in (
@@ -633,6 +634,7 @@ def run_doctor(
                     - set(GRAPH_INDEXES)
                     - set(AUDIT_INDEXES)
                     - set(PROPOSALS_INDEXES)
+                    - set(WATCHES_INDEXES)
                 )
                 if not name.startswith("sqlite_autoindex_")
             )
@@ -938,6 +940,33 @@ def run_doctor(
                 "ok",
                 "skipped staging proposal counts because the table is absent",
                 pending_count=0,
+                available=False,
+            ))
+
+        if WATCHES_TABLE in tables:
+            try:
+                counts = inspect_watch_counts(path, owner=owner)
+                checks.append(_check(
+                    "watches.counts",
+                    "ok",
+                    "memory watch counts collected",
+                    enabled_count=counts["enabled_count"],
+                    total_count=counts["total_count"],
+                    available=True,
+                ))
+            except sqlite3.Error as exc:
+                checks.append(_check(
+                    "watches.counts",
+                    "error",
+                    f"memory watch inspection failed: {type(exc).__name__}",
+                ))
+        else:
+            checks.append(_check(
+                "watches.counts",
+                "ok",
+                "skipped memory watch counts because the table is absent",
+                enabled_count=0,
+                total_count=0,
                 available=False,
             ))
 

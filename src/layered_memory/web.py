@@ -79,6 +79,12 @@ from layered_memory.staging import (
     propose_change,
     review_proposal,
 )
+from layered_memory.watch import (
+    add_watch,
+    evaluate_watches,
+    list_watches,
+    remove_watch,
+)
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.web_ui import workbench_capabilities
 from layered_memory.snapshots import (
@@ -1363,6 +1369,71 @@ class MemoryWebApp:
                 )
                 return {"ok": True, "dropped_permissions": dropped, **result}
 
+            if path == "/api/watches":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
+                self._watch_block_overrides(payload, label="watches add")
+                access, dropped = self.resolve_access(payload)
+                name = payload.get("name")
+                rule_type = payload.get("rule_type")
+                if not isinstance(name, str):
+                    raise ValueError("name must be a string")
+                if not isinstance(rule_type, str):
+                    raise ValueError("rule_type must be a string")
+                raw_params = payload.get("params")
+                if raw_params is None:
+                    raw_params = {
+                        key: payload[key]
+                        for key in (
+                            "query", "min_hits", "kind", "min_confidence",
+                            "within_seconds", "min_count", "max_ratio",
+                        )
+                        if key in payload
+                    }
+                if not isinstance(raw_params, dict):
+                    raise ValueError("params must be a JSON object")
+                if "enabled" in payload and not isinstance(payload["enabled"], bool):
+                    raise ValueError("enabled must be a boolean")
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                stored = add_watch(
+                    self.service,
+                    access,
+                    name,
+                    rule_type,
+                    raw_params,
+                    severity="warning" if payload.get("severity") in (None, "") else str(payload.get("severity")),
+                    enabled=True if "enabled" not in payload else bool(payload.get("enabled")),
+                    now=at,
+                    surface="web",
+                    actor=access.session,
+                )
+                json.dumps(stored, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **stored}
+
+            if path == "/api/watches/remove":
+                return self.dispatch_watches_remove(payload)
+
+            if path == "/api/watches/evaluate":
+                self._watch_block_overrides(payload, label="watches evaluate")
+                access, dropped = self.resolve_access(payload)
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                if "only_triggered" in payload and not isinstance(payload["only_triggered"], bool):
+                    raise ValueError("only_triggered must be a boolean")
+                rules = payload.get("rules")
+                if rules is not None and not isinstance(rules, list):
+                    raise ValueError("rules must be a list")
+                watch_report = evaluate_watches(
+                    self.service,
+                    access,
+                    now=at,
+                    rules=rules,
+                    only_triggered=bool(payload.get("only_triggered", False)),
+                )
+                json.dumps(watch_report, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **watch_report}
+
             raise KeyError(f"Unknown endpoint: {path}")
 
     def list_snapshots(self) -> dict[str, Any]:
@@ -2156,6 +2227,73 @@ class MemoryWebApp:
             json.dumps(payload, ensure_ascii=False, allow_nan=False)
             return {"ok": True, "dropped_permissions": dropped, **payload}
 
+    def _watch_block_overrides(self, payload: Mapping[str, Any], *, label: str) -> None:
+        blocked = sorted(
+            key for key in payload
+            if key in {
+                "owner", "permissions", "db", "access", "path",
+                "file", "input", "filename", "filepath",
+            }
+        )
+        if blocked:
+            raise ValueError(
+                f"{label} cannot override server Access or accept file paths: "
+                + ", ".join(blocked)
+            )
+
+    def dispatch_watches_list(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only watch listing. Query clocks never mutate current_now."""
+        with self._lock:
+            access, dropped, at, _since, _until = self._timeline_query_access(
+                query,
+                allowed={"session", "project", "now", "enabled_only"},
+                label="watches",
+            )
+            enabled_only = self._explain_query_bool(query, "enabled_only", False)
+            items = list_watches(self.service, access, enabled_only=enabled_only, now=at)
+            payload = {"count": len(items), "watches": items}
+            json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **payload}
+
+    def dispatch_watches_evaluate(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only watch evaluation for polling."""
+        with self._lock:
+            access, dropped, at, _since, _until = self._timeline_query_access(
+                query,
+                allowed={"session", "project", "now", "only_triggered"},
+                label="watches evaluate",
+            )
+            only_triggered = self._explain_query_bool(query, "only_triggered", False)
+            report = evaluate_watches(
+                self.service,
+                access,
+                now=at,
+                only_triggered=only_triggered,
+            )
+            json.dumps(report, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **report}
+
+    def dispatch_watches_remove(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.read_only:
+            raise PermissionError("server is read-only")
+        self._watch_block_overrides(payload, label="watches remove")
+        access, dropped = self.resolve_access(payload)
+        now_override = _opt_float(payload.get("now"))
+        at = self.current_now if now_override is None else now_override
+        watch_id = payload.get("watch_id")
+        name = payload.get("name")
+        result = remove_watch(
+            self.service,
+            access,
+            watch_id=None if watch_id in (None, "") else str(watch_id),
+            name=None if name in (None, "") else str(name),
+            now=at,
+            surface="web",
+            actor=access.session,
+        )
+        json.dumps(result, ensure_ascii=False, allow_nan=False)
+        return {"ok": True, "dropped_permissions": dropped, **result}
+
     def dispatch_timeline(self, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated read-only episodic timeline. Query clocks never mutate current_now."""
         with self._lock:
@@ -2947,6 +3085,33 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
                 return
+            if parsed.path in {"/api/watches", "/api/watches/evaluate"}:
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    if parsed.path == "/api/watches":
+                        self._send_json(HTTPStatus.OK, app.dispatch_watches_list(qs))
+                    else:
+                        self._send_json(HTTPStatus.OK, app.dispatch_watches_evaluate(qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
             if parsed.path in {"/api/federation/sources", "/api/federation/recall"}:
                 origin_err = self._check_origin_and_fetch_site()
                 if origin_err is not None:
@@ -3161,6 +3326,65 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     {"ok": False, "error": str(exc), "type": type(exc).__name__},
                 )
 
+        def do_DELETE(self) -> None:  # noqa: N802
+            host_err = self._check_host_header()
+            if host_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                return
+            origin_err = self._check_origin_and_fetch_site()
+            if origin_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                return
+            if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                )
+                return
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/watches":
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Not found: {parsed.path}"})
+                return
+            qs = parse_qs(parsed.query)
+            extra = sorted(key for key in qs if key not in {"watch_id", "name", "session", "project", "now"})
+            if extra:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "ok": False,
+                        "error": "watches remove does not accept client-supplied owner, permissions, or unknown parameters",
+                        "type": "ValueError",
+                    },
+                )
+                return
+            payload: dict[str, Any] = {}
+            if qs.get("watch_id"):
+                payload["watch_id"] = qs["watch_id"][0]
+            if qs.get("name"):
+                payload["name"] = qs["name"][0]
+            if qs.get("session"):
+                payload["session"] = qs["session"][0]
+            if qs.get("project"):
+                payload["project"] = qs["project"][0]
+            if qs.get("now"):
+                try:
+                    payload["now"] = float(qs["now"][0])
+                except ValueError:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "now must be a finite number", "type": "ValueError"},
+                    )
+                    return
+            try:
+                self._send_json(HTTPStatus.OK, app.dispatch_watches_remove(payload))
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+            except Exception as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                )
+
     return LayeredMemoryRequestHandler
 
 
@@ -3183,7 +3407,7 @@ def build_web_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--read-only",
         action="store_true",
-        help="Open the database read-only and reject mutating staging requests",
+        help="Open the database read-only and reject mutating staging and watch requests",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765; pass 0 for random free port)")

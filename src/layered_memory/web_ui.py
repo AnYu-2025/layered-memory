@@ -84,6 +84,17 @@ WORKBENCH_MODULES: tuple[dict[str, Any], ...] = (
             "POST /api/federation/pack",
         ),
     },
+    {
+        "id": "watches",
+        "title": "Watches & Alerts",
+        "routes": (
+            "GET /api/watches",
+            "POST /api/watches",
+            "POST /api/watches/remove",
+            "DELETE /api/watches",
+            "GET /api/watches/evaluate",
+        ),
+    },
 )
 
 CAPABILITIES_ROUTE = "GET /api/workbench/capabilities"

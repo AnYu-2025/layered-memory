@@ -81,6 +81,13 @@ from layered_memory.staging import (
     review_proposal,
 )
 from layered_memory.timeline import build_digest, build_timeline
+from layered_memory.watch import (
+    add_watch,
+    evaluate_watches,
+    list_watches,
+    remove_watch,
+    render_watch_report_markdown,
+)
 
 
 DEFAULT_PERMS = (
@@ -1062,6 +1069,127 @@ def cmd_review_proposal(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _watch_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "watch_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    if ns.now is not None:
+        return stamp(ns.now)
+    return None
+
+
+def _watch_read_only(ns: argparse.Namespace) -> bool:
+    return bool(getattr(ns, "read_only", False) or getattr(ns, "watch_read_only", False))
+
+
+def _watch_service(ns: argparse.Namespace, *, write: bool) -> MemoryService:
+    db_path = Path(ns.db)
+    if not write:
+        if not db_path.is_file():
+            raise ValueError("database does not exist")
+        return MemoryService(db_path, read_only=True)
+    if _watch_read_only(ns):
+        raise PermissionError("server is read-only")
+    return MemoryService(db_path)
+
+
+def _watch_params_from_ns(ns: argparse.Namespace) -> dict[str, Any]:
+    raw = getattr(ns, "params", None)
+    payload: dict[str, Any] = {}
+    if raw:
+        loaded = json.loads(raw)
+        if not isinstance(loaded, dict):
+            raise ValueError("params must be a JSON object")
+        payload.update(loaded)
+    for key in ("query", "kind"):
+        value = getattr(ns, key, None)
+        if value not in (None, ""):
+            payload[key] = value
+    if getattr(ns, "min_hits", None) is not None:
+        payload["min_hits"] = ns.min_hits
+    if getattr(ns, "min_confidence", None) is not None:
+        payload["min_confidence"] = ns.min_confidence
+    if getattr(ns, "within_seconds", None) is not None:
+        payload["within_seconds"] = ns.within_seconds
+    if getattr(ns, "min_count", None) is not None:
+        payload["min_count"] = ns.min_count
+    if getattr(ns, "max_ratio", None) is not None:
+        payload["max_ratio"] = ns.max_ratio
+    return payload
+
+
+def cmd_watch_add(ns: argparse.Namespace) -> int:
+    if _watch_read_only(ns):
+        raise PermissionError("server is read-only")
+    result = add_watch(
+        _watch_service(ns, write=True),
+        _access(ns),
+        ns.name,
+        ns.rule_type,
+        _watch_params_from_ns(ns),
+        severity=getattr(ns, "severity", "warning") or "warning",
+        enabled=not bool(getattr(ns, "disabled", False)),
+        now=_watch_now(ns),
+        surface="cli",
+        actor=str(ns.session),
+    )
+    _print(result)
+    return 0
+
+
+def cmd_watch_list(ns: argparse.Namespace) -> int:
+    items = list_watches(
+        _watch_service(ns, write=False),
+        _access(ns),
+        enabled_only=bool(getattr(ns, "enabled_only", False)),
+        now=_watch_now(ns),
+    )
+    _print({"count": len(items), "watches": items})
+    return 0
+
+
+def cmd_watch_remove(ns: argparse.Namespace) -> int:
+    if _watch_read_only(ns):
+        raise PermissionError("server is read-only")
+    watch_id = getattr(ns, "watch_id", None)
+    name = getattr(ns, "name", None)
+    if not watch_id and not name:
+        raise ValueError("watch-remove requires --watch-id or --name")
+    result = remove_watch(
+        _watch_service(ns, write=True),
+        _access(ns),
+        watch_id=watch_id,
+        name=name,
+        now=_watch_now(ns),
+        surface="cli",
+        actor=str(ns.session),
+    )
+    _print(result)
+    return 0 if result.get("deleted") else 1
+
+
+def cmd_watch_check(ns: argparse.Namespace) -> int:
+    rules = None
+    raw_rules = getattr(ns, "rules", None)
+    if raw_rules:
+        loaded = json.loads(raw_rules)
+        if not isinstance(loaded, list):
+            raise ValueError("rules must be a JSON array")
+        rules = loaded
+    report = evaluate_watches(
+        _watch_service(ns, write=False),
+        _access(ns),
+        now=_watch_now(ns),
+        rules=rules,
+        only_triggered=bool(getattr(ns, "only_triggered", False)),
+    )
+    if bool(getattr(ns, "markdown", False)) and not bool(getattr(ns, "json", False)):
+        print(render_watch_report_markdown(report), end="")
+        return 0
+    _print(report)
+    return 0
+
+
 def cmd_digest(ns: argparse.Namespace) -> int:
     days = getattr(ns, "expiring_days", 7)
     if isinstance(days, bool) or not isinstance(days, int) or days < 0:
@@ -1979,7 +2107,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--read-only",
         action="store_true",
         help=(
-            "Reject mutating staging commands (propose and executed reviews). "
+            "Reject mutating staging and watch commands "
+            "(propose, executed reviews, watch-add, watch-remove). "
             "Must appear before the subcommand."
         ),
     )
@@ -2503,6 +2632,78 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--json", action="store_true", help="Print review JSON (CLI default)")
     review.add_argument("--read-only", dest="staging_read_only", action="store_true")
     review.set_defaults(func=cmd_review_proposal)
+
+    watch_add = sub.add_parser(
+        "watch-add",
+        help=(
+            "Add or upsert a named memory watch. Idempotent by "
+            "(owner, project, session, name); re-adding returns updated=true."
+        ),
+    )
+    watch_add.add_argument("--name", required=True)
+    watch_add.add_argument(
+        "--rule-type",
+        dest="rule_type",
+        required=True,
+        choices=(
+            "query_match",
+            "expiring_soon",
+            "unconfirmed_ratio",
+            "pending_proposals",
+            "secret_hygiene",
+        ),
+    )
+    watch_add.add_argument("--params", default=None, help="JSON object with rule parameters")
+    watch_add.add_argument("--query", default=None)
+    watch_add.add_argument("--kind", default=None)
+    watch_add.add_argument("--min-hits", dest="min_hits", type=int, default=None)
+    watch_add.add_argument("--min-confidence", dest="min_confidence", type=float, default=None)
+    watch_add.add_argument("--within-seconds", dest="within_seconds", type=float, default=None)
+    watch_add.add_argument("--min-count", dest="min_count", type=int, default=None)
+    watch_add.add_argument("--max-ratio", dest="max_ratio", type=float, default=None)
+    watch_add.add_argument(
+        "--severity",
+        default="warning",
+        choices=("info", "warning", "critical"),
+    )
+    watch_add.add_argument("--disabled", action="store_true")
+    watch_add.add_argument("--now", dest="watch_now", type=float, default=None)
+    watch_add.add_argument("--json", action="store_true", help="Print watch JSON (CLI default)")
+    watch_add.add_argument("--read-only", dest="watch_read_only", action="store_true")
+    watch_add.set_defaults(func=cmd_watch_add)
+
+    watch_list = sub.add_parser(
+        "watch-list",
+        help="List Access-scoped watches. Read-only; missing table returns an empty list.",
+    )
+    watch_list.add_argument("--enabled-only", dest="enabled_only", action="store_true")
+    watch_list.add_argument("--now", dest="watch_now", type=float, default=None)
+    watch_list.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    watch_list.add_argument("--read-only", dest="watch_read_only", action="store_true")
+    watch_list.set_defaults(func=cmd_watch_list)
+
+    watch_remove = sub.add_parser(
+        "watch-remove",
+        help="Remove a scoped watch by --watch-id or --name. Missing ids return deleted=false.",
+    )
+    watch_remove.add_argument("--watch-id", dest="watch_id", default=None)
+    watch_remove.add_argument("--name", default=None)
+    watch_remove.add_argument("--now", dest="watch_now", type=float, default=None)
+    watch_remove.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    watch_remove.add_argument("--read-only", dest="watch_read_only", action="store_true")
+    watch_remove.set_defaults(func=cmd_watch_remove)
+
+    watch_check = sub.add_parser(
+        "watch-check",
+        help="Evaluate enabled watches in the caller scope. Strictly read-only.",
+    )
+    watch_check.add_argument("--now", dest="watch_now", type=float, default=None)
+    watch_check.add_argument("--only-triggered", dest="only_triggered", action="store_true")
+    watch_check.add_argument("--rules", default=None, help="Optional JSON array of ad-hoc rules")
+    watch_check.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    watch_check.add_argument("--markdown", action="store_true", help="Print Markdown instead of JSON")
+    watch_check.add_argument("--read-only", dest="watch_read_only", action="store_true")
+    watch_check.set_defaults(func=cmd_watch_check)
 
     confirm = sub.add_parser(
         "confirm",

@@ -69,6 +69,12 @@ from layered_memory.staging import (
     propose_change,
     review_proposal,
 )
+from layered_memory.watch import (
+    add_watch,
+    evaluate_watches,
+    list_watches,
+    remove_watch,
+)
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.mcp_study import (
     STUDY_WRITE_TOOLS,
@@ -117,6 +123,8 @@ WRITE_TOOLS = frozenset({
     "memory_unlink",
     "memory_consolidate_apply",
     "memory_propose",
+    "memory_add_watch",
+    "memory_remove_watch",
 })
 FORBIDDEN_ARG_KEYS = frozenset({
     "owner",
@@ -959,6 +967,62 @@ def tool_definitions() -> list[JsonDict]:
             read_only=True,
         ),
         _tool(
+            "memory_list_watches",
+            "List Access-scoped memory watches. Read-only; missing "
+            "memory_watches returns an empty list. Access and now are server-bound.",
+            {
+                "enabled_only": bool_prop,
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_evaluate_watches",
+            "Evaluate enabled Access-scoped watches and optional ad-hoc rules. "
+            "Read-only; never echoes raw secrets. Access and now are server-bound.",
+            {
+                "only_triggered": bool_prop,
+                "rules": {"type": "array", "items": {"type": "object"}},
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_add_watch",
+            "Add or upsert a named watch in the bound Access scope. "
+            "Re-adding the same name returns updated=true. Access and now are server-bound.",
+            {
+                "name": str_prop,
+                "rule_type": {
+                    "type": "string",
+                    "enum": [
+                        "query_match",
+                        "expiring_soon",
+                        "unconfirmed_ratio",
+                        "pending_proposals",
+                        "secret_hygiene",
+                    ],
+                },
+                "params": {"type": "object"},
+                "severity": {"type": "string", "enum": ["info", "warning", "critical"]},
+                "enabled": bool_prop,
+            },
+            ["name", "rule_type"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_remove_watch",
+            "Remove a scoped watch by watch_id or name. Missing or other-scope "
+            "ids return deleted=false with no metadata leakage. Access and now are server-bound.",
+            {
+                "watch_id": str_prop,
+                "name": str_prop,
+            },
+            [],
+            read_only=False,
+            destructive=True,
+        ),
+        _tool(
             "memory_audit_events",
             "List owner-scoped tamper-evident audit events for the bound Access. "
             "Never returns memory text and cannot override owner.",
@@ -1226,6 +1290,10 @@ class McpMemoryServer:
             "memory_federated_sources": McpMemoryServer._tool_federated_sources,
             "memory_federated_recall": McpMemoryServer._tool_federated_recall,
             "memory_federated_pack": McpMemoryServer._tool_federated_pack,
+            "memory_list_watches": McpMemoryServer._tool_list_watches,
+            "memory_evaluate_watches": McpMemoryServer._tool_evaluate_watches,
+            "memory_add_watch": McpMemoryServer._tool_add_watch,
+            "memory_remove_watch": McpMemoryServer._tool_remove_watch,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -2373,6 +2441,72 @@ class McpMemoryServer:
             now=self._now(),
             sanitize_paths=True,
             source_filter=self._federation_source_filter(args),
+        )
+
+    def _tool_list_watches(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"enabled_only"}))
+        items = list_watches(
+            self.service,
+            self.access,
+            enabled_only=_as_bool(args, "enabled_only", default=False),
+            now=self._now(),
+        )
+        return {"count": len(items), "watches": items}
+
+    def _tool_evaluate_watches(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"only_triggered", "rules"}))
+        rules = args.get("rules")
+        if rules is not None and not isinstance(rules, list):
+            raise ValueError("rules must be a list")
+        return evaluate_watches(
+            self.service,
+            self.access,
+            now=self._now(),
+            rules=rules,
+            only_triggered=_as_bool(args, "only_triggered", default=False),
+        )
+
+    def _tool_add_watch(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({"name", "rule_type", "params", "severity", "enabled"}),
+        )
+        name = _as_str(args, "name", required=True, max_bytes=128)
+        rule_type = _as_str(args, "rule_type", required=True, max_bytes=32)
+        params = args.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        severity = _as_str(args, "severity", required=False, max_bytes=16)
+        enabled = _as_bool(args, "enabled", default=True)
+        assert name is not None
+        assert rule_type is not None
+        return add_watch(
+            self.service,
+            self.access,
+            name,
+            rule_type,
+            params,
+            severity="warning" if severity is None else severity,
+            enabled=enabled,
+            now=self._now(),
+            surface="mcp",
+            actor=self.access.session,
+        )
+
+    def _tool_remove_watch(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"watch_id", "name"}))
+        watch_id = _as_str(args, "watch_id", required=False, max_bytes=128)
+        name = _as_str(args, "name", required=False, max_bytes=128)
+        return remove_watch(
+            self.service,
+            self.access,
+            watch_id=watch_id,
+            name=name,
+            now=self._now(),
+            surface="mcp",
+            actor=self.access.session,
         )
 
     def _tool_federated_pack(self, args: Mapping[str, Any]) -> JsonDict:
