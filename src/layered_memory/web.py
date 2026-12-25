@@ -43,6 +43,7 @@ import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -63,6 +64,13 @@ from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_tex
 from layered_memory.packer import pack_context
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.explain import explain_recall, why_not
+from layered_memory.federation import (
+    FederatedSource,
+    federated_pack,
+    federated_recall,
+    list_federated_sources,
+    parse_source_specs,
+)
 from layered_memory.staging import (
     StagingError,
     batch_review_proposals,
@@ -127,6 +135,20 @@ def format_listen_url(actual_host: str, actual_port: int) -> str:
         else:
             display = f"[{norm}]" if isinstance(ip_obj, ipaddress.IPv6Address) else norm
     return f"http://{display}:{int(actual_port)}/"
+
+
+def create_server(
+    db_path: Path | str,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    federated_sources: list[str] | tuple[FederatedSource, ...] | None = None,
+    **kwargs: Any,
+) -> tuple[MemoryWebApp, ThreadingHTTPServer]:
+    """Build a MemoryWebApp and bound HTTP server, including optional federation sources."""
+    app = MemoryWebApp(db_path, federated_sources=federated_sources, **kwargs)
+    server = make_http_server(host, port, make_handler(app))
+    return app, server
 
 
 def make_http_server(
@@ -308,6 +330,7 @@ class MemoryWebApp:
         request_timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
         snapshots_dir: Path | str | None = None,
         read_only: bool = False,
+        federated_sources: tuple[FederatedSource, ...] | list[FederatedSource] | list[str] | None = None,
     ) -> None:
         self.db_path = Path(db_path).resolve()
         self.owner = owner.strip()
@@ -334,6 +357,16 @@ class MemoryWebApp:
         self._lock = threading.RLock()
         self.read_only = bool(read_only)
         self.service = MemoryService(self.db_path, read_only=self.read_only)
+        parsed_sources: list[FederatedSource] = []
+        if federated_sources:
+            for item in federated_sources:
+                if isinstance(item, FederatedSource):
+                    parsed_sources.append(item)
+                elif isinstance(item, str):
+                    parsed_sources.extend(parse_source_specs([item]))
+                else:
+                    raise ValueError("federated_sources must be alias=path specs or FederatedSource values")
+        self.federated_sources = tuple(parsed_sources)
         self.graph = MemoryGraph(self.service)
         self.audit = AuditLog(self.service)
         self.consolidate = ConsolidationAdvisor(self.service)
@@ -646,6 +679,9 @@ class MemoryWebApp:
                 packed_payload = packed.to_dict()
                 json.dumps(packed_payload, ensure_ascii=False, allow_nan=False)
                 return {"ok": True, "dropped_permissions": dropped, **packed_payload}
+
+            if path == "/api/federation/pack":
+                return self._dispatch_federation_pack(payload)
 
             if path == "/api/decay":
                 at = _opt_float(payload.get("now"))
@@ -1879,6 +1915,200 @@ class MemoryWebApp:
             json.dumps(result, ensure_ascii=False, allow_nan=False)
             return {"ok": True, "dropped_permissions": dropped, **result}
 
+    def _federation_blocked_keys(self, payload: Mapping[str, Any] | dict[str, list[str]]) -> list[str]:
+        blocked_names = {
+            "owner",
+            "permissions",
+            "db",
+            "access",
+            "path",
+            "file",
+            "filename",
+            "filepath",
+            "db_path",
+            "source_path",
+        }
+        return sorted(key for key in payload if key in blocked_names)
+
+    def _parse_source_filter(self, raw: Any) -> list[str] | None:
+        if raw in (None, "", []):
+            return None
+        if isinstance(raw, str):
+            aliases = [part.strip() for part in raw.split(",") if part.strip()]
+        elif isinstance(raw, list):
+            aliases = []
+            for item in raw:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("sources must be a list of configured aliases")
+                aliases.append(item.strip())
+        else:
+            raise ValueError("sources must be a comma-separated alias list")
+        if not aliases:
+            raise ValueError("sources must name at least one configured alias")
+        allowed = {source.alias for source in self.federated_sources}
+        allowed.add("primary")
+        unknown = [alias for alias in aliases if alias not in allowed]
+        if unknown:
+            raise ValueError("unknown federated source alias: " + ", ".join(unknown))
+        return aliases
+
+    def dispatch_federation_sources(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """List configured federation aliases. Never returns host filesystem paths."""
+        with self._lock:
+            extra = sorted(key for key in query if key not in {"include_primary"})
+            blocked = self._federation_blocked_keys(query)
+            if extra or blocked:
+                raise ValueError(
+                    "federation sources does not accept client-supplied owner, permissions, paths, or unknown parameters"
+                )
+            include_primary = True
+            raw = (query.get("include_primary") or ["1"])[0]
+            if str(raw).lower() in {"0", "false", "no"}:
+                include_primary = False
+            elif str(raw).lower() not in {"", "1", "true", "yes"}:
+                raise ValueError("include_primary must be a boolean")
+            result = list_federated_sources(
+                self.federated_sources,
+                primary_path=self.db_path,
+                include_primary=include_primary,
+                sanitize_paths=True,
+            )
+            json.dumps(result, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, **result}
+
+    def dispatch_federation_recall(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only federated recall. Query clocks never mutate current_now."""
+        with self._lock:
+            allowed = {
+                "session",
+                "project",
+                "now",
+                "query",
+                "q",
+                "limit",
+                "fusion",
+                "dedup",
+                "strict",
+                "include_primary",
+                "sources",
+            }
+            extra = sorted(key for key in query if key not in allowed)
+            blocked = self._federation_blocked_keys(query)
+            if extra or blocked:
+                raise ValueError(
+                    "federation recall does not accept client-supplied owner, permissions, paths, or unknown parameters"
+                )
+            query_text = self._explain_query_first(query, "query", "q")
+            if query_text in (None, ""):
+                raise ValueError("query is required")
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+            at = self.current_now if now_val is None else now_val
+            sources_raw = self._explain_query_first(query, "sources")
+            result = federated_recall(
+                self.db_path,
+                access,
+                str(query_text),
+                self.federated_sources,
+                include_primary=self._explain_query_bool(query, "include_primary", True),
+                limit=self._explain_query_int(query, "limit", 10, lower=1, upper=50),
+                fusion=str(self._explain_query_first(query, "fusion") or "rrf"),
+                dedup=self._explain_query_bool(query, "dedup", True),
+                strict=self._explain_query_bool(query, "strict", False),
+                now=at,
+                sanitize_paths=True,
+                source_filter=self._parse_source_filter(sources_raw),
+            )
+            json.dumps(result, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **result}
+
+    def _dispatch_federation_pack(self, payload: dict[str, Any]) -> dict[str, Any]:
+        blocked = self._federation_blocked_keys(payload)
+        if blocked:
+            raise ValueError(
+                "federation pack cannot override server Access or accept file paths: "
+                + ", ".join(blocked)
+            )
+        allowed = {
+            "session",
+            "project",
+            "now",
+            "query",
+            "budget_tokens",
+            "format",
+            "fusion",
+            "dedup",
+            "strict",
+            "include_primary",
+            "sources",
+            "limit",
+            "active_permissions",
+        }
+        extra = sorted(key for key in payload if key not in allowed)
+        if extra:
+            raise ValueError(
+                "federation pack does not accept unknown parameters: " + ", ".join(extra)
+            )
+        query = payload.get("query", "")
+        if query is None:
+            query = ""
+        if not isinstance(query, str) or query == "":
+            raise ValueError("query is required")
+        budget_raw = payload.get("budget_tokens", 800)
+        if isinstance(budget_raw, bool) or not isinstance(budget_raw, int):
+            raise ValueError("budget_tokens must be an integer")
+        fmt = payload.get("format", "markdown")
+        if not isinstance(fmt, str):
+            raise ValueError("format must be markdown, xml, or json")
+        fusion = payload.get("fusion", "rrf")
+        if not isinstance(fusion, str):
+            raise ValueError("fusion must be rrf or weighted")
+        dedup = payload.get("dedup", True)
+        if not isinstance(dedup, bool):
+            raise ValueError("dedup must be a boolean")
+        strict = payload.get("strict", False)
+        if not isinstance(strict, bool):
+            raise ValueError("strict must be a boolean")
+        include_primary = payload.get("include_primary", True)
+        if not isinstance(include_primary, bool):
+            raise ValueError("include_primary must be a boolean")
+        limit_raw = payload.get("limit", 10)
+        if isinstance(limit_raw, bool) or not isinstance(limit_raw, int):
+            raise ValueError("limit must be an integer")
+        now_override = _opt_float(payload.get("now"))
+        if now_override is not None and not math.isfinite(now_override):
+            raise ValueError("now must be a finite number")
+        access, dropped = self.resolve_access(payload)
+        pack_now = self.current_now if now_override is None else now_override
+        packed = federated_pack(
+            self.db_path,
+            access,
+            query,
+            self.federated_sources,
+            include_primary=include_primary,
+            limit=limit_raw,
+            fusion=fusion,
+            dedup=dedup,
+            strict=strict,
+            now=pack_now,
+            budget_tokens=budget_raw,
+            format=fmt,
+            sanitize_paths=True,
+            source_filter=self._parse_source_filter(payload.get("sources")),
+        )
+        json.dumps(packed, ensure_ascii=False, allow_nan=False)
+        return {"ok": True, "dropped_permissions": dropped, **packed}
+
     def dispatch_staging_proposals(self, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated read-only proposal listing. Query clocks never mutate current_now."""
         with self._lock:
@@ -2717,6 +2947,33 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
                 return
+            if parsed.path in {"/api/federation/sources", "/api/federation/recall"}:
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    if parsed.path == "/api/federation/sources":
+                        self._send_json(HTTPStatus.OK, app.dispatch_federation_sources(qs))
+                    else:
+                        self._send_json(HTTPStatus.OK, app.dispatch_federation_recall(qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
             if parsed.path == "/api/timeline":
                 origin_err = self._check_origin_and_fetch_site()
                 if origin_err is not None:
@@ -2952,6 +3209,12 @@ def build_web_parser() -> argparse.ArgumentParser:
         default=None,
         help="Directory for verified snapshot bundles (default: <db_parent>/snapshots; must stay under the DB parent)",
     )
+    parser.add_argument(
+        "--federated-source",
+        action="append",
+        default=[],
+        help="Read-only secondary source as alias=path or alias=path:weight (repeatable)",
+    )
     return parser
 
 
@@ -2993,6 +3256,7 @@ def main(argv: list[str] | None = None) -> int:
             allowed_hosts=allowed_hosts,
             snapshots_dir=args.snapshots_dir,
             read_only=bool(args.read_only),
+            federated_sources=list(args.federated_source),
         )
         if args.seed_demo:
             app.run_scenarios("l1_search", target="live")

@@ -244,7 +244,7 @@ else:
 
 本库不以在线基准为主，而以**可复现表征测试**锁定语义。当前验证范围如下。
 
-- 单元测试 **508** 项全部通过（`unittest discover -s tests`）；
+- 单元测试 **518** 项全部通过（`unittest discover -s tests`）；
 - `bash scripts/check_morning.sh` → **MORNING CHECKS OK**（含 examples、packaging 冒烟）；
 - 公开 CI：`.github/workflows/ci.yml` → `scripts/ci.sh`（Python 3.10–3.13；不依赖 morning snapshot）；
 - 覆盖率（历史报告）：`service.py` ≈ 99%（残留主要为 decay stage-60 单线程不可达 `break`），`batch.py` / `cli.py` ≈ 100%。

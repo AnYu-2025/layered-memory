@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试与受保护记忆暂存审阅等表征测试。全量 **508** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅与只读多库联邦召回等表征测试。全量 **518** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`timeline`、`digest`、`policy`（含 `check` / `scan`）、`handoff`（含 `export` / `verify` / `import`）、`explain-recall`、`why-not`、`propose`、`proposals`、`review-proposal`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`federated-recall`、`federated-pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`timeline`、`digest`、`policy`（含 `check` / `scan`）、`handoff`（含 `export` / `verify` / `import`）、`explain-recall`、`why-not`、`propose`、`proposals`、`review-proposal`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -210,9 +210,22 @@ layered-memory --db memory.db --owner u --session s --project p review-proposal 
 
 本地控制台提供需鉴权的只读 `GET /api/staging/proposals`、`POST /api/staging/propose` 与 `POST /api/staging/review`（默认 dry-run；JSON `allow_nan=False`）。`--read-only` 拒绝 propose 与执行审阅（403）。MCP 工具为只读 `memory_list_proposals`、写工具 `memory_propose`，以及默认 dry-run 的 `memory_review_proposal`（`dry_run=false` 时 `--read-only` 拒绝）。客户端不能覆盖 `owner` / permissions / `now`。`doctor` 在表不存在时报告 pending=0 且不建表。
 
+### 只读多库联邦召回与打包
+
+`src/layered_memory/federation.py` 以只读方式打开主库与预注册副库（SQLite `mode=ro`），缺失文件永不创建。`federated-recall` 支持 `rrf` / `weighted` 融合、确定性并列打破与跨源近重复折叠；`federated-pack` 复用 token 估算并保证 `used_tokens <= budget_tokens`，每条结果带来源别名。Web/MCP 只接受启动时 `--federated-source alias=path[:weight]` 注册的别名，拒绝原始路径且响应不回显主机路径。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p federated-recall \
+  --query '猪脚饭' --source archive=/data/archive.db:1.5 --json
+layered-memory --db memory.db --owner u --session s --project p federated-pack \
+  --query '猪脚饭' --source archive=/data/archive.db --budget-tokens 800 --format markdown
+```
+
+本地控制台提供需鉴权的只读 `GET /api/federation/sources`、`GET /api/federation/recall` 与 `POST /api/federation/pack`。MCP 工具为只读 `memory_federated_sources` / `memory_federated_recall` / `memory_federated_pack`（`--read-only` 可用）。客户端不能覆盖 `owner` / permissions / `now`，也不能传入原始路径。
+
 ### 本地 Web 工作台
 
-可选 `layered-memory-web` 单页控制台在保留原有 remember / recall / confirm / forget / scopes / search 验收功能的同时，提供离线工作台标签页：Overview & Health（`GET /api/health/doctor`、`GET /api/audit/verify`）、Context Packer（`POST /api/pack`）、Timeline & Digest（`GET /api/timeline`、`GET /api/digest`）、Policy & Secret Scan（`POST /api/policy/check`、`POST /api/policy/scan`）、Graph & Consolidate（`GET /api/graph/recall`、`GET /api/graph/neighbors`、只读 `GET /api/consolidate/plan`）、Handoff & Export（`POST /api/handoff/export`、`POST /api/handoff/verify`、`GET /api/export/markdown`）、Staging & Review（`GET /api/staging/proposals`、`POST /api/staging/propose`、`POST /api/staging/review`）。页面零 CDN / 外部字体 / 外部脚本，动态内容经 `textContent` / `document.createElement` 渲染。只读 `GET /api/workbench/capabilities` 需操作者令牌，不访问数据库，JSON `allow_nan=False`，返回已启用模块与路由清单。
+可选 `layered-memory-web` 单页控制台在保留原有 remember / recall / confirm / forget / scopes / search 验收功能的同时，提供离线工作台标签页：Overview & Health（`GET /api/health/doctor`、`GET /api/audit/verify`）、Context Packer（`POST /api/pack`）、Timeline & Digest（`GET /api/timeline`、`GET /api/digest`）、Policy & Secret Scan（`POST /api/policy/check`、`POST /api/policy/scan`）、Graph & Consolidate（`GET /api/graph/recall`、`GET /api/graph/neighbors`、只读 `GET /api/consolidate/plan`）、Handoff & Export（`POST /api/handoff/export`、`POST /api/handoff/verify`、`GET /api/export/markdown`）、Staging & Review（`GET /api/staging/proposals`、`POST /api/staging/propose`、`POST /api/staging/review`）、Federation（`GET /api/federation/sources`、`GET /api/federation/recall`、`POST /api/federation/pack`）。页面零 CDN / 外部字体 / 外部脚本，动态内容经 `textContent` / `document.createElement` 渲染。只读 `GET /api/workbench/capabilities` 需操作者令牌，不访问数据库，JSON `allow_nan=False`，返回已启用模块与路由清单。
 
 ### 可验证快照包与原子恢复
 

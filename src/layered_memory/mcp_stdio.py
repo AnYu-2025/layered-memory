@@ -54,6 +54,13 @@ from layered_memory.policy import DEFAULT_MAX_BYTES as POLICY_MAX_BYTES
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.snapshots import snapshot_readiness
 from layered_memory.explain import explain_recall, why_not
+from layered_memory.federation import (
+    FederatedSource,
+    federated_pack,
+    federated_recall,
+    list_federated_sources,
+    parse_source_specs,
+)
 from layered_memory.staging import (
     StagingError,
     batch_review_proposals,
@@ -908,6 +915,50 @@ def tool_definitions() -> list[JsonDict]:
             read_only=False,
         ),
         _tool(
+            "memory_federated_sources",
+            "List pre-registered federated source aliases and weights. "
+            "Read-only; never returns host filesystem paths. Access and now are server-bound.",
+            {
+                "include_primary": bool_prop,
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_federated_recall",
+            "Recall L1 summaries across the bound DB and pre-registered federated "
+            "sources. Read-only; aliases only, never raw paths. Access and now are server-bound.",
+            {
+                "query": str_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "fusion": {"type": "string", "enum": ["rrf", "weighted"]},
+                "dedup": bool_prop,
+                "strict": bool_prop,
+                "include_primary": bool_prop,
+                "sources": {"type": "array", "items": {"type": "string"}},
+            },
+            ["query"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_federated_pack",
+            "Pack federated L1 summaries under a token budget with source attribution. "
+            "Read-only; aliases only, never raw paths. Access and now are server-bound.",
+            {
+                "query": str_prop,
+                "budget_tokens": {"type": "integer", "minimum": 32, "maximum": 1000000},
+                "format": {"type": "string", "enum": ["markdown", "xml", "json"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "fusion": {"type": "string", "enum": ["rrf", "weighted"]},
+                "dedup": bool_prop,
+                "strict": bool_prop,
+                "include_primary": bool_prop,
+                "sources": {"type": "array", "items": {"type": "string"}},
+            },
+            ["query"],
+            read_only=True,
+        ),
+        _tool(
             "memory_audit_events",
             "List owner-scoped tamper-evident audit events for the bound Access. "
             "Never returns memory text and cannot override owner.",
@@ -976,6 +1027,7 @@ class ServerConfig:
     now: float | None = None
     enable_study: bool = False
     course: str | None = None
+    federated_sources: tuple[FederatedSource, ...] = ()
 
 
 class StdioFramer:
@@ -1171,6 +1223,9 @@ class McpMemoryServer:
             "memory_list_proposals": McpMemoryServer._tool_list_proposals,
             "memory_propose": McpMemoryServer._tool_propose,
             "memory_review_proposal": McpMemoryServer._tool_review_proposal,
+            "memory_federated_sources": McpMemoryServer._tool_federated_sources,
+            "memory_federated_recall": McpMemoryServer._tool_federated_recall,
+            "memory_federated_pack": McpMemoryServer._tool_federated_pack,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -2248,6 +2303,117 @@ class McpMemoryServer:
             exclude_superseded=_as_bool(args, "exclude_superseded", default=False),
         )
 
+    def _reject_federation_paths(self, args: Mapping[str, Any]) -> None:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "filename", "filepath", "db_path", "source_path", "source"}
+        )
+        if blocked:
+            raise ValueError(
+                "federated tools accept pre-registered aliases only: " + ", ".join(blocked)
+            )
+
+    def _federation_source_filter(self, args: Mapping[str, Any]) -> list[str] | None:
+        raw = args.get("sources")
+        if raw in (None, []):
+            return None
+        if not isinstance(raw, list):
+            raise ValueError("sources must be a list of configured aliases")
+        aliases: list[str] = []
+        allowed = {source.alias for source in self.config.federated_sources}
+        allowed.add("primary")
+        for item in raw:
+            if not isinstance(item, str) or not item:
+                raise ValueError("sources must be a list of configured aliases")
+            if item not in allowed:
+                raise ValueError(f"unknown federated source alias: {item}")
+            aliases.append(item)
+        if not aliases:
+            raise ValueError("sources must name at least one configured alias")
+        return aliases
+
+    def _tool_federated_sources(self, args: Mapping[str, Any]) -> JsonDict:
+        self._reject_federation_paths(args)
+        _reject_unknown(args, frozenset({"include_primary"}))
+        return list_federated_sources(
+            self.config.federated_sources,
+            primary_path=self.config.db,
+            include_primary=_as_bool(args, "include_primary", default=True),
+            sanitize_paths=True,
+        )
+
+    def _tool_federated_recall(self, args: Mapping[str, Any]) -> JsonDict:
+        self._reject_federation_paths(args)
+        _reject_unknown(
+            args,
+            frozenset({
+                "query",
+                "limit",
+                "fusion",
+                "dedup",
+                "strict",
+                "include_primary",
+                "sources",
+            }),
+        )
+        query = _as_raw_str(args, "query", required=True, max_bytes=4096)
+        assert query is not None
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        fusion = _as_str(args, "fusion", required=False, max_bytes=16)
+        return federated_recall(
+            self.config.db,
+            self.access,
+            query,
+            self.config.federated_sources,
+            include_primary=_as_bool(args, "include_primary", default=True),
+            limit=10 if limit is None else limit,
+            fusion="rrf" if fusion is None else fusion,
+            dedup=_as_bool(args, "dedup", default=True),
+            strict=_as_bool(args, "strict", default=False),
+            now=self._now(),
+            sanitize_paths=True,
+            source_filter=self._federation_source_filter(args),
+        )
+
+    def _tool_federated_pack(self, args: Mapping[str, Any]) -> JsonDict:
+        self._reject_federation_paths(args)
+        _reject_unknown(
+            args,
+            frozenset({
+                "query",
+                "budget_tokens",
+                "format",
+                "limit",
+                "fusion",
+                "dedup",
+                "strict",
+                "include_primary",
+                "sources",
+            }),
+        )
+        query = _as_raw_str(args, "query", required=True, max_bytes=4096)
+        assert query is not None
+        budget = _as_int(args, "budget_tokens", required=False, lower=32, upper=1_000_000)
+        fmt = _as_str(args, "format", required=False, max_bytes=16)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        fusion = _as_str(args, "fusion", required=False, max_bytes=16)
+        return federated_pack(
+            self.config.db,
+            self.access,
+            query,
+            self.config.federated_sources,
+            include_primary=_as_bool(args, "include_primary", default=True),
+            limit=10 if limit is None else limit,
+            fusion="rrf" if fusion is None else fusion,
+            dedup=_as_bool(args, "dedup", default=True),
+            strict=_as_bool(args, "strict", default=False),
+            now=self._now(),
+            budget_tokens=800 if budget is None else budget,
+            format="markdown" if fmt is None else fmt,
+            sanitize_paths=True,
+            source_filter=self._federation_source_filter(args),
+        )
+
     def _tool_timeline(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(args, frozenset({"since", "until", "bucket", "limit"}))
         since = _as_float(args, "since", required=False)
@@ -2703,6 +2869,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print package version and exit",
     )
+    parser.add_argument(
+        "--federated-source",
+        action="append",
+        default=[],
+        help="Read-only secondary source as alias=path or alias=path:weight (repeatable)",
+    )
     return parser
 
 
@@ -2745,6 +2917,7 @@ def config_from_args(ns: argparse.Namespace) -> ServerConfig:
         now=now,
         enable_study=enable_study,
         course=course,
+        federated_sources=parse_source_specs(list(getattr(ns, "federated_source", []) or [])),
     )
 
 
@@ -2786,6 +2959,8 @@ def client_server_args(ns: argparse.Namespace) -> list[str]:
     course = getattr(ns, "course", None)
     if course:
         args.extend(["--course", str(course)])
+    for spec in getattr(ns, "federated_source", []) or []:
+        args.extend(["--federated-source", str(spec)])
     return args
 
 

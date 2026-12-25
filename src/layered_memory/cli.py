@@ -66,6 +66,12 @@ from layered_memory.policy import (
     scan_payload,
 )
 from layered_memory.explain import explain_recall, render_explain_markdown, why_not
+from layered_memory.federation import (
+    federated_pack,
+    federated_recall,
+    parse_source_specs,
+    render_federated_markdown,
+)
 from layered_memory.staging import (
     StagingError,
     batch_review_proposals,
@@ -402,6 +408,70 @@ def cmd_graph_recall(ns: argparse.Namespace) -> int:
         now=ns.now,
     )
     _print(result)
+    return 0
+
+
+def _federation_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "federation_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    if ns.now is not None:
+        return stamp(ns.now)
+    return None
+
+
+def _federation_sources(ns: argparse.Namespace) -> tuple[Any, ...]:
+    specs = list(getattr(ns, "source", None) or [])
+    return parse_source_specs(specs)
+
+
+def cmd_federated_recall(ns: argparse.Namespace) -> int:
+    report = federated_recall(
+        Path(ns.db),
+        _access(ns),
+        ns.query,
+        _federation_sources(ns),
+        include_primary=bool(ns.include_primary),
+        limit=ns.limit,
+        fusion=ns.fusion,
+        dedup=not bool(ns.no_dedup),
+        strict=bool(ns.strict),
+        now=_federation_now(ns),
+        sanitize_paths=True,
+    )
+    if bool(getattr(ns, "markdown", False)) and not bool(getattr(ns, "json", False)):
+        markdown = render_federated_markdown(report)
+        sys.stdout.write(markdown)
+        if markdown and not markdown.endswith("\n"):
+            sys.stdout.write("\n")
+        return 0
+    _print(report)
+    return 0
+
+
+def cmd_federated_pack(ns: argparse.Namespace) -> int:
+    packed = federated_pack(
+        Path(ns.db),
+        _access(ns),
+        ns.query,
+        _federation_sources(ns),
+        include_primary=bool(getattr(ns, "include_primary", True)),
+        limit=getattr(ns, "limit", 10),
+        fusion=ns.fusion,
+        dedup=not bool(ns.no_dedup),
+        strict=bool(ns.strict),
+        now=_federation_now(ns),
+        budget_tokens=ns.budget_tokens,
+        format=ns.format,
+        sanitize_paths=True,
+    )
+    if ns.json:
+        json.dump(packed, sys.stdout, ensure_ascii=False, indent=2, allow_nan=False)
+        sys.stdout.write("\n")
+    else:
+        sys.stdout.write(packed["rendered"])
+        if packed["rendered"] and not packed["rendered"].endswith("\n"):
+            sys.stdout.write("\n")
     return 0
 
 
@@ -2099,6 +2169,58 @@ def build_parser() -> argparse.ArgumentParser:
     pack.add_argument("--limit", type=int, default=50)
     pack.add_argument("--json", action="store_true", help="Print PackedContext.to_dict() JSON")
     pack.set_defaults(func=cmd_pack)
+
+    def _add_federation_flags(parser: argparse.ArgumentParser, *, pack_mode: bool) -> None:
+        parser.add_argument(
+            "--source",
+            action="append",
+            default=[],
+            help="Secondary source as alias=path or alias=path:weight (repeatable)",
+        )
+        parser.add_argument("--query", required=True)
+        parser.add_argument(
+            "--include-primary",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help="Include the bound --db as alias primary (default: true)",
+        )
+        parser.add_argument("--limit", type=int, default=10)
+        parser.add_argument("--fusion", default="rrf", choices=("rrf", "weighted"))
+        parser.add_argument("--no-dedup", action="store_true")
+        parser.add_argument("--strict", action="store_true")
+        parser.add_argument("--now", dest="federation_now", type=float, default=None)
+        parser.add_argument(
+            "--read-only",
+            action="store_true",
+            help="Accepted for operator scripts; federation always opens every DB read-only",
+        )
+        if pack_mode:
+            parser.add_argument("--budget-tokens", type=int, default=800)
+            parser.add_argument("--format", default="markdown", choices=("markdown", "xml", "json"))
+            parser.add_argument("--json", action="store_true", help="Print federated pack JSON")
+        else:
+            parser.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+            parser.add_argument("--markdown", action="store_true", help="Print Markdown instead of JSON")
+
+    federated_recall_cmd = sub.add_parser(
+        "federated-recall",
+        help=(
+            "Recall L1 summaries across the primary DB and read-only secondary sources. "
+            "Never returns field values or writes any database."
+        ),
+    )
+    _add_federation_flags(federated_recall_cmd, pack_mode=False)
+    federated_recall_cmd.set_defaults(func=cmd_federated_recall)
+
+    federated_pack_cmd = sub.add_parser(
+        "federated-pack",
+        help=(
+            "Pack federated L1 summaries under a token budget with source attribution. "
+            "Read-only; never returns field values."
+        ),
+    )
+    _add_federation_flags(federated_pack_cmd, pack_mode=True)
+    federated_pack_cmd.set_defaults(func=cmd_federated_pack)
 
     consolidate = sub.add_parser(
         "consolidate",
