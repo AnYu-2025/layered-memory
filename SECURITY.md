@@ -82,6 +82,15 @@ security controls as `layered_memory.web`:
   validates glossary term schemas strictly and enforces a `record`-only
   allowlist matching the target course scope (rejecting `forget`, `confirm`,
   `erase_text`, `permission`, and scope escalation).
+- `layered_memory.study_relay` (`export_delta_packet` / `apply_delta_packet` /
+  `export_course_markdown`) excludes `scope='user'` rows from project exports,
+  never exports permission-gated fields or `reflection`, enforces canonical
+  SHA-256 verification (`hmac.compare_digest`) + idempotent `packet_id` replay +
+  the same `record`-only allowlist, and guards `FileRelayTransport` against
+  path traversal and symlink escapes.
+- `layered_memory.study_eval` (`layered-memory-eval` and `/api/study/eval/smoke`)
+  executes strictly inside isolated temporary directories and labels built-in
+  smoke runs as `synthetic_smoke` (never presented as real user study data).
 
 ## Reporting
 

@@ -58,7 +58,7 @@ class NaiveFlatRagBaseline:
                 overlap = len(q_toks & d_toks)
                 score = overlap / len(q_toks)
             if score > 0.0:
-                scored.append((score, -idx, doc))
+                scored.append((score, idx, doc))
         scored.sort(key=lambda item: (-item[0], item[1]))
         return [item[2] for item in scored[: max(1, limit)]]
 
@@ -367,11 +367,16 @@ def run_controlled_eval(corpus: dict[str, Any] | None = None) -> dict[str, Any]:
         }
         p5_base_scores: list[float] = []
         p5_sl_scores: list[float] = []
+        # Precision@5 = TP / len(returned[:5]) (standard precision; zero when empty).
         for q in data["cross_course_queries"]:
             b5 = baseline.search(str(q), limit=5)
-            p5_base_scores.append(sum(1 for h in b5 if h["course_id"] == target_course) / 5.0)
+            p5_base_scores.append(
+                (sum(1 for h in b5 if h["course_id"] == target_course) / len(b5)) if b5 else 0.0
+            )
             s5 = study.glossary.hybrid_search(svc, acc, str(q), limit=5, now=t0).hits
-            p5_sl_scores.append(sum(1 for h in s5 if h.hit.memory_id in tc_ids) / 5.0)
+            p5_sl_scores.append(
+                (sum(1 for h in s5 if h.hit.memory_id in tc_ids) / len(s5)) if s5 else 0.0
+            )
 
         # Group D: Prompt token reduction before vs after 90-day decay
         dec_course = f"{target_course}-DECAY"

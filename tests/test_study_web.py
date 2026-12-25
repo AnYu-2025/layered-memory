@@ -417,6 +417,91 @@ class StudyWebServerTest(unittest.TestCase):
         )
         self.assertEqual(st_bad_alias, 400)
 
+    def test_delta_relay_markdown_and_tamper_rejection_endpoints(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        # Export delta packet
+        st_exp, _, exp_res = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-export",
+            headers=h,
+            body=json.dumps({"source_device": "phone-qa", "packet_id": "pkt-web-1"}).encode("utf-8"),
+        )
+        self.assertEqual(st_exp, 200)
+        assert isinstance(exp_res, dict)
+        packet = exp_res["result"]
+        self.assertEqual(packet["format"], "studyledger.delta.v1")
+        self.assertNotIn("trap", json.dumps(packet, ensure_ascii=False))
+
+        # Tampered packet rejected with 400
+        tampered = json.loads(json.dumps(packet))
+        tampered["import_ops"][0]["summary"] = "tampered summary"
+        st_bad, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-import",
+            headers=h,
+            body=json.dumps({"packet": tampered}).encode("utf-8"),
+        )
+        self.assertEqual(st_bad, 400)
+
+        # Valid delta import succeeds and second call is idempotent
+        st_imp1, _, imp1 = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-import",
+            headers=h,
+            body=json.dumps({"packet": packet}).encode("utf-8"),
+        )
+        self.assertEqual(st_imp1, 200)
+        assert isinstance(imp1, dict)
+        self.assertFalse(imp1["result"]["already_applied"])
+
+        st_imp2, _, imp2 = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-import",
+            headers=h,
+            body=json.dumps({"packet": packet}).encode("utf-8"),
+        )
+        self.assertEqual(st_imp2, 200)
+        assert isinstance(imp2, dict)
+        self.assertTrue(imp2["result"]["already_applied"])
+
+        # Markdown export excludes sensitive reflection
+        st_md, _, md_res = self._req(
+            port,
+            "POST",
+            "/api/study/relay/markdown",
+            headers=h,
+            body=json.dumps({"permanent_only": False}).encode("utf-8"),
+        )
+        self.assertEqual(st_md, 200)
+        assert isinstance(md_res, dict)
+        self.assertNotIn("trap", md_res["result"]["markdown"])
+        self.assertIn("[演示数据]", md_res["result"]["markdown"])
+
+    def test_eval_smoke_endpoint_is_isolated_from_live_db(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        _, _, before_state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(before_state, dict)
+        before_count = len(before_state["cards"])
+
+        st_ev, _, ev_res = self._req(port, "POST", "/api/study/eval/smoke", headers=h, body=b"{}")
+        self.assertEqual(st_ev, 200)
+        assert isinstance(ev_res, dict)
+        report = ev_res["result"]["report"]
+        self.assertEqual(report["corpus_origin"], "synthetic_smoke")
+        self.assertIn("SYNTHETIC SMOKE", report["honesty_notice"])
+
+        _, _, after_state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(after_state, dict)
+        self.assertEqual(len(after_state["cards"]), before_count)
+
 
 if __name__ == "__main__":
     unittest.main()

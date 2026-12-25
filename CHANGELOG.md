@@ -2,6 +2,16 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
+## StudyLedger delta relay & reproducible eval harness (0.4.2)
+
+Additive sidecar modules, CLI, and UI integration only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Added
+- `src/layered_memory/study_relay.py`: `StudyRelayService` with course-scoped incremental delta packets (`studyledger.delta.v1`, canonical SHA-256 digest via `hmac.compare_digest`, idempotent `packet_id` replay, `record`-only allowlist, tombstoned skip accounting, zero sensitive `reflection` or `scope='user'` leakage), `FileRelayTransport` (path-traversal-safe local transport), and clean Markdown course export (`permanent_only` option).
+- `src/layered_memory/study_eval.py` (`layered-memory-eval`): reproducible isolated evaluation harness comparing `NaiveFlatRagBaseline` vs StudyLedger (OCR recurrence, errata hit rate, cross-course Precision@5, 90d prompt token reduction) with explicit `synthetic_smoke` / `external_corpus` labeling plus SQLite `delete` vs `WAL` scale benchmark.
+- Integrated `/api/study/relay/delta-export`, `/api/study/relay/delta-import`, `/api/study/relay/markdown`, and `/api/study/eval/smoke` into `study_web.py` and `study_ui.html`.
+- `tests/test_study_relay.py` (8 tests), `tests/test_study_eval.py` (7 tests), and +2 `tests/test_study_web.py` tests (**203** tests total); updated `SECURITY.md`, `scripts/verify_all.py`, and `scripts/check_spdx.sh`.
+
 ## StudyLedger (Plan B) modules & frontend framework (0.4.2)
 
 Additive sidecar modules and opt-in local frontend only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
