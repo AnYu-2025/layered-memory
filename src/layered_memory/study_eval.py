@@ -245,6 +245,16 @@ def run_controlled_eval(corpus: dict[str, Any] | None = None) -> dict[str, Any]:
         db_path = Path(tmp) / "eval.db"
         svc = MemoryService(str(db_path))
         study = StudyLedgerService(svc)
+        # Temp-only WAL + NORMAL sync keeps Windows NTFS eval runs fast without
+        # altering MemoryService's default journal mode or run_scale_benchmark().
+        for wal_target in (db_path, study.sidecar_path):
+            wconn = sqlite3.connect(str(wal_target))
+            try:
+                wconn.execute("PRAGMA journal_mode=WAL;")
+                wconn.execute("PRAGMA synchronous=NORMAL;")
+                wconn.execute("PRAGMA busy_timeout=10000;")
+            finally:
+                wconn.close()
         perms = frozenset(DEFAULT_PERMS)
         acc = Access("eval-owner", "EvalLec", target_course, perms)
 

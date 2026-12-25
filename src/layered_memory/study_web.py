@@ -290,6 +290,18 @@ class StudyWebApp:
             return snap
 
     def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # Run synthetic smoke evaluation outside the global lock; it uses an
+        # isolated TemporaryDirectory and never touches self.svc/self.study/self.relay.
+        if path == "/api/study/eval/smoke":
+            report = run_controlled_eval(None)
+            return {
+                "ok": True,
+                "result": {
+                    "report": report,
+                    "markdown": format_eval_markdown(report),
+                },
+            }
+
         with self._lock:
             eff_now = _opt_float(payload.get("now"))
             if eff_now is None:
@@ -528,16 +540,6 @@ class StudyWebApp:
                     now=eff_now,
                 )
                 return {"ok": True, "result": res}
-
-            if path == "/api/study/eval/smoke":
-                report = run_controlled_eval(None)
-                return {
-                    "ok": True,
-                    "result": {
-                        "report": report,
-                        "markdown": format_eval_markdown(report),
-                    },
-                }
 
             raise KeyError(f"Unknown endpoint: {path}")
 

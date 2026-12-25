@@ -15,9 +15,11 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Protocol
@@ -59,10 +61,17 @@ def _canonical_json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _escape_md_cell(value: str) -> str:
+    """Escape pipes and collapse newlines so glossary entries stay in one Markdown row."""
+    return value.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", r"\|")
+
+
 def compute_packet_sha256(packet: dict[str, Any]) -> str:
     """Compute canonical SHA-256 digest over a delta packet's integrity-covered fields."""
     covered = {
         "format": packet.get("format"),
+        "packet_id": packet.get("packet_id"),
+        "source_device": packet.get("source_device"),
         "course_id": packet.get("course_id"),
         "since_ts": packet.get("since_ts"),
         "until_ts": packet.get("until_ts"),
@@ -96,7 +105,10 @@ class FileRelayTransport:
 
     def _packet_path(self, packet_id: str) -> Path:
         pid = _validate_packet_id(packet_id)
-        target = (self.directory / f"{pid}.json").resolve()
+        raw_path = self.directory / f"{pid}.json"
+        if raw_path.is_symlink():
+            raise ValueError(f"Symlink delta packets are not allowed: {pid!r}")
+        target = raw_path.resolve()
         if target.parent != self._root_resolved:
             raise ValueError(f"Unsafe packet path resolved outside relay directory: {pid!r}")
         return target
@@ -106,12 +118,32 @@ class FileRelayTransport:
             raise ValueError("packet must be a JSON object")
         pid = _validate_packet_id(packet.get("packet_id"))
         target = self._packet_path(pid)
-        target.write_text(json.dumps(packet, ensure_ascii=False, indent=2), encoding="utf-8")
+        encoded = json.dumps(packet, ensure_ascii=False, indent=2)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.directory,
+                prefix=".tmp-relay-",
+                suffix=".json",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(encoded)
+                tmp_file.flush()
+            os.replace(tmp_path, target)
+            tmp_path = None
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
         return pid
 
     def list_packets(self) -> list[str]:
         out: list[str] = []
         for entry in sorted(self.directory.glob("*.json")):
+            if entry.is_symlink():
+                continue
             stem = entry.stem
             if _SAFE_PACKET_ID_RE.fullmatch(stem) and ".." not in stem:
                 resolved = entry.resolve()
@@ -417,8 +449,15 @@ class StudyRelayService:
         if not hmac.compare_digest(expected_sha.lower(), actual_sha.lower()):
             raise ValueError("delta packet SHA-256 integrity verification failed")
 
+        packet_course = packet.get("course_id")
+        if packet_course is not None and not isinstance(packet_course, str):
+            raise ValueError("delta packet course_id must be a string or null")
         eff_now = float(now if now is not None else time.time())
         cid = _course_key(access.project)
+        if _course_key(packet_course) != cid:
+            raise ValueError(
+                f"delta packet course_id mismatch: packet={packet_course!r}, target={access.project!r}"
+            )
         if self._history_exists(access.owner, cid, pid, "import"):
             return {
                 "already_applied": True,
@@ -427,6 +466,7 @@ class StudyRelayService:
                 "replayed_ops": 0,
                 "skipped_tombstoned": 0,
                 "errors": [],
+                "history_recorded": False,
             }
 
         raw_terms = packet.get("glossary_terms")
@@ -478,18 +518,20 @@ class StudyRelayService:
         since_val = float(packet.get("since_ts") or 0.0)
         until_val = float(packet.get("until_ts") or eff_now)
         src_dev = str(packet.get("source_device") or "remote-device")
-        self._record_history(
-            access.owner,
-            cid,
-            pid,
-            "import",
-            src_dev,
-            actual_sha,
-            since_val,
-            until_val,
-            imported_terms + applied_ops,
-            eff_now,
-        )
+        history_recorded = not errors
+        if history_recorded:
+            self._record_history(
+                access.owner,
+                cid,
+                pid,
+                "import",
+                src_dev,
+                actual_sha,
+                since_val,
+                until_val,
+                imported_terms + applied_ops,
+                eff_now,
+            )
         return {
             "already_applied": False,
             "packet_id": pid,
@@ -497,6 +539,7 @@ class StudyRelayService:
             "replayed_ops": applied_ops,
             "skipped_tombstoned": skipped_tombstoned,
             "errors": errors,
+            "history_recorded": history_recorded,
         }
 
     def export_course_markdown(
@@ -562,7 +605,10 @@ class StudyRelayService:
             for t in terms:
                 aliases_str = "、".join(t.aliases) if t.aliases else "-"
                 hint_str = t.definition_hint or "-"
-                lines.append(f"| `{t.canonical_key}` | {t.term} | {aliases_str} | {hint_str} |")
+                lines.append(
+                    f"| `{_escape_md_cell(t.canonical_key)}` | {_escape_md_cell(t.term)} | "
+                    f"{_escape_md_cell(aliases_str)} | {_escape_md_cell(hint_str)} |"
+                )
         else:
             lines.append("暂无课程术语。")
         lines.append("")

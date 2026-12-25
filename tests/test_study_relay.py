@@ -7,6 +7,7 @@ import copy
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from layered_memory import DAY, Access, Detail, Draft, MemoryService
 from layered_memory.cli import DEFAULT_PERMS
@@ -241,6 +242,117 @@ class StudyRelayTest(unittest.TestCase):
         md = self.relay.export_course_markdown(self.acc, permanent_only=False, now=self.t0 + 2)
         self.assertEqual(md["note_count"], 0)
         self.assertNotIn("已擦除敏感课程笔记", md["markdown"])
+
+    def test_sha256_covers_packet_id_and_source_device(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="Q",
+            raw_transcript="R",
+            source_key="sha-meta-1",
+            summary="校验元数据完整性",
+            canonical_key="sha-meta",
+            now=self.t0,
+        )
+        packet = self.relay.export_delta_packet(
+            self.acc, packet_id="pkt-sha-1", source_device="phone-a", now=self.t0 + 5
+        )
+        tampered_id = copy.deepcopy(packet)
+        tampered_id["packet_id"] = "pkt-sha-2"
+        with self.assertRaises(ValueError):
+            self.relay.apply_delta_packet(self.acc, tampered_id, now=self.t0 + 10)
+
+        tampered_dev = copy.deepcopy(packet)
+        tampered_dev["source_device"] = "attacker-dev"
+        with self.assertRaises(ValueError):
+            self.relay.apply_delta_packet(self.acc, tampered_dev, now=self.t0 + 10)
+
+    def test_apply_delta_rejects_course_id_mismatch(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="Q",
+            raw_transcript="R",
+            source_key="course-1",
+            summary="OS 专属内容",
+            canonical_key="os-only",
+            now=self.t0,
+        )
+        packet = self.relay.export_delta_packet(self.acc, packet_id="pkt-os-1", now=self.t0 + 5)
+
+        other_acc = _acc(project="CS-NET")
+        with self.assertRaises(ValueError):
+            self.relay.apply_delta_packet(other_acc, packet, now=self.t0 + 10)
+        self.assertEqual(self.relay.list_relay_history(other_acc), [])
+
+        user_acc = _acc(project=None)
+        with self.assertRaises(ValueError):
+            self.relay.apply_delta_packet(user_acc, packet, now=self.t0 + 10)
+
+    def test_apply_delta_partial_error_skips_history_and_is_retryable(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="Q",
+            raw_transcript="R",
+            source_key="retry-1",
+            summary="可重试增量包",
+            canonical_key="retry-ck",
+            now=self.t0,
+        )
+        packet = self.relay.export_delta_packet(self.acc, packet_id="pkt-retry-1", now=self.t0 + 5)
+
+        tablet_db = Path(self.tmp.name) / "tablet_retry.db"
+        tablet_svc = MemoryService(str(tablet_db))
+        tablet_study = StudyLedgerService(tablet_svc)
+        tablet_relay = StudyRelayService(tablet_study)
+
+        with mock.patch(
+            "layered_memory.study_relay.import_jsonl",
+            return_value=[{"ok": True}, {"error": "transient sqlite lock"}],
+        ):
+            r1 = tablet_relay.apply_delta_packet(self.acc, packet, now=self.t0 + 10)
+        self.assertFalse(r1["already_applied"])
+        self.assertFalse(r1["history_recorded"])
+        self.assertEqual(len(r1["errors"]), 1)
+        self.assertEqual(tablet_relay.list_relay_history(self.acc), [])
+
+        r2 = tablet_relay.apply_delta_packet(self.acc, packet, now=self.t0 + 20)
+        self.assertFalse(r2["already_applied"])
+        self.assertTrue(r2["history_recorded"])
+        self.assertEqual(r2["errors"], [])
+        self.assertEqual(r2["replayed_ops"], 1)
+        self.assertEqual(len(tablet_relay.list_relay_history(self.acc)), 1)
+
+    def test_file_relay_transport_atomic_publish_and_symlink_rejection(self) -> None:
+        relay_dir = Path(self.tmp.name) / "relay_atomic"
+        transport = FileRelayTransport(relay_dir)
+        packet = self.relay.export_delta_packet(self.acc, packet_id="atomic-001", now=self.t0)
+        transport.publish(packet)
+        transport.publish(packet)
+        self.assertEqual(list(relay_dir.glob(".tmp-relay-*")), [])
+        self.assertEqual(transport.list_packets(), ["atomic-001"])
+
+        outside = Path(self.tmp.name) / "secret.json"
+        outside.write_text('{"format":"evil"}', encoding="utf-8")
+        link_path = relay_dir / "link-001.json"
+        try:
+            link_path.symlink_to(outside)
+        except OSError as exc:
+            self.skipTest(f"symlinks unavailable in this environment: {exc}")
+        self.assertNotIn("link-001", transport.list_packets())
+        with self.assertRaises(ValueError):
+            transport.load("link-001")
+
+    def test_export_course_markdown_escapes_table_pipes_and_newlines(self) -> None:
+        self.study.glossary.upsert_term(
+            "stu",
+            "CS-OS",
+            "pipe|key",
+            "A|B\nLine2",
+            ["alias|1", "alias\r\n2"],
+            definition_hint="hint|with\nnewline",
+            now=self.t0,
+        )
+        md = self.relay.export_course_markdown(self.acc, permanent_only=False, now=self.t0)["markdown"]
+        self.assertIn(r"| `pipe\|key` | A\|B Line2 | alias\|1、alias 2 | hint\|with newline |", md)
 
 
 if __name__ == "__main__":

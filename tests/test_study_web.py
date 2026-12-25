@@ -57,8 +57,9 @@ class StudyWebServerTest(unittest.TestCase):
         *,
         headers: dict[str, str] | None = None,
         body: bytes | None = None,
+        timeout: float = 5.0,
     ) -> tuple[int, dict[str, str], dict[str, Any] | str]:
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         try:
             conn.request(method, path, body=body, headers=headers or {})
             resp = conn.getresponse()
@@ -447,6 +448,16 @@ class StudyWebServerTest(unittest.TestCase):
         )
         self.assertEqual(st_bad, 400)
 
+        # Cross-course import rejected with 400
+        st_course_mismatch, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-import",
+            headers=h,
+            body=json.dumps({"course": "CS-OTHER", "packet": packet}).encode("utf-8"),
+        )
+        self.assertEqual(st_course_mismatch, 400)
+
         # Valid delta import succeeds and second call is idempotent
         st_imp1, _, imp1 = self._req(
             port,
@@ -491,7 +502,9 @@ class StudyWebServerTest(unittest.TestCase):
         assert isinstance(before_state, dict)
         before_count = len(before_state["cards"])
 
-        st_ev, _, ev_res = self._req(port, "POST", "/api/study/eval/smoke", headers=h, body=b"{}")
+        st_ev, _, ev_res = self._req(
+            port, "POST", "/api/study/eval/smoke", headers=h, body=b"{}", timeout=30.0
+        )
         self.assertEqual(st_ev, 200)
         assert isinstance(ev_res, dict)
         report = ev_res["result"]["report"]
