@@ -46,6 +46,7 @@ from layered_memory import DAY, Access, Detail, Draft, Hit, MemoryService, Ticke
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report
 from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
 from layered_memory.doctor import run_doctor
+from layered_memory.graph import MemoryGraph
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -280,6 +281,7 @@ class MemoryWebApp:
         self.request_timeout_sec = float(request_timeout_sec)
         self._lock = threading.RLock()
         self.service = MemoryService(self.db_path)
+        self.graph = MemoryGraph(self.service)
 
     def doctor_report(self, *, deep: bool = False) -> dict[str, Any]:
         """Return a privacy-safe read-only health report for the bound database."""
@@ -514,6 +516,7 @@ class MemoryWebApp:
                 reset_now = _opt_float(payload.get("now"))
                 self.current_now = float(100 * DAY) if reset_now is None else reset_now
                 self.service = MemoryService(self.db_path)
+                self.graph = MemoryGraph(self.service)
                 return {"ok": True, "reset": True, "now": self.current_now}
 
             if path == "/api/scenarios/run":
@@ -810,6 +813,81 @@ class MemoryWebApp:
                 )
                 return {"ok": True, **import_report(results, atomic=atomic, dry_run=dry_run)}
 
+            if path == "/api/graph/link":
+                result = self.graph.link(
+                    access,
+                    str(payload["src_id"]),
+                    str(payload["dst_id"]),
+                    str(payload["relation"]),
+                    weight=payload.get("weight", 1.0),
+                    note="" if payload.get("note") is None else str(payload.get("note")),
+                    now=now_val,
+                )
+                return {"ok": True, "dropped_permissions": dropped, **result}
+
+            if path == "/api/graph/unlink":
+                relation = payload.get("relation")
+                result = self.graph.unlink(
+                    access,
+                    str(payload["src_id"]),
+                    str(payload["dst_id"]),
+                    relation=None if relation in (None, "") else str(relation),
+                )
+                return {"ok": True, "dropped_permissions": dropped, **result}
+
+            raise KeyError(f"Unknown endpoint: {path}")
+
+    def dispatch_graph_get(self, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only graph queries. Query clocks never mutate current_now."""
+        with self._lock:
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+            at = self.current_now if now_val is None else now_val
+            if path == "/api/graph/neighbors":
+                memory_id = (query.get("memory_id") or [""])[0]
+                direction = (query.get("direction") or ["both"])[0]
+                relation_raw = (query.get("relation") or [""])[0]
+                limit_raw = (query.get("limit") or ["20"])[0]
+                result = self.graph.neighbors(
+                    access,
+                    memory_id,
+                    direction=direction,
+                    relation=None if relation_raw == "" else relation_raw,
+                    limit=int(limit_raw),
+                    now=at,
+                )
+                return {"ok": True, "dropped_permissions": dropped, **result}
+            if path == "/api/graph/recall":
+                query_text = (query.get("query") or query.get("q") or [""])[0]
+                limit_raw = (query.get("limit") or ["10"])[0]
+                hops_raw = (query.get("hops") or ["1"])[0]
+                per_seed_raw = (query.get("max_neighbors_per_seed") or ["5"])[0]
+                decay_raw = (query.get("decay_factor") or ["0.6"])[0]
+                relation_raw = (query.get("relation") or [""])[0]
+                decay = float(decay_raw)
+                if not math.isfinite(decay):
+                    raise ValueError("decay_factor must be a finite number")
+                result = self.graph.graph_recall(
+                    access,
+                    query_text,
+                    limit=int(limit_raw),
+                    hops=int(hops_raw),
+                    max_neighbors_per_seed=int(per_seed_raw),
+                    decay_factor=decay,
+                    relation=None if relation_raw == "" else relation_raw,
+                    now=at,
+                )
+                return {"ok": True, "dropped_permissions": dropped, **result}
             raise KeyError(f"Unknown endpoint: {path}")
 
     def run_scenarios(self, scenario_id: str = "all", *, target: str = "isolated") -> dict[str, Any]:
@@ -1226,7 +1304,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     pass
 
         def _send_json(self, status: int, data: dict[str, Any], *, close_conn: bool = False) -> None:
-            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            raw = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
@@ -1376,6 +1454,30 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
                 return
+            if parsed.path in {"/api/graph/neighbors", "/api/graph/recall"}:
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    self._send_json(HTTPStatus.OK, app.dispatch_graph_get(parsed.path, qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Not found: {parsed.path}"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -1414,6 +1516,8 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, res)
             except PermissionError as exc:
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+            except LookupError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
             except KeyError as exc:
                 status = HTTPStatus.NOT_FOUND if "Unknown endpoint" in str(exc) else HTTPStatus.BAD_REQUEST
                 self._send_json(status, {"ok": False, "error": str(exc), "type": "KeyError"})

@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力与对抗 fuzz 等表征测试。全量 **405** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz 与记忆图谱多跳召回等表征测试。全量 **418** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`record`、`search`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -76,6 +76,19 @@ layered-memory -V
 ```
 
 退出码：**0** 成功；**1** 目标未命中或操作未生效；**2** 参数/权限错误或无法打开数据库。
+
+### 记忆图谱与有界多跳召回
+
+`src/layered_memory/graph.py` 在同一 SQLite 库中维护 companion 表 `memory_links`，不改 Schema v4 或 `service.py`。关系类型仅允许 `supports`、`contradicts`、`supersedes`、`relates_to`、`derived_from`。链接两端必须对当前 `Access` 可见；跨 owner、过期、遗忘或不可见作用域一律拒绝，且不泄露外部 ID 是否存在。`graph-recall` 先走公开 `search`，再沿可见边扩展最多 2 跳，分数按 `seed_score * weight * decay_factor**hop` 衰减，并保留 L1 摘要剥离。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p link \
+  --src <id-a> --dst <id-b> --relation supports
+layered-memory --db memory.db --owner u --session s --project p neighbors <id-a>
+layered-memory --db memory.db --owner u --session s --project p graph-recall 猪脚饭 --hops 1
+```
+
+本地控制台提供 `POST /api/graph/link`、`POST /api/graph/unlink`、`GET /api/graph/neighbors`、`GET /api/graph/recall`（需操作者令牌与同源校验）。MCP 工具为 `memory_link`、`memory_unlink`、`memory_neighbors`、`memory_graph_recall`；`--read-only` 拒绝写工具，客户端不能覆盖 `owner` / permissions / `now`。`doctor` 仅在图谱表已存在时报告边数与孤儿边数，不打印记忆正文或 note。
 
 ### 数据库健康检查（doctor）
 

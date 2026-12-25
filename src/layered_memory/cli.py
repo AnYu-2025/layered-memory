@@ -32,6 +32,7 @@ from layered_memory.service import (
 )
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report, write_jsonl
 from layered_memory.doctor import doctor_exit_code, format_doctor_text, report_json, run_doctor
+from layered_memory.graph import MemoryGraph
 
 
 DEFAULT_PERMS = (
@@ -72,7 +73,7 @@ def _service(ns: argparse.Namespace) -> MemoryService:
 
 
 def _print(data: Any) -> None:
-    json.dump(data, sys.stdout, ensure_ascii=False, indent=2)
+    json.dump(data, sys.stdout, ensure_ascii=False, indent=2, allow_nan=False)
     sys.stdout.write("\n")
 
 
@@ -302,6 +303,63 @@ def cmd_search(ns: argparse.Namespace) -> int:
         _access(ns), ns.query, limit=ns.limit, now=ns.now
     )
     _print(_search_dict(result))
+    return 0
+
+
+def _graph(ns: argparse.Namespace) -> MemoryGraph:
+    return MemoryGraph(_service(ns))
+
+
+def cmd_link(ns: argparse.Namespace) -> int:
+    result = _graph(ns).link(
+        _access(ns),
+        ns.src_id,
+        ns.dst_id,
+        ns.relation,
+        weight=ns.weight,
+        note=ns.note,
+        now=ns.now,
+    )
+    _print(result)
+    return 0
+
+
+def cmd_unlink(ns: argparse.Namespace) -> int:
+    result = _graph(ns).unlink(
+        _access(ns),
+        ns.src_id,
+        ns.dst_id,
+        relation=ns.relation,
+    )
+    _print(result)
+    return 0 if result["removed"] else 1
+
+
+def cmd_neighbors(ns: argparse.Namespace) -> int:
+    result = _graph(ns).neighbors(
+        _access(ns),
+        ns.memory_id,
+        direction=ns.direction,
+        relation=ns.relation,
+        limit=ns.limit,
+        now=ns.now,
+    )
+    _print(result)
+    return 0
+
+
+def cmd_graph_recall(ns: argparse.Namespace) -> int:
+    result = _graph(ns).graph_recall(
+        _access(ns),
+        ns.query,
+        limit=ns.limit,
+        hops=ns.hops,
+        max_neighbors_per_seed=ns.max_neighbors_per_seed,
+        decay_factor=ns.decay_factor,
+        relation=ns.relation,
+        now=ns.now,
+    )
+    _print(result)
     return 0
 
 
@@ -1087,6 +1145,65 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--limit", type=int, default=10)
     search.set_defaults(func=cmd_search)
 
+    link = sub.add_parser(
+        "link",
+        help="Create or update a typed memory link between two visible memories",
+    )
+    link.add_argument("--src", dest="src_id", required=True)
+    link.add_argument("--dst", dest="dst_id", required=True)
+    link.add_argument(
+        "--relation",
+        required=True,
+        choices=("supports", "contradicts", "supersedes", "relates_to", "derived_from"),
+    )
+    link.add_argument("--weight", type=float, default=1.0)
+    link.add_argument("--note", default="")
+    link.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    link.set_defaults(func=cmd_link)
+
+    unlink = sub.add_parser("unlink", help="Remove owner-scoped memory links")
+    unlink.add_argument("--src", dest="src_id", required=True)
+    unlink.add_argument("--dst", dest="dst_id", required=True)
+    unlink.add_argument(
+        "--relation",
+        default=None,
+        choices=("supports", "contradicts", "supersedes", "relates_to", "derived_from"),
+    )
+    unlink.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    unlink.set_defaults(func=cmd_unlink)
+
+    neighbors = sub.add_parser(
+        "neighbors",
+        help="List currently visible neighbors of a memory",
+    )
+    neighbors.add_argument("memory_id")
+    neighbors.add_argument("--direction", default="both", choices=("out", "in", "both"))
+    neighbors.add_argument(
+        "--relation",
+        default=None,
+        choices=("supports", "contradicts", "supersedes", "relates_to", "derived_from"),
+    )
+    neighbors.add_argument("--limit", type=int, default=20)
+    neighbors.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    neighbors.set_defaults(func=cmd_neighbors)
+
+    graph_recall = sub.add_parser(
+        "graph-recall",
+        help="Search memories and expand a bounded number of visible graph hops",
+    )
+    graph_recall.add_argument("query")
+    graph_recall.add_argument("--limit", type=int, default=10)
+    graph_recall.add_argument("--hops", type=int, default=1)
+    graph_recall.add_argument("--max-neighbors-per-seed", type=int, default=5)
+    graph_recall.add_argument("--decay-factor", type=float, default=0.6)
+    graph_recall.add_argument(
+        "--relation",
+        default=None,
+        choices=("supports", "contradicts", "supersedes", "relates_to", "derived_from"),
+    )
+    graph_recall.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    graph_recall.set_defaults(func=cmd_graph_recall)
+
     confirm = sub.add_parser(
         "confirm",
         help=(
@@ -1490,7 +1607,7 @@ def main(argv: list[str] | None = None) -> int:
     ns = parser.parse_args(argv_list)
     try:
         return ns.func(ns)
-    except (ValueError, OSError, sqlite3.Error) as exc:
+    except (ValueError, LookupError, PermissionError, OSError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

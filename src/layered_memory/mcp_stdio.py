@@ -39,6 +39,7 @@ from layered_memory import (
 )
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import run_doctor
+from layered_memory.graph import MemoryGraph
 from layered_memory.mcp_study import (
     STUDY_WRITE_TOOLS,
     StudyMcpBridge,
@@ -82,6 +83,8 @@ WRITE_TOOLS = frozenset({
     "memory_correct_summary",
     "memory_correct_detail",
     "memory_attest",
+    "memory_link",
+    "memory_unlink",
 })
 FORBIDDEN_ARG_KEYS = frozenset({
     "owner",
@@ -574,6 +577,71 @@ def tool_definitions() -> list[JsonDict]:
             [],
             read_only=True,
         ),
+        _tool(
+            "memory_link",
+            "Create or update a typed link between two memories visible to the bound Access. "
+            "Requires memory:write. Access and now are server-bound.",
+            {
+                "src_id": str_prop,
+                "dst_id": str_prop,
+                "relation": {
+                    "type": "string",
+                    "enum": ["supports", "contradicts", "supersedes", "relates_to", "derived_from"],
+                },
+                "weight": num_prop,
+                "note": str_prop,
+            },
+            ["src_id", "dst_id", "relation"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_unlink",
+            "Remove owner-scoped memory links. Requires memory:write.",
+            {
+                "src_id": str_prop,
+                "dst_id": str_prop,
+                "relation": {
+                    "type": "string",
+                    "enum": ["supports", "contradicts", "supersedes", "relates_to", "derived_from"],
+                },
+            },
+            ["src_id", "dst_id"],
+            read_only=False,
+            destructive=True,
+        ),
+        _tool(
+            "memory_neighbors",
+            "List currently visible neighbors of a visible memory. Never returns field values.",
+            {
+                "memory_id": str_prop,
+                "direction": {"type": "string", "enum": ["out", "in", "both"]},
+                "relation": {
+                    "type": "string",
+                    "enum": ["supports", "contradicts", "supersedes", "relates_to", "derived_from"],
+                },
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            ["memory_id"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_graph_recall",
+            "Search visible memories, then expand up to two visible graph hops with decayed scores. "
+            "L1 seed hits keep summary null.",
+            {
+                "query": str_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "hops": {"type": "integer", "minimum": 0, "maximum": 2},
+                "max_neighbors_per_seed": {"type": "integer", "minimum": 1, "maximum": 20},
+                "decay_factor": num_prop,
+                "relation": {
+                    "type": "string",
+                    "enum": ["supports", "contradicts", "supersedes", "relates_to", "derived_from"],
+                },
+            },
+            ["query"],
+            read_only=True,
+        ),
     ]
 
 
@@ -769,6 +837,7 @@ class McpMemoryServer:
     def __init__(self, config: ServerConfig, service: MemoryService | None = None) -> None:
         self.config = config
         self.service = service if service is not None else MemoryService(config.db)
+        self.graph = MemoryGraph(self.service)
         self.initialized = False
         self.handshake_complete = False
         self.protocol_version = LATEST_PROTOCOL_VERSION
@@ -798,6 +867,10 @@ class McpMemoryServer:
             "memory_decay": McpMemoryServer._tool_decay,
             "memory_decay_preview": McpMemoryServer._tool_decay_preview,
             "memory_stats": McpMemoryServer._tool_stats,
+            "memory_link": McpMemoryServer._tool_link,
+            "memory_unlink": McpMemoryServer._tool_unlink,
+            "memory_neighbors": McpMemoryServer._tool_neighbors,
+            "memory_graph_recall": McpMemoryServer._tool_graph_recall,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -986,6 +1059,8 @@ class McpMemoryServer:
                 result = sanitize_study_payload(result)
         except PermissionError as exc:
             return _tool_error("PermissionError", str(exc))
+        except LookupError as exc:
+            return _tool_error("LookupError", str(exc))
         except KeyError as exc:
             return _tool_error("KeyError", str(exc))
         except (ValueError, TypeError) as exc:
@@ -1453,6 +1528,71 @@ class McpMemoryServer:
         if self.study_bridge is not None:
             tools = tools + study_tool_definitions()
         return tools
+
+    def _tool_link(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"src_id", "dst_id", "relation", "weight", "note"}))
+        src_id = _as_str(args, "src_id", required=True, max_bytes=256)
+        dst_id = _as_str(args, "dst_id", required=True, max_bytes=256)
+        relation = _as_str(args, "relation", required=True, max_bytes=64)
+        assert src_id is not None and dst_id is not None and relation is not None
+        weight = _as_float(args, "weight", required=False)
+        note = _as_raw_str(args, "note", required=False, max_bytes=1024)
+        return self.graph.link(
+            self.access,
+            src_id,
+            dst_id,
+            relation,
+            weight=1.0 if weight is None else weight,
+            note="" if note is None else note,
+            now=self._now(),
+        )
+
+    def _tool_unlink(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"src_id", "dst_id", "relation"}))
+        src_id = _as_str(args, "src_id", required=True, max_bytes=256)
+        dst_id = _as_str(args, "dst_id", required=True, max_bytes=256)
+        relation = _as_str(args, "relation", required=False, max_bytes=64)
+        assert src_id is not None and dst_id is not None
+        return self.graph.unlink(self.access, src_id, dst_id, relation=relation)
+
+    def _tool_neighbors(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id", "direction", "relation", "limit"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        direction = _as_str(args, "direction", required=False, max_bytes=16) or "both"
+        relation = _as_str(args, "relation", required=False, max_bytes=64)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        assert memory_id is not None
+        return self.graph.neighbors(
+            self.access,
+            memory_id,
+            direction=direction,
+            relation=relation,
+            limit=20 if limit is None else limit,
+            now=self._now(),
+        )
+
+    def _tool_graph_recall(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({"query", "limit", "hops", "max_neighbors_per_seed", "decay_factor", "relation"}),
+        )
+        query = _as_raw_str(args, "query", required=True, max_bytes=4096)
+        assert query is not None
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        hops = _as_int(args, "hops", required=False, lower=0, upper=2)
+        per_seed = _as_int(args, "max_neighbors_per_seed", required=False, lower=1, upper=20)
+        decay = _as_float(args, "decay_factor", required=False)
+        relation = _as_str(args, "relation", required=False, max_bytes=64)
+        return self.graph.graph_recall(
+            self.access,
+            query,
+            limit=10 if limit is None else limit,
+            hops=1 if hops is None else hops,
+            max_neighbors_per_seed=5 if per_seed is None else per_seed,
+            decay_factor=0.6 if decay is None else decay,
+            relation=relation,
+            now=self._now(),
+        )
 
     def _tool_stats(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(args, frozenset())

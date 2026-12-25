@@ -27,6 +27,7 @@ from layered_memory import (
     __version__,
     stamp,
 )
+from layered_memory.graph import GRAPH_INDEXES, GRAPH_TABLE, inspect_graph_counts
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
 
@@ -620,9 +621,9 @@ def run_doctor(
         else:
             missing_tables = sorted(EXPECTED_TABLES - tables)
             missing_indexes = sorted(EXPECTED_INDEXES - indexes)
-            extra_tables = sorted(tables - EXPECTED_TABLES)
+            extra_tables = sorted(tables - EXPECTED_TABLES - {GRAPH_TABLE})
             extra_indexes = sorted(
-                name for name in (indexes - EXPECTED_INDEXES)
+                name for name in (indexes - EXPECTED_INDEXES - set(GRAPH_INDEXES))
                 if not name.startswith("sqlite_autoindex_")
             )
             schema_info = {
@@ -902,6 +903,34 @@ def run_doctor(
                 "warn",
                 "skipped operational counts because schema is incomplete",
             ))
+
+        if GRAPH_TABLE in tables:
+            try:
+                counts = inspect_graph_counts(path, owner=owner)
+                edge_count = counts["edge_count"]
+                orphan_count = counts["orphan_count"]
+                if orphan_count:
+                    checks.append(_check(
+                        "graph.edges",
+                        "warn",
+                        "memory graph contains orphan edges",
+                        edge_count=edge_count,
+                        orphan_count=orphan_count,
+                    ))
+                else:
+                    checks.append(_check(
+                        "graph.edges",
+                        "ok",
+                        "memory graph edge counts collected",
+                        edge_count=edge_count,
+                        orphan_count=orphan_count,
+                    ))
+            except sqlite3.Error as exc:
+                checks.append(_check(
+                    "graph.edges",
+                    "error",
+                    f"memory graph inspection failed: {type(exc).__name__}",
+                ))
 
         _inspect_study_sidecar(path, checks, files)
     except sqlite3.Error as exc:

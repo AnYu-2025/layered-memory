@@ -4,7 +4,7 @@
 | --- | --- |
 | [PRINCIPLES.md](PRINCIPLES.md) | Paper-like principles (Chinese + English title) |
 | [MIGRATION.md](MIGRATION.md) | Single-file upstream → package |
-| [MCP.md](MCP.md) | Optional MCP stdio server, StudyLedger bridge, and client configs |
+| [MCP.md](MCP.md) | Optional MCP stdio server, StudyLedger bridge, client configs, and graph tools |
 | [../scripts/eval_retrieval.py](../scripts/eval_retrieval.py) | Deterministic CJK + English retrieval-quality benchmark |
 | [../DESIGN.md](../DESIGN.md) | Schema / tickets / decay / invariants |
 | [../PERMISSIONS.md](../PERMISSIONS.md) | API ↔ permission matrix |

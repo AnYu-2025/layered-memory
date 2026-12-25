@@ -27,7 +27,7 @@ layered-memory-mcp --db memory.db --owner student --session Lec08 --enable-study
 
 ## MemoryService surface (always on)
 
-Tools include `memory_record`, `memory_search`, `memory_get`, `memory_confirm`, `memory_forget`, field/ticket helpers, decay preview, and `memory_stats`.
+Tools include `memory_record`, `memory_search`, `memory_get`, `memory_confirm`, `memory_forget`, field/ticket helpers, decay preview, `memory_stats`, and graph tools `memory_link`, `memory_unlink`, `memory_neighbors`, and `memory_graph_recall`. Graph writes require `memory:write` and are blocked by `--read-only`. Graph reads hydrate neighbors through `get_memory` and keep L1 seed summaries null.
 
 Read-only resources: `memory://stats`, `memory://recent`, `memory://item/<id>`, `memory://health`.
 

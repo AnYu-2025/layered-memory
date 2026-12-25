@@ -32,6 +32,10 @@ Decay previews expose memory IDs and field keys to holders of `memory:decay_owne
 Protect the plan as sensitive metadata. Confirmation rechecks this permission, then
 validates the planned changes within the write transaction.
 
+## Memory graph links
+
+`layered_memory.graph` stores typed edges in companion table `memory_links` inside the MemoryService database. Linking requires `memory:write` and currently visible endpoints for the bound `Access`. Cross-owner, expired, forgotten, or out-of-scope ids raise a generic lookup failure. Graph recall never returns field values and preserves L1 `summary: null` on search seeds. Doctor reports edge/orphan counts only when the table already exists, and never prints memory text or link notes.
+
 ## Read-only doctor diagnostics
 
 `layered-memory doctor`, `GET /api/health/doctor`, and MCP `memory://health` inspect
@@ -182,6 +186,7 @@ wraps the public `MemoryService` API with these boundaries:
   matches the long-lived MCP server process.
 - **Decay preview**: `memory_decay_preview` calls public `preview_decay` and
   does not mutate the live file.
+- **Graph tools**: `memory_link` / `memory_unlink` are write tools; `memory_neighbors` / `memory_graph_recall` are read-only. Tool arguments cannot override `owner`, permissions, or `now`.
 - **Resources**: `memory://stats`, `memory://recent`, and `memory://item/<id>`
   are read-only. Candidate ids may be listed from the bound owner, but each
   item is hydrated through `get_memory`, so scope, expiry, and summary
