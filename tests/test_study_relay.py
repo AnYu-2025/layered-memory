@@ -425,6 +425,33 @@ class StudyRelayTest(unittest.TestCase):
         self.assertEqual(snap["cards"][0]["canonical_key"], "relay-ui-ck")
         self.assertEqual(snap["cards"][0]["source_type"], "relay_import")
 
+    def test_delta_import_derives_fallback_concepts_for_quiz(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="分页地址转换步骤",
+            raw_transcript="查询快表 访问页表 拼接物理地址",
+            source_key="delta-fb-1",
+            summary="查询快表 访问页表 拼接物理地址",
+            canonical_key="paging-steps-ck",
+            now=self.t0,
+        )
+        pkt = self.relay.export_delta_packet(self.acc, packet_id="fb-pkt-1", now=self.t0 + 5)
+
+        tablet_db = Path(self.tmp.name) / "tablet_fb.db"
+        tablet_svc = MemoryService(str(tablet_db))
+        tablet_study = StudyLedgerService(tablet_svc)
+        tablet_relay = StudyRelayService(tablet_study)
+        res = tablet_relay.apply_delta_packet(self.acc, pkt, now=self.t0 + 10)
+        self.assertEqual(res["registered_cards"], 1)
+
+        snap = tablet_study.get_workspace_snapshot(self.acc, now=self.t0 + 10)
+        mid = snap["cards"][0]["memory_id"]
+        self.assertGreaterEqual(len(snap["cards"][0]["key_concepts"]), 2)
+        # Unrelated 1-char answer must NOT pass a relayed card's recall check
+        attempt = tablet_study.submit_recall_attempt(self.acc, mid, "x", now=self.t0 + 12)
+        self.assertFalse(attempt["passed"])
+        self.assertEqual(attempt["score"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

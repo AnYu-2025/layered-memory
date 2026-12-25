@@ -114,10 +114,15 @@ security controls as `layered_memory.web`:
   `/manifest.webmanifest` protected by the same `Host` header validation as all
   other StudyLedger HTTP routes.
 - `layered_memory.study_web` rejects JSON booleans for numeric API parameters
-  (`_req_int` / `_req_float` / finite `_opt_float`) and non-finite `?now=`
-  query values (`NaN`/`Inf` -> `400`, aligned with `layered_memory.web`), and
-  `study_ui.html` strips sensitive `reflection` values before writing drafts
-  to `localStorage` and guards offline queue sync against re-entrant clicks.
+  (`_req_int` / `_req_float` / finite `_opt_float`), enforces strict required
+  strings (`_req_str`) and bounded search limits, and rejects non-finite
+  `?now=` / `POST /api/clock` values (`NaN`/`Inf` -> `400`, aligned with
+  `layered_memory.web`). User preferences (`study_preferences` sidecar table
+  via `/api/study/preferences`) accept only an allowlisted schema of
+  non-sensitive display/study settings (never operator tokens, API keys, or
+  personal reflections). `study_ui.html` strips sensitive `reflection` values
+  before writing drafts to `localStorage` and guards offline queue sync
+  against re-entrant clicks.
 - `export_course_bundle` explicitly strips `reflection` and any
   permission-gated fields from both `memories` and `import_ops`, and
   `import_course_bundle` rejects mismatched `course_id` values when present.

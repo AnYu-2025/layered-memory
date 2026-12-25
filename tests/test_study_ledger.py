@@ -639,6 +639,104 @@ class StudyLedgerModulesTest(unittest.TestCase):
         g1.upsert_term("stu", "CS-OS", "k1", "BBBB", [], now=self.t0 + 1)
         self.assertEqual([e.term for e in g2.list_terms("stu", "CS-OS")], ["BBBB"])
 
+    def test_user_preferences_persistence_validation_and_reset(self) -> None:
+        from layered_memory.study_guardrail import DEFAULT_USER_PREFS
+
+        defaults = self.study.get_preferences(self.acc.owner)
+        self.assertEqual(defaults, DEFAULT_USER_PREFS)
+
+        updated = self.study.update_preferences(
+            self.acc.owner,
+            {
+                "theme": "dark",
+                "font_scale": "large",
+                "density": "compact",
+                "pass_threshold": 0.75,
+                "search_limit": 20,
+                "device_name": "pixel-9-qa",
+                "show_fab": False,
+                "compact_banner": True,
+            },
+            now=self.t0,
+        )
+        self.assertEqual(updated["theme"], "dark")
+        self.assertEqual(updated["pass_threshold"], 0.75)
+        self.assertEqual(updated["device_name"], "pixel-9-qa")
+        self.assertFalse(updated["show_fab"])
+
+        # Re-open StudyLedgerService against the same DB to confirm SQLite persistence
+        reopened = StudyLedgerService(self.svc)
+        persisted = reopened.get_preferences(self.acc.owner)
+        self.assertEqual(persisted["theme"], "dark")
+        self.assertEqual(persisted["font_scale"], "large")
+        self.assertEqual(persisted["search_limit"], 20)
+        self.assertTrue(persisted["compact_banner"])
+
+        for bad_patch in (
+            {"unknown_key": 1},
+            {"theme": "neon"},
+            {"pass_threshold": True},
+            {"pass_threshold": 0.2},
+            {"pass_threshold": float("nan")},
+            {"search_limit": True},
+            {"search_limit": 0},
+            {"search_limit": 100},
+            {"show_fab": "yes"},
+            {"device_name": "   "},
+            {"device_name": "bad\nname"},
+            {"default_lecture": "x" * 80},
+        ):
+            with self.assertRaises(ValueError, msg=str(bad_patch)):
+                self.study.update_preferences(self.acc.owner, bad_patch, now=self.t0)
+
+        reset = reopened.reset_preferences(self.acc.owner, now=self.t0 + 10)
+        self.assertEqual(reset, DEFAULT_USER_PREFS)
+        self.assertEqual(reopened.get_preferences(self.acc.owner), DEFAULT_USER_PREFS)
+
+    def test_bundle_import_registers_study_cards_and_fallback_concepts(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="什么是死锁？",
+            raw_transcript="死锁是多个进程相互等待资源导致永久阻塞",
+            source_key="bnd-dl-1",
+            summary="死锁 多个进程 相互等待 资源 永久阻塞",
+            canonical_key="deadlock-ck",
+            now=self.t0,
+        )
+        bundle = self.study.glossary.export_course_bundle(self.svc, self.acc, now=self.t0 + 5)
+        self.assertEqual(bundle["import_ops"][0]["canonical_key"], "deadlock-ck")
+
+        target_db = Path(self.tmp.name) / "bundle_target.db"
+        target_svc = MemoryService(str(target_db))
+        target_study = StudyLedgerService(target_svc)
+        imp = target_study.glossary.import_course_bundle(target_svc, self.acc, bundle, now=self.t0 + 10)
+        self.assertEqual(imp["replayed_ops"], 1)
+        self.assertEqual(imp["registered_cards"], 1)
+
+        snap = target_study.get_workspace_snapshot(self.acc, now=self.t0 + 10)
+        self.assertEqual(len(snap["cards"]), 1)
+        card = snap["cards"][0]
+        self.assertEqual(card["canonical_key"], "deadlock-ck")
+        self.assertEqual(card["source_type"], "bundle_import")
+        self.assertGreaterEqual(len(card["key_concepts"]), 2)
+
+    def test_card_forgotten_syncs_when_primary_forgotten_directly(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Direct forget sync Q",
+            raw_transcript="Direct forget sync raw",
+            source_key="df-sync-1",
+            summary="主库直接遗忘后旁路视图应同步标记",
+            canonical_key="df-sync-ck",
+            now=self.t0,
+        )
+        self.assertTrue(self.svc.forget_memory(self.acc, cap["memory_id"], now=self.t0 + 5))
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 5)
+        matched = [c for c in snap["cards"] if c["memory_id"] == cap["memory_id"]]
+        self.assertEqual(len(matched), 1)
+        self.assertTrue(matched[0]["forgotten"])
+        self.assertTrue(matched[0]["memory_forgotten"])
+
 
 if __name__ == "__main__":
     unittest.main()
