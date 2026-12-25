@@ -16,7 +16,7 @@
 | `src/layered_memory/study_eval.py` | 实验一可控对照评测 & 实验二规模微基准 | 在隔离临时目录运行 `NaiveFlatRagBaseline` vs StudyLedger 对照（OCR 复发率、勘误命中率、跨课 Precision@5、90 天衰减前后 Prompt Token），以及 SQLite `delete` vs `WAL` 压测（含同进程热页缓存下的应用层重开初始化 `cold_start_ms`、写入、检索 P50/P95、衰减耗时与体积，支持 `--device-*` 机型元信息标注及非 UTF-8 终端安全输出）。 |
 | `src/layered_memory/study_ingest.py` | 无状态 AI 边界、隐私脱敏、草稿抽取与苏格拉底提示 | `sanitize_for_stateless_api` 在抽取/外发前脱敏密钥、邮箱、手机号、身份证、学号与反思行且不回显原值；定义 `OcrProvider` / `AsrProvider` / `LlmDraftProvider` 协议；默认提供零依赖离线 `LocalHeuristicDraftProvider`（含常见中文 CS OCR 错字检测）；可选 `OpenAICompatibleStatelessProvider` 强制 HTTPS、SSRF IP/DNS/IPv4-mapped IPv6 拦截、禁用重定向、响应上限与密钥脱敏；L1–L3 苏格拉底提示强制走 `get_memory` 可见性检查、元数据脱敏与防泄密回退。 |
 | `src/layered_memory/study_pilot.py` | 实验三脱敏校园试点与 48h 闭卷 A/B 统计 | 维护 `study_pilot_meta`（每库随机盐）、`study_pilot_participants`、`study_pilot_events`、`study_pilot_quizzes`；参与者代号即时 HMAC-SHA256 匿名化，闭卷作答原文不落库；按未舍入秒差判定 `>= 48.0 * 3600.0` 资格；输出诚实描述统计与样本量 `n`（`p_value=None`，绝不伪造显著性）。 |
-| `src/layered_memory/study_web.py` + `src/layered_memory/study_ui.html` | 移动端优先零依赖 PWA 前端工作台 | 五大视图（课程与采集 / 双栏纠错与勘误并排对比 / 护栏复习台含原地 L1–L3 提示与 5s 票据倒计时 / 术语与混合检索 / 透明账本、游标增量接力、评测与试点面板）；提供顶栏课程切换/新建、`/manifest.webmanifest`（CSP `manifest-src 'self'` + `Host` 校验）、显式 `deployment_mode` 徽章、纯草稿 `localStorage` 离线队列（入队自动剥离 `reflection`，同步期间防重入）以及严格拒布尔值的数值参数校验。 |
+| `src/layered_memory/study_web.py` + `src/layered_memory/study_ui.html` | 移动端优先零依赖 PWA 前端工作台 | 五大视图（课程与采集含筛选标签、双栏纠错与勘误并排对比、护栏复习台含原地 L1–L3 提示与 5s 票据倒计时、术语与混合检索、透明账本/游标增量接力/评测与试点面板）；内置 `StudyNet` 在/离线状态徽章、内联 SVG 底栏与复习角标、快速采集悬浮按钮 FAB、可折叠离线队列、滑动切页、安全区适配与 `44px` 触控热区、顶栏课程切换/新建、`/manifest.webmanifest` 与严格拒布尔/`NaN`/`Inf` 校验。 |
 
 ---
 

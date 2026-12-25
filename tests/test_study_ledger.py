@@ -519,6 +519,126 @@ class StudyLedgerModulesTest(unittest.TestCase):
             {"cache-k", "cache-k2"},
         )
 
+    def test_capture_note_deduplicated_retry_is_idempotent(self) -> None:
+        r1 = self.study.capture_note(
+            self.acc,
+            question="Dedup Q",
+            raw_transcript="Dedup raw",
+            source_key="dedup-k1",
+            summary="幂等重试测试摘要",
+            canonical_key="dedup-ck",
+            now=self.t0,
+        )
+        self.assertFalse(r1["deduplicated"])
+        r2 = self.study.capture_note(
+            self.acc,
+            question="Dedup Q",
+            raw_transcript="Dedup raw",
+            source_key="dedup-k1",
+            summary="幂等重试测试摘要",
+            canonical_key="dedup-ck",
+            now=self.t0 + 60,
+        )
+        self.assertEqual(r2["memory_id"], r1["memory_id"])
+        self.assertTrue(r2["deduplicated"])
+
+    def test_bundle_strips_protected_fields_and_checks_course_id(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="Sec Q",
+            raw_transcript="Sec raw",
+            source_key="sec-bundle-1",
+            summary="安全导出测试摘要",
+            canonical_key="sec-ck",
+            details=[
+                Detail("pub_tip", "公开提示", "public-ok-val", depth=2),
+                Detail("locked_tip", "受限提示", "locked-secret-val", depth=3, permission="memory:confirm"),
+            ],
+            reflection="sensitive-reflection-secret",
+            now=self.t0,
+        )
+        bundle = self.study.glossary.export_course_bundle(
+            self.svc,
+            self.acc,
+            now=self.t0,
+            field_keys=("pub_tip", "locked_tip", "reflection"),
+        )
+        blob = str(bundle)
+        self.assertIn("public-ok-val", blob)
+        self.assertNotIn("locked-secret-val", blob)
+        self.assertNotIn("sensitive-reflection-secret", blob)
+
+        other_acc = _full_access(project="CS-NET", session="Lec01")
+        with self.assertRaises(ValueError):
+            self.study.glossary.import_course_bundle(self.svc, other_acc, bundle, now=self.t0)
+
+    def test_correct_note_partial_failure_keeps_summary_log(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Partial Q",
+            raw_transcript="Partial raw",
+            source_key="part-k1",
+            summary="初始错误摘要",
+            canonical_key="part-ck",
+            now=self.t0,
+        )
+        res = self.study.correct_note(
+            self.acc,
+            cap["memory_id"],
+            cap["version"],
+            new_summary="已修正摘要内容",
+            detail_updates={"missing_nonexistent_field": "oops"},
+            reason="fix summary only",
+            now=self.t0 + 10,
+        )
+        self.assertTrue(res["updated"])
+        self.assertEqual(res["logged_changes"], 1)
+        self.assertIn("partial_error", res)
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 10)
+        summary_logs = [l for l in snap["correction_logs"] if l["memory_id"] == cap["memory_id"]]
+        self.assertEqual(len(summary_logs), 1)
+        self.assertEqual(summary_logs[0]["new_value"], "已修正摘要内容")
+
+    def test_submit_recall_rejects_invalid_pass_threshold(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Thr Q",
+            raw_transcript="Thr raw",
+            source_key="thr-k1",
+            summary="阈值校验测试摘要",
+            canonical_key="thr-ck",
+            key_concepts=["要点A"],
+            now=self.t0,
+        )
+        for bad_thr in (-0.1, 1.5, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError, msg=str(bad_thr)):
+                self.study.submit_recall_attempt(
+                    self.acc,
+                    cap["memory_id"],
+                    "要点A",
+                    now=self.t0,
+                    pass_threshold=bad_thr,  # type: ignore[arg-type]
+                )
+
+    def test_glossary_cache_invalidation_on_wal_and_inplace_change(self) -> None:
+        import sqlite3
+        from layered_memory.study_glossary import StudyGlossary
+
+        wal_db = Path(self.tmp.name) / "wal_glossary.study.db"
+        g1 = StudyGlossary(wal_db)
+        g2 = StudyGlossary(wal_db)
+        conn = sqlite3.connect(str(wal_db))
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.commit()
+        finally:
+            conn.close()
+        g1.upsert_term("stu", "CS-OS", "k1", "AAAA", [], now=self.t0)
+        self.assertEqual([e.term for e in g2.list_terms("stu", "CS-OS")], ["AAAA"])
+        # Same-length in-place update inside WAL mode must invalidate g2's cache
+        g1.upsert_term("stu", "CS-OS", "k1", "BBBB", [], now=self.t0 + 1)
+        self.assertEqual([e.term for e in g2.list_terms("stu", "CS-OS")], ["BBBB"])
+
 
 if __name__ == "__main__":
     unittest.main()

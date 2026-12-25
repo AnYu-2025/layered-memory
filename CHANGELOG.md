@@ -2,6 +2,21 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
+## Mobile-first UI upgrade, hidden bug fixes & PR #11 memos (0.4.2)
+
+Additive bug fixes, mobile UI/micro-framework upgrade, and PR #11 memo cleanups only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Fixed
+- `study_guardrail.py`: `capture_note` handles deduplicated/retried captures idempotently without `IntegrityError` (`deduplicated=True`); `correct_note` persists already-committed summary correction logs even when a later `detail_updates` key fails (`partial_error`); `submit_recall_attempt` validates `pass_threshold` is finite within `[0.0, 1.0]` (rejecting booleans).
+- `study_glossary.py`: `export_course_bundle` strips `reflection` and permission-gated fields from both `memories` and `import_ops`; `import_course_bundle` validates `course_id` match when present.
+- `study_relay.py`: `export_delta_packet` preserves `canonical_key`, and `apply_delta_packet` registers imported records into target `study_cards` / `review_schedule` (`registered_cards`) so relayed notes appear immediately in the target UI.
+- `study_web.py` & `web.py`: rejected non-finite `?now=` query parameters (`NaN`, `inf`, `-inf`) with HTTP `400`.
+- PR #11 memos: upgraded `StudyGlossary._stat_sig()` to include SQLite header change counter (offset 24..28) and `-wal` stat; extracted shared `write_stdout_utf8` in `study_glossary.py` reused by `study_eval.py` and `study_pilot.py`.
+
+### Added
+- `study_ui.html`: upgraded mobile-first zero-dependency UI & modular micro-framework with inline SVG icons (sidebar + bottom tab bar), mobile due-review badge (`#bn-due-badge`), live `StudyNet` online/offline indicator (`#tb-net`), floating quick-capture FAB (`#fab-capture`), View 1 card filter chips (`data-filter`), collapsible `<details class="m-fold">` offline queue, passive horizontal swipe navigation, sticky translucent mobile topbar, `100dvh`, safe-area insets, `touch-action: manipulation`, and `>= 44px` mobile touch targets.
+- Added 9 regression tests (**240** tests total) and synced docs.
+
 ## Cross-platform compatibility & StudyLedger performance polish (0.4.2)
 
 Additive performance, compatibility, and PR #10 memo refinements only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.

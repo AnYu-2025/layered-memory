@@ -731,6 +731,33 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIn("font-size: 16px;", html)
         self.assertIn("AbortController", html)
 
+    def test_state_rejects_non_finite_now_query(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token}
+        for bad_now in ("nan", "inf", "-inf"):
+            st, _, body = self._req(port, "GET", f"/api/study/state?now={bad_now}", headers=h)
+            self.assertEqual(st, 400, msg=bad_now)
+            assert isinstance(body, dict)
+            self.assertEqual(body["type"], "ValueError")
+
+    def test_mobile_ui_upgrade_elements_present(self) -> None:
+        app, port = self._start_server()
+        st, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st, 200)
+        assert isinstance(html, str)
+        for token in (
+            'id="tb-net"',
+            'id="bn-due-badge"',
+            'id="fab-capture"',
+            "touch-action: manipulation",
+            "min-height: 44px",
+            "100dvh",
+            "data-filter=",
+            "StudyNet",
+            "touchstart",
+        ):
+            self.assertIn(token, html)
+
 
 if __name__ == "__main__":
     unittest.main()
