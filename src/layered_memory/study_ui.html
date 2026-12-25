@@ -33,13 +33,13 @@
     overflow-x: hidden;
   }
   .shell {
-    display: flex; min-height: 100vh; width: 100%;
+    display: flex; min-height: 100vh; min-height: 100dvh; width: 100%;
   }
   .sidebar {
     width: 236px; flex-shrink: 0;
-    background: var(--navy); color: #fff;
+    background: linear-gradient(180deg, #1B365D 0%, #142947 100%); color: #fff;
     padding: 18px 14px; display: flex; flex-direction: column; gap: 6px;
-    position: sticky; top: 0; height: 100vh;
+    position: sticky; top: 0; height: 100vh; height: 100dvh;
   }
   .brand { padding: 4px 8px 14px; border-bottom: 1px solid rgba(255,255,255,0.14); margin-bottom: 8px; }
   .brand h1 { font-size: 18px; margin: 0; letter-spacing: 0.4px; }
@@ -48,11 +48,14 @@
     border: 0; background: transparent; color: rgba(255,255,255,0.82);
     text-align: left; padding: 10px 12px; border-radius: 10px;
     cursor: pointer; font-size: 14px; font-weight: 500;
-    display: flex; align-items: center; justify-content: space-between;
-    transition: background 0.15s ease;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    transition: background 0.15s ease, transform 0.1s ease;
+    touch-action: manipulation;
   }
+  .nav-label { display: inline-flex; align-items: center; gap: 8px; }
+  .nav-ico { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
   .nav-btn:hover { background: rgba(255,255,255,0.10); color: #fff; }
-  .nav-btn.active { background: #fff; color: var(--navy); font-weight: 700; }
+  .nav-btn.active { background: #fff; color: var(--navy); font-weight: 700; box-shadow: 0 2px 8px rgba(0,0,0,0.14); }
   .nav-badge {
     font-size: 11px; background: #F59E0B; color: #1E293B;
     border-radius: 999px; padding: 1px 7px; font-weight: 700;
@@ -110,8 +113,27 @@
     border: 1px solid transparent; border-radius: 8px;
     padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
     background: var(--navy); color: #fff; white-space: nowrap;
+    touch-action: manipulation; transition: opacity 0.12s ease, transform 0.08s ease;
   }
   .btn:hover { opacity: 0.92; }
+  .btn:active { transform: scale(0.98); }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+  .chip {
+    border: 1px solid var(--line); background: #F8FAFC; color: var(--muted);
+    border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 600;
+    cursor: pointer; touch-action: manipulation; white-space: nowrap;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .chip.active { background: var(--navy); border-color: var(--navy); color: #fff; }
+  details.m-fold > summary {
+    cursor: pointer; list-style: none; font-weight: 700; color: var(--navy);
+    display: flex; align-items: center; justify-content: space-between;
+    user-select: none; touch-action: manipulation; padding: 2px 0;
+  }
+  details.m-fold > summary::-webkit-details-marker { display: none; }
+  details.m-fold > summary::after { content: "▾"; font-size: 12px; color: var(--muted); transition: transform 0.15s ease; }
+  details.m-fold:not([open]) > summary::after { transform: rotate(-90deg); }
+  .fab-btn { display: none; }
   .btn.secondary { background: #EEF2F7; color: var(--navy); border-color: #CBD5E1; }
   .btn.teal { background: var(--teal); color: #fff; }
   .btn.warn { background: var(--amber); color: #fff; }
@@ -157,24 +179,56 @@
 
   @media (max-width: 768px) {
     .sidebar { display: none; }
-    .topbar { padding: 10px 12px; }
-    .content { padding: 12px 12px 84px; }
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+    .content { padding: 12px 12px calc(92px + env(safe-area-inset-bottom, 0px)); }
     .grid-2, .grid-3 { grid-template-columns: 1fr; }
-    input[type="text"], input[type="number"], textarea, select { font-size: 16px; }
+    input[type="text"], input[type="number"], textarea, select { font-size: 16px; min-height: 44px; }
+    .btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+    .btn.sm { min-height: 36px; }
+    .chip { min-height: 34px; display: inline-flex; align-items: center; }
     .bottom-nav {
       display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
-      background: var(--surface); border-top: 1px solid var(--line);
-      padding: 6px 4px env(safe-area-inset-bottom, 6px);
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-top: 1px solid var(--line);
+      padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
       justify-content: space-around; gap: 2px;
       box-shadow: 0 -2px 12px rgba(27,54,93,0.08);
     }
     .bnav-btn {
+      position: relative;
       flex: 1; border: 0; background: transparent; color: var(--muted);
-      font-size: 11px; padding: 6px 2px; border-radius: 8px; cursor: pointer;
-      font-weight: 600; display: flex; flex-direction: column; align-items: center; gap: 2px;
+      font-size: 11px; min-height: 48px; padding: 6px 2px; border-radius: 10px; cursor: pointer;
+      font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+      touch-action: manipulation; transition: background 0.12s ease, transform 0.08s ease;
     }
-    .bnav-btn.active { background: #EEF4FB; color: var(--navy); }
-    .toast { right: 12px; left: 12px; bottom: 72px; text-align: center; }
+    .bnav-btn:active { transform: scale(0.95); }
+    .bnav-btn.active { background: #EEF4FB; color: var(--navy); font-weight: 700; }
+    .bnav-badge {
+      position: absolute; top: 4px; right: 14%;
+      min-width: 16px; height: 16px; padding: 0 4px;
+      border-radius: 999px; background: #F59E0B; color: #1E293B;
+      font-size: 10px; font-weight: 800; line-height: 16px; text-align: center;
+    }
+    .fab-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      position: fixed; right: 16px; bottom: calc(70px + env(safe-area-inset-bottom, 0px)); z-index: 48;
+      width: 50px; height: 50px; border-radius: 999px; border: 0;
+      background: linear-gradient(135deg, #1B365D 0%, #0F766E 100%); color: #fff;
+      font-size: 26px; font-weight: 600; line-height: 1; cursor: pointer;
+      box-shadow: 0 6px 18px rgba(27, 54, 93, 0.28); touch-action: manipulation;
+      transition: transform 0.12s ease;
+    }
+    .fab-btn:active { transform: scale(0.93); }
+    .fab-btn[hidden] { display: none; }
+    .toast { right: 12px; left: 12px; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); text-align: center; }
   }
 </style>
 </head>
@@ -185,11 +239,11 @@
       <h1>学迹 StudyLedger</h1>
       <p>可控分层记忆 · 教学护栏原型</p>
     </div>
-    <button class="nav-btn" data-route="capture"><span>课程与采集</span></button>
-    <button class="nav-btn" data-route="correct"><span>双栏纠错与勘误</span></button>
-    <button class="nav-btn" data-route="review"><span>护栏复习台</span><span id="sb-due-badge" class="nav-badge" hidden>0</span></button>
-    <button class="nav-btn" data-route="search"><span>术语与混合检索</span></button>
-    <button class="nav-btn" data-route="ledger"><span>透明账本与接力</span></button>
+    <button class="nav-btn" data-route="capture"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>课程与采集</span></button>
+    <button class="nav-btn" data-route="correct"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>双栏纠错与勘误</span></button>
+    <button class="nav-btn" data-route="review"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>护栏复习台</span><span id="sb-due-badge" class="nav-badge" hidden>0</span></button>
+    <button class="nav-btn" data-route="search"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>术语与混合检索</span></button>
+    <button class="nav-btn" data-route="ledger"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>透明账本与接力</span></button>
     <div class="sidebar-foot">
       <div>核心：layered-memory v<span id="sb-ver"></span></div>
       <div>真源：本地 SQLite + 旁路索引</div>
@@ -210,6 +264,7 @@
         </div>
         <span class="pill" id="tb-clock">模拟时钟：-</span>
         <span class="pill" id="tb-mode">部署模式：-</span>
+        <span class="pill ok" id="tb-net">在线</span>
         <span class="pill demo" id="tb-demo" hidden>含明确标注的演示数据</span>
       </div>
       <div class="btn-row" style="margin:0;">
@@ -226,12 +281,13 @@
   </main>
 </div>
 
+<button type="button" class="fab-btn" id="fab-capture" aria-label="快速采集笔记" title="快速采集笔记">+</button>
 <nav class="bottom-nav" aria-label="主导航">
-  <button class="bnav-btn" data-route="capture">采集</button>
-  <button class="bnav-btn" data-route="correct">纠错</button>
-  <button class="bnav-btn" data-route="review">复习</button>
-  <button class="bnav-btn" data-route="search">检索</button>
-  <button class="bnav-btn" data-route="ledger">账本</button>
+  <button class="bnav-btn" data-route="capture"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>采集</span></button>
+  <button class="bnav-btn" data-route="correct"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>纠错</span></button>
+  <button class="bnav-btn" data-route="review"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>复习</span><span id="bn-due-badge" class="bnav-badge" hidden>0</span></button>
+  <button class="bnav-btn" data-route="search"><svg class="nav-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span>检索</span></button>
+  <button class="bnav-btn" data-route="ledger"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>账本</span></button>
 </nav>
 <div id="toast" class="toast" hidden></div>
 
@@ -334,6 +390,7 @@
     armedEraseId: null,
     syncingOffline: false,
     showNewCourse: false,
+    cardFilter: "all",
     listeners: [],
     subscribe(fn) { this.listeners.push(fn); },
     notify() { this.listeners.forEach((fn) => fn()); },
@@ -419,19 +476,38 @@
           </div>` : ""}
       </div>` : "";
     const queueHtml = `
-      <div class="card" style="margin-top:14px;">
-        <h3>手机离线暂存队列（${queued.length} 条）</h3>
-        <p class="muted">仅缓存待同步笔记草稿至本机浏览器 <code>localStorage</code>，绝不存储操作者令牌或 5 秒票据内容。</p>
+      <details class="card m-fold" style="margin-top:14px;" open>
+        <summary>手机离线暂存队列（${queued.length} 条）</summary>
+        <p class="muted" style="margin-top:8px;">仅缓存待同步笔记草稿至本机浏览器 <code>localStorage</code>，绝不存储操作者令牌或 5 秒票据内容。</p>
         ${queued.length ? `<div class="note-sub" style="margin:6px 0;">${queued.map((q, i) => `${i + 1}. ${esc(q.canonical_key || "未命名")} — ${esc(String(q.question || "").slice(0, 28))}`).join("<br>")}</div>` : ""}
         <div class="btn-row" style="margin-top:8px;">
           <button type="button" class="btn teal sm" id="btn-sync-offline" ${queued.length ? "" : "disabled"}>一键同步全部</button>
           <button type="button" class="btn secondary sm" id="btn-clear-offline" ${queued.length ? "" : "disabled"}>清空队列</button>
         </div>
+      </details>`;
+
+    const filterMode = StudyStore.cardFilter || "all";
+    const cntAll = s.cards.length;
+    const cntPending = s.cards.filter((c) => !c.forgotten && !c.permanent).length;
+    const cntPerm = s.cards.filter((c) => !c.forgotten && c.permanent).length;
+    const cntDemo = s.cards.filter((c) => c.is_demo).length;
+    const filteredCards = s.cards.filter((c) => {
+      if (filterMode === "pending") return !c.forgotten && !c.permanent;
+      if (filterMode === "permanent") return !c.forgotten && c.permanent;
+      if (filterMode === "demo") return Boolean(c.is_demo);
+      return true;
+    });
+    const filterBarHtml = `
+      <div class="chip-row" role="tablist" aria-label="知识卡筛选">
+        <button type="button" class="chip ${filterMode === "all" ? "active" : ""}" data-filter="all">全部 (${cntAll})</button>
+        <button type="button" class="chip ${filterMode === "pending" ? "active" : ""}" data-filter="pending">待巩固 (${cntPending})</button>
+        <button type="button" class="chip ${filterMode === "permanent" ? "active" : ""}" data-filter="permanent">已永久 (${cntPerm})</button>
+        <button type="button" class="chip ${filterMode === "demo" ? "active" : ""}" data-filter="demo">演示数据 (${cntDemo})</button>
       </div>`;
 
-    const cardsHtml = s.cards.length === 0
-      ? '<p class="muted">当前课程暂无知识卡。可先在上方录入一条笔记，或点击顶部「载入操作系统演示课」。</p>'
-      : s.cards.map((c) => {
+    const cardsHtml = filteredCards.length === 0
+      ? '<p class="muted">当前筛选下暂无知识卡。可切换筛选条件、在上方录入新笔记，或点击顶部「载入操作系统演示课」。</p>'
+      : filteredCards.map((c) => {
           const badges = [];
           if (c.is_demo) badges.push('<span class="pill demo">演示数据</span>');
           if (c.forgotten) {
@@ -522,6 +598,7 @@
         </div>
         <div class="card">
           <h2>课程知识卡（${esc(s.active_course)}）</h2>
+          ${filterBarHtml}
           ${cardsHtml}
         </div>
       </div>`;
@@ -993,6 +1070,14 @@
     const dueBadge = document.getElementById("sb-due-badge");
     dueBadge.textContent = String(s.due_reviews.length);
     dueBadge.hidden = s.due_reviews.length === 0;
+    const bnDueBadge = document.getElementById("bn-due-badge");
+    if (bnDueBadge) {
+      bnDueBadge.textContent = String(s.due_reviews.length);
+      bnDueBadge.hidden = s.due_reviews.length === 0;
+    }
+    const fabCap = document.getElementById("fab-capture");
+    if (fabCap) fabCap.hidden = StudyStore.route === "capture";
+    StudyNet.paint();
 
     document.querySelectorAll("[data-route]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-route") === StudyStore.route);
@@ -1009,6 +1094,13 @@
   }
 
   function bindViewEvents() {
+    document.querySelectorAll("[data-filter]").forEach((chip) => {
+      chip.onclick = () => {
+        StudyStore.cardFilter = chip.getAttribute("data-filter") || "all";
+        render();
+      };
+    });
+
     const btnExtract = document.getElementById("btn-extract-draft");
     if (btnExtract) btnExtract.onclick = async () => {
       try {
@@ -1430,7 +1522,53 @@
     });
   }
 
+  // StudyNet: live online/offline status indicator for mobile use
+  const StudyNet = {
+    online: typeof navigator !== "undefined" ? navigator.onLine !== false : true,
+    paint() {
+      const el = document.getElementById("tb-net");
+      if (!el) return;
+      el.textContent = this.online ? "在线" : "离线模式 · 草稿暂存本机";
+      el.className = "pill " + (this.online ? "ok" : "demo");
+    },
+    init() {
+      window.addEventListener("online", () => { this.online = true; this.paint(); showToast("网络已恢复，可同步离线队列"); });
+      window.addEventListener("offline", () => { this.online = false; this.paint(); showToast("当前处于离线状态，采集可暂存至本地队列", "error"); });
+      this.paint();
+    },
+  };
+
   // Global bindings
+  const fabCaptureBtn = document.getElementById("fab-capture");
+  if (fabCaptureBtn) fabCaptureBtn.addEventListener("click", () => StudyRouter.go("capture"));
+
+  // Passive horizontal touch-swipe navigation between main tabs (ignores tables & inputs)
+  let swipeStartX = 0;
+  let swipeStartY = 0;
+  let swipeValid = false;
+  document.addEventListener("touchstart", (ev) => {
+    if (!ev.touches || ev.touches.length !== 1) { swipeValid = false; return; }
+    const tgt = ev.target;
+    if (tgt && tgt.closest && tgt.closest(".table-wrap, input, textarea, select, button, pre, code, summary")) {
+      swipeValid = false;
+      return;
+    }
+    swipeValid = true;
+    swipeStartX = ev.touches[0].clientX;
+    swipeStartY = ev.touches[0].clientY;
+  }, { passive: true });
+  document.addEventListener("touchend", (ev) => {
+    if (!swipeValid || !ev.changedTouches || !ev.changedTouches.length) return;
+    swipeValid = false;
+    const dx = ev.changedTouches[0].clientX - swipeStartX;
+    const dy = ev.changedTouches[0].clientY - swipeStartY;
+    if (Math.abs(dx) < 72 || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+    const curIdx = ROUTES.indexOf(StudyStore.route);
+    if (curIdx < 0) return;
+    const nextIdx = dx < 0 ? curIdx + 1 : curIdx - 1;
+    if (nextIdx >= 0 && nextIdx < ROUTES.length) StudyRouter.go(ROUTES[nextIdx]);
+  }, { passive: true });
+
   function switchCourse(nextCourse) {
     const clean = String(nextCourse || "").trim();
     if (!clean) return;
@@ -1498,6 +1636,7 @@
   });
 
   StudyStore.subscribe(render);
+  StudyNet.init();
   StudyRouter.init();
   StudyStore.refresh().catch((e) => showToast(e.message, "error"));
 })();
