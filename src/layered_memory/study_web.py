@@ -1,0 +1,802 @@
+"""Local security-hardened web server for the StudyLedger frontend framework.
+
+Reuses the DNS-rebinding, Origin/Sec-Fetch-Site, constant-time operator token,
+Content-Length, body-size, and socket-timeout hardening primitives from
+``layered_memory.web`` while keeping ``service.py`` untouched and storing
+StudyLedger workflow state in a sidecar SQLite database.
+"""
+
+# SPDX-License-Identifier: MIT
+
+from __future__ import annotations
+
+import argparse
+import json
+import secrets
+import sqlite3
+import tempfile
+import threading
+import time
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from layered_memory import DAY, Access, Detail, MemoryService, __version__
+from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.study_guardrail import StudyLedgerService
+from layered_memory.web import (
+    DEFAULT_MAX_BODY_BYTES,
+    DEFAULT_REQUEST_TIMEOUT_SEC,
+    LOOPBACK_HOSTS,
+    _DIGITS_RE,
+    _parse_host_header,
+    _verify_operator_token,
+    resolve_allowed_hosts,
+)
+
+
+def _opt_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, bool):
+        raise ValueError("numeric parameter must not be a boolean")
+    return float(val)
+
+
+def _opt_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s if s else None
+
+
+def _as_str_list(val: Any) -> list[str]:
+    if val is None or val == "":
+        return []
+    if isinstance(val, str):
+        return [p.strip() for p in val.replace("，", ",").split(",") if p.strip()]
+    if isinstance(val, list):
+        return [str(p).strip() for p in val if str(p).strip()]
+    raise ValueError("expected a string list or comma-separated string")
+
+
+def _parse_details(items: Any) -> tuple[Detail, ...]:
+    if not items:
+        return ()
+    if isinstance(items, dict):
+        return tuple(Detail(str(k), str(k), str(v)) for k, v in items.items())
+    if not isinstance(items, list):
+        raise ValueError("details must be a list or object")
+    out: list[Detail] = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            raise ValueError("each detail item must be an object")
+        key = str(raw["key"])
+        value = str(raw["value"])
+        label = str(raw.get("label") or key)
+        depth = int(raw.get("depth", 1))
+        perm = _opt_str(raw.get("permission"))
+        exp = _opt_float(raw.get("expires_at") if "expires_at" in raw else raw.get("expires"))
+        out.append(Detail(key=key, label=label, value=value, depth=depth, permission=perm, expires_at=exp))
+    return tuple(out)
+
+
+class StudyWebApp:
+    """In-process StudyLedger web application holding MemoryService & StudyLedgerService."""
+
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        owner: str = "student",
+        default_course: str = "CS-OS-2026Fall",
+        default_lecture: str = "Lec08-VirtualMemory",
+        allowed_permissions: frozenset[str] = frozenset(DEFAULT_PERMS),
+        initial_now: float = float(100 * DAY),
+        allowed_hosts: frozenset[str] | None = None,
+        max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        request_timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
+        ui_html_path: Path | None = None,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.owner = owner
+        self.default_course = default_course
+        self.default_lecture = default_lecture
+        self.allowed_permissions = frozenset(allowed_permissions)
+        self.current_now = float(initial_now)
+        self.allowed_hosts = allowed_hosts if allowed_hosts is not None else frozenset(LOOPBACK_HOSTS)
+        self.max_body_bytes = int(max_body_bytes)
+        self.request_timeout_sec = float(request_timeout_sec)
+        self.operator_token = secrets.token_urlsafe(24)
+        self.ui_html_path = ui_html_path or (Path(__file__).resolve().with_name("study_ui.html"))
+        self._lock = threading.RLock()
+        self.svc = MemoryService(str(self.db_path))
+        self.study = StudyLedgerService(self.svc)
+        self._demo_seeded = False
+
+    def build_access(
+        self,
+        *,
+        course: str | None = None,
+        lecture: str | None = None,
+        requested_perms: list[str] | None = None,
+    ) -> Access:
+        proj = self.default_course if course is None else (_opt_str(course))
+        sess = _opt_str(lecture) or self.default_lecture
+        if requested_perms is None:
+            perms = self.allowed_permissions
+        else:
+            req_set = frozenset(str(p) for p in requested_perms)
+            perms = req_set & self.allowed_permissions
+        return Access(self.owner, sess, proj, perms)
+
+    def render_index_html(self) -> str:
+        html = self.ui_html_path.read_text(encoding="utf-8")
+        bootstrap = {
+            "version": __version__,
+            "owner": self.owner,
+            "default_course": self.default_course,
+            "default_lecture": self.default_lecture,
+            "allowed_permissions": sorted(self.allowed_permissions),
+            "initial_now": self.current_now,
+            "operator_token": self.operator_token,
+            "demo_seeded": self._demo_seeded,
+        }
+        payload = json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/")
+        return html.replace("__STUDY_BOOTSTRAP_JSON__", payload)
+
+    def seed_demo(self) -> dict[str, Any]:
+        """Seed an explicitly demo-badged 《操作系统 CS-OS-2026Fall》 study scenario."""
+        with self._lock:
+            if self._demo_seeded:
+                return {"ok": True, "already_seeded": True, "is_demo": True}
+
+            t_base = self.current_now
+            course = self.default_course
+            acc_w3 = self.build_access(course=course, lecture="Lec03-Paging")
+            acc_w8 = self.build_access(course=course, lecture="Lec08-VirtualMemory")
+            acc_old = self.build_access(course=course, lecture="Lec01-Intro")
+
+            # 1. Bilingual course glossary
+            self.study.glossary.upsert_term(
+                self.owner, course, "tlb-lookup", "TLB",
+                ["快表", "Translation Lookaside Buffer", "相联存储器"],
+                definition_hint="高速缓存页表项以加速虚拟地址到物理地址转换",
+                now=t_base - 20 * DAY,
+            )
+            self.study.glossary.upsert_term(
+                self.owner, course, "virtual-memory", "虚拟内存",
+                ["Virtual Memory", "分页管理", "地址空间抽象"],
+                definition_hint="为进程提供连续且隔离的逻辑地址空间",
+                now=t_base - 20 * DAY,
+            )
+            self.study.glossary.upsert_term(
+                self.owner, course, "page-fault", "缺页中断",
+                ["Page Fault", "缺页异常"],
+                definition_hint="访问未驻留物理内存的页面时触发操作系统调页",
+                now=t_base - 20 * DAY,
+            )
+
+            # 2. Week 3 TLB note (confirmed, later overridden by Week 8 errata)
+            c_tlb_old = self.study.capture_note(
+                acc_w3,
+                question="TLB 未命中时操作系统需要做哪些操作？（第 3 周旧笔记）",
+                raw_transcript="板书 OCR：TLB 未命中时直接终止当前进程并返回段错误。",
+                source_key="demo-os-tlb-w3",
+                summary="【旧笔记·待勘误】TLB 未命中时直接终止进程",
+                canonical_key="tlb-lookup",
+                source_type="ocr_board",
+                source_ref="第3周课件 P18（演示数据）",
+                key_concepts=["页表", "回填TLB"],
+                now=t_base - 14 * DAY,
+                is_demo=True,
+            )
+            self.svc.confirm_memory(
+                acc_w3, c_tlb_old["memory_id"], c_tlb_old["version"], include_summary=True, now=t_base - 14 * DAY
+            )
+
+            # 3. Week 8 Errata with newer evidence overriding Week 3
+            errata_res = self.study.submit_errata(
+                acc_w8,
+                canonical_key="tlb-lookup",
+                question="TLB 未命中时正确的地址转换流程是什么？",
+                raw_errata_text="教师第 8 周勘误 PPT：TLB 未命中并非段错误，而是查询内存多级页表并将页表项回填 TLB。",
+                source_key="demo-os-tlb-w8-errata",
+                new_summary="TLB（快表）未命中时先查内存多级页表，再将映射回填 TLB；仅缺页时触发缺页中断",
+                evidence_key="demo-ppt-w8-errata-p42",
+                source_ref="第8周勘误 PPT P42（演示数据）",
+                key_concepts=["多级页表", "回填TLB", "缺页中断"],
+                verified_at=t_base - 2 * DAY,
+                now=t_base - 2 * DAY,
+                is_demo=True,
+            )
+
+            # 4. OCR typo note + sensitive reflection field behind 5s ticket
+            c_ocr = self.study.capture_note(
+                acc_w8,
+                question="什么是缺页中断？触发后内核如何处理？",
+                raw_transcript="板书 OCR（含识别错字）：缺页中段发生后，操作系统从磁盘交换区调入页面并更新页表项。",
+                source_key="demo-os-pagefault-ocr",
+                summary="缺页中段发生后，系统从磁盘调入目标页并更新页表",
+                canonical_key="page-fault",
+                source_type="ocr_board",
+                source_ref="第8周板书拍照 OCR（演示数据）",
+                key_concepts=["磁盘调入", "更新页表", "恢复执行"],
+                reflection="上次小测把缺页中断和普通系统调用混淆了，需重点对比 trap 与 page fault 的恢复地址差异。",
+                now=t_base - 3 * DAY,
+                is_demo=True,
+            )
+
+            # 5. Aging fragment approaching the 30-day decay milestone
+            c_aging = self.study.capture_note(
+                acc_old,
+                question="课堂顺带提及的早年批处理磁带调度细节（临近 30 天衰减）",
+                raw_transcript="随堂口述记录：早年单道批处理磁带机需人工挂载作业卡。",
+                source_key="demo-os-aging-w1",
+                summary="早年单道批处理使用磁带机人工顺序挂载作业",
+                canonical_key="legacy-batch-note",
+                source_type="asr_voice",
+                source_ref="第1周随堂录音（演示数据）",
+                key_concepts=["单道批处理", "磁带机"],
+                details=[
+                    Detail("slide_hint", "幻灯片补充", "仅作为历史背景了解，非期末重点", depth=4),
+                    Detail("extra_example", "课外例子", "IBM 7094 早期卡片机", depth=5),
+                ],
+                now=t_base - 27 * DAY,
+                is_demo=True,
+            )
+
+            self._demo_seeded = True
+            return {
+                "ok": True,
+                "is_demo": True,
+                "already_seeded": False,
+                "course": course,
+                "seeded_ids": [
+                    c_tlb_old["memory_id"],
+                    errata_res["errata_card"]["memory_id"],
+                    c_ocr["memory_id"],
+                    c_aging["memory_id"],
+                ],
+                "errata_overrode_previous": errata_res["overrode_previous"],
+            }
+
+    def get_state(
+        self,
+        *,
+        course: str | None = None,
+        lecture: str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Strictly read-only state snapshot (``now`` previews without mutating clock)."""
+        with self._lock:
+            eff_now = self.current_now if now is None else float(now)
+            acc = self.build_access(course=course, lecture=lecture)
+            snap = self.study.get_workspace_snapshot(acc, now=eff_now)
+            snap["ok"] = True
+            snap["version"] = __version__
+            snap["server_clock_now"] = self.current_now
+            snap["clock_is_preview"] = now is not None and float(now) != self.current_now
+            snap["demo_seeded"] = self._demo_seeded
+            snap["allowed_permissions"] = sorted(self.allowed_permissions)
+            return snap
+
+    def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            eff_now = _opt_float(payload.get("now"))
+            if eff_now is None:
+                eff_now = self.current_now
+            course = payload.get("course") if "course" in payload else self.default_course
+            lecture = _opt_str(payload.get("lecture")) or self.default_lecture
+            req_perms = payload.get("permissions")
+            if req_perms is not None and not isinstance(req_perms, list):
+                raise ValueError("permissions must be a list of strings")
+            acc = self.build_access(
+                course=(str(course) if course is not None else None),
+                lecture=lecture,
+                requested_perms=[str(p) for p in req_perms] if req_perms is not None else None,
+            )
+
+            if path == "/api/study/clock":
+                if "advance_days" in payload and payload["advance_days"] is not None:
+                    self.current_now += float(payload["advance_days"]) * DAY
+                elif "now" in payload and payload["now"] is not None:
+                    self.current_now = float(payload["now"])
+                else:
+                    raise ValueError("clock requires now or advance_days")
+                return {"ok": True, "now": self.current_now}
+
+            if path == "/api/study/seed-demo":
+                return self.seed_demo()
+
+            if path == "/api/study/capture":
+                res = self.study.capture_note(
+                    acc,
+                    question=str(payload["question"]),
+                    raw_transcript=str(payload["raw_transcript"]),
+                    source_key=str(payload.get("source_key") or f"cap-{secrets.token_hex(4)}"),
+                    summary=str(payload["summary"]),
+                    canonical_key=str(payload["canonical_key"]),
+                    source_type=str(payload.get("source_type") or "ocr_board"),
+                    source_ref=str(payload.get("source_ref") or ""),
+                    key_concepts=_as_str_list(payload.get("key_concepts")),
+                    details=_parse_details(payload.get("details")),
+                    reflection=_opt_str(payload.get("reflection")),
+                    observed_at=_opt_float(payload.get("observed_at")),
+                    expires_at=_opt_float(payload.get("expires_at")),
+                    now=eff_now,
+                    is_demo=bool(payload.get("is_demo", False)),
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/correct":
+                detail_updates_raw = payload.get("detail_updates")
+                detail_updates: dict[str, str] | None = None
+                if detail_updates_raw is not None:
+                    if not isinstance(detail_updates_raw, dict):
+                        raise ValueError("detail_updates must be an object")
+                    detail_updates = {str(k): str(v) for k, v in detail_updates_raw.items()}
+                res = self.study.correct_note(
+                    acc,
+                    str(payload["memory_id"]),
+                    int(payload["version"]),
+                    new_summary=(str(payload["new_summary"]) if payload.get("new_summary") not in (None, "") else None),
+                    detail_updates=detail_updates,
+                    reason=str(payload.get("reason") or ""),
+                    observed_at=_opt_float(payload.get("observed_at")),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/errata":
+                res = self.study.submit_errata(
+                    acc,
+                    canonical_key=str(payload["canonical_key"]),
+                    question=str(payload["question"]),
+                    raw_errata_text=str(payload["raw_errata_text"]),
+                    source_key=str(payload.get("source_key") or f"err-{secrets.token_hex(4)}"),
+                    new_summary=str(payload["new_summary"]),
+                    evidence_key=str(payload.get("evidence_key") or f"ev-{secrets.token_hex(4)}"),
+                    source_ref=str(payload.get("source_ref") or ""),
+                    key_concepts=_as_str_list(payload.get("key_concepts")),
+                    details=_parse_details(payload.get("details")),
+                    verified_at=_opt_float(payload.get("verified_at")),
+                    now=eff_now,
+                    is_demo=bool(payload.get("is_demo", False)),
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/quiz/start":
+                quiz = self.study.get_recall_quiz(acc, str(payload["memory_id"]), now=eff_now)
+                if quiz is None:
+                    return {"ok": False, "error": "Memory not live or study card not found", "type": "NotFoundError"}
+                return {"ok": True, "result": quiz}
+
+            if path == "/api/study/quiz/submit":
+                res = self.study.submit_recall_attempt(
+                    acc,
+                    str(payload["memory_id"]),
+                    str(payload.get("response_text") or ""),
+                    now=eff_now,
+                    auto_confirm=bool(payload.get("auto_confirm", False)),
+                    pass_threshold=float(payload.get("pass_threshold", 0.60)),
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/confirm":
+                res = self.study.confirm_after_recall(
+                    acc,
+                    str(payload["memory_id"]),
+                    int(payload["version"]),
+                    field_keys=_as_str_list(payload.get("field_keys")),
+                    now=eff_now,
+                    force_unverified=bool(payload.get("force_unverified", False)),
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/ticket/reflection":
+                fkeys = _as_str_list(payload.get("field_keys")) or ["reflection"]
+                res = self.study.reveal_reflection_ticket(
+                    acc,
+                    str(payload["memory_id"]),
+                    int(payload["version"]),
+                    query=str(payload.get("query") or ""),
+                    field_keys=fkeys,
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/glossary/upsert":
+                entry = self.study.glossary.upsert_term(
+                    self.owner,
+                    _opt_str(payload.get("term_course")) if "term_course" in payload else acc.project,
+                    str(payload["canonical_key"]),
+                    str(payload["term"]),
+                    _as_str_list(payload.get("aliases")),
+                    definition_hint=str(payload.get("definition_hint") or ""),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": entry.to_dict()}
+
+            if path == "/api/study/glossary/delete":
+                deleted = self.study.glossary.delete_term(
+                    self.owner,
+                    _opt_str(payload.get("term_course")) if "term_course" in payload else acc.project,
+                    str(payload["canonical_key"]),
+                )
+                return {"ok": True, "result": {"deleted": deleted}}
+
+            if path == "/api/study/search/hybrid":
+                query = str(payload.get("query") or "")
+                limit = int(payload.get("limit", 10))
+                direct_res = self.svc.search(acc, query, limit=limit, now=eff_now)
+                hybrid_res = self.study.glossary.hybrid_search(
+                    self.svc, acc, query, limit=limit, now=eff_now
+                )
+                return {
+                    "ok": True,
+                    "result": {
+                        "direct": {
+                            "hits": [
+                                {
+                                    "memory_id": h.memory_id,
+                                    "level": h.level,
+                                    "score": round(h.score, 4),
+                                    "version": h.version,
+                                    "summary": h.summary,
+                                    "permanent": h.permanent,
+                                    "summary_redacted_l1": h.level == "L1" and h.summary is None,
+                                }
+                                for h in direct_res.hits
+                            ]
+                        },
+                        "hybrid": hybrid_res.to_dict(),
+                    },
+                }
+
+            if path == "/api/study/decay":
+                only_proj = acc.project if payload.get("scoped", True) else None
+                acts = self.svc.run_decay(acc, now=eff_now, project=only_proj)
+                return {
+                    "ok": True,
+                    "result": {
+                        "scoped_project": only_proj,
+                        "action_count": len(acts),
+                        "actions": [list(a) for a in acts],
+                    },
+                }
+
+            if path == "/api/study/forget":
+                res = self.study.forget_note(
+                    acc,
+                    str(payload["memory_id"]),
+                    erase_text=bool(payload.get("erase_text", False)),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/relay/export":
+                bundle = self.study.glossary.export_course_bundle(
+                    self.svc,
+                    acc,
+                    now=eff_now,
+                    field_keys=_as_str_list(payload.get("field_keys")),
+                )
+                return {"ok": True, "result": bundle}
+
+            if path == "/api/study/relay/import":
+                bundle_obj = payload.get("bundle")
+                if not isinstance(bundle_obj, dict):
+                    raise ValueError("bundle must be a JSON object")
+                res = self.study.glossary.import_course_bundle(
+                    self.svc,
+                    acc,
+                    bundle_obj,
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            raise KeyError(f"Unknown endpoint: {path}")
+
+
+def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
+    class StudyLedgerRequestHandler(BaseHTTPRequestHandler):
+        timeout = app.request_timeout_sec
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def _server_port(self) -> int:
+            addr = self.server.server_address
+            if isinstance(addr, tuple) and len(addr) >= 2:
+                return int(addr[1])
+            return 80
+
+        def _check_host_header(self) -> str | None:
+            hosts = self.headers.get_all("Host")
+            if not hosts or len(hosts) != 1:
+                return "Missing or duplicate Host header"
+            parsed = _parse_host_header(hosts[0])
+            if parsed is None:
+                return "Malformed Host header"
+            hostname, port = parsed
+            if hostname not in app.allowed_hosts:
+                return f"Disallowed Host header: {hostname}"
+            effective_port = 80 if port is None else port
+            if effective_port != self._server_port():
+                return f"Disallowed Host port: {effective_port}"
+            return None
+
+        def _check_origin_and_fetch_site(self) -> str | None:
+            fetch_sites = self.headers.get_all("Sec-Fetch-Site")
+            if fetch_sites:
+                if len(fetch_sites) != 1:
+                    return "Duplicate Sec-Fetch-Site headers"
+                norm_site = fetch_sites[0].strip().lower()
+                if norm_site not in ("same-origin", "none"):
+                    return f"Disallowed Sec-Fetch-Site: {norm_site}"
+            origins = self.headers.get_all("Origin")
+            if origins:
+                if len(origins) != 1:
+                    return "Duplicate Origin headers"
+                raw_origin = origins[0].strip()
+                if raw_origin.lower() == "null":
+                    return "Disallowed null Origin"
+                parsed = urlparse(raw_origin)
+                if (
+                    parsed.scheme != "http"
+                    or parsed.hostname is None
+                    or parsed.username is not None
+                    or parsed.password is not None
+                    or parsed.path not in ("", "/")
+                    or parsed.query
+                    or parsed.fragment
+                ):
+                    return "Malformed or disallowed Origin header"
+                origin_host = parsed.hostname.lower()
+                origin_port = 80 if parsed.port is None else parsed.port
+                if origin_host not in app.allowed_hosts or origin_port != self._server_port():
+                    return f"Disallowed Origin: {raw_origin}"
+            return None
+
+        def _send_json(self, status: int, data: dict[str, Any]) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_html(self, status: int, html_text: str) -> None:
+            raw = html_text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            )
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_post_body(self) -> tuple[dict[str, Any] | None, tuple[int, str, str] | None]:
+            if self.headers.get("Transfer-Encoding") is not None:
+                return None, (HTTPStatus.BAD_REQUEST, "ContentLengthError", "Transfer-Encoding is not supported")
+            cl_headers = self.headers.get_all("Content-Length")
+            if not cl_headers:
+                length = 0
+            elif len(cl_headers) > 1:
+                return None, (HTTPStatus.BAD_REQUEST, "ContentLengthError", "Duplicate Content-Length headers")
+            else:
+                raw_cl = cl_headers[0].strip()
+                if not _DIGITS_RE.fullmatch(raw_cl):
+                    return None, (HTTPStatus.BAD_REQUEST, "ContentLengthError", f"Invalid Content-Length: {raw_cl!r}")
+                length = int(raw_cl)
+            if length > app.max_body_bytes:
+                return None, (
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    "PayloadTooLargeError",
+                    f"Request body exceeds max_body_bytes ({app.max_body_bytes})",
+                )
+            try:
+                raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            except TimeoutError:
+                return None, (
+                    HTTPStatus.REQUEST_TIMEOUT,
+                    "TimeoutError",
+                    f"Timed out reading request body after {app.request_timeout_sec:g}s",
+                )
+            try:
+                payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+                if not isinstance(payload, dict):
+                    raise ValueError("JSON body must be an object")
+                return payload, None
+            except Exception as exc:
+                return None, (HTTPStatus.BAD_REQUEST, "JSONError", f"Invalid JSON: {exc}")
+
+        def do_GET(self) -> None:  # noqa: N802
+            host_err = self._check_host_header()
+            if host_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                return
+
+            parsed = urlparse(self.path)
+            if parsed.path in ("/", "/index.html"):
+                self._send_html(HTTPStatus.OK, app.render_index_html())
+                return
+            if parsed.path == "/api/health":
+                self._send_json(HTTPStatus.OK, {"ok": True, "app": "studyledger", "version": __version__})
+                return
+            if parsed.path == "/api/study/state":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                course = qs.get("course", [None])[0]
+                lecture = qs.get("lecture", [None])[0]
+                now_q = qs.get("now", [None])[0]
+                try:
+                    now_val = float(now_q) if now_q not in (None, "") else None
+                    self._send_json(HTTPStatus.OK, app.get_state(course=course, lecture=lecture, now=now_val))
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Not found: {parsed.path}"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            host_err = self._check_host_header()
+            if host_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                return
+
+            origin_err = self._check_origin_and_fetch_site()
+            if origin_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                return
+
+            if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                )
+                return
+
+            payload, body_err = self._read_post_body()
+            if body_err is not None or payload is None:
+                status, err_type, err_msg = body_err or (HTTPStatus.BAD_REQUEST, "JSONError", "Invalid body")
+                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type})
+                return
+
+            parsed = urlparse(self.path)
+            try:
+                res = app.dispatch_post(parsed.path, payload)
+                status = HTTPStatus.OK if res.get("ok", True) else HTTPStatus.NOT_FOUND
+                self._send_json(status, res)
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+            except KeyError as exc:
+                status = HTTPStatus.NOT_FOUND if "Unknown endpoint" in str(exc) else HTTPStatus.BAD_REQUEST
+                self._send_json(status, {"ok": False, "error": str(exc), "type": "KeyError"})
+            except (ValueError, TypeError, sqlite3.Error, AssertionError) as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                )
+
+    return StudyLedgerRequestHandler
+
+
+def build_study_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="layered-memory-study",
+        description=(
+            "StudyLedger (Plan B) mobile-first local frontend framework backed by "
+            "layered-memory + StudyGlossary + StudyLedgerService."
+        ),
+    )
+    parser.add_argument("--db", type=Path, default=None, help="SQLite DB path (omit with --ephemeral for scratch DB)")
+    parser.add_argument("--ephemeral", action="store_true", help="Create a temporary scratch SQLite DB")
+    parser.add_argument("--owner", default="student", help="Trusted owner identity (default: student)")
+    parser.add_argument("--course", default="CS-OS-2026Fall", help="Default course/project scope")
+    parser.add_argument("--lecture", default="Lec08-VirtualMemory", help="Default lecture/session scope")
+    parser.add_argument("--perm", action="append", default=[], help="Allowed permission (repeatable; default: full operator set)")
+    parser.add_argument("--now", type=float, default=float(100 * DAY), help="Initial simulated business clock in seconds")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8766, help="Bind port (default: 8766; 0 for random free port)")
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow binding non-loopback address (Host-header validation stays active; use --allowed-host).",
+    )
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        help="Additional Host header hostname or IP (without port) to allow alongside loopback (repeatable)",
+    )
+    parser.add_argument("--seed-demo", action="store_true", help="Seed explicitly demo-badged CS-OS-2026Fall notes")
+    parser.add_argument("--open-browser", action="store_true", help="Open StudyLedger URL in the default browser")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_study_parser()
+    args = parser.parse_args(argv)
+    if args.host not in LOOPBACK_HOSTS and not args.allow_remote:
+        parser.error(
+            f"Refusing to bind non-loopback host '{args.host}' without --allow-remote (see SECURITY.md)."
+        )
+
+    temp_ctx: tempfile.TemporaryDirectory[str] | None = None
+    if args.ephemeral or args.db is None:
+        temp_ctx = tempfile.TemporaryDirectory(prefix="lm-study-demo-")
+        db_path = Path(temp_ctx.name) / "studyledger.db"
+    else:
+        db_path = args.db
+
+    perms = frozenset(args.perm) if args.perm else frozenset(DEFAULT_PERMS)
+    try:
+        allowed_hosts = resolve_allowed_hosts(args.host, args.allowed_host)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    try:
+        app = StudyWebApp(
+            db_path,
+            owner=args.owner,
+            default_course=args.course,
+            default_lecture=args.lecture,
+            allowed_permissions=perms,
+            initial_now=args.now,
+            allowed_hosts=allowed_hosts,
+        )
+        if args.seed_demo:
+            app.seed_demo()
+
+        server = ThreadingHTTPServer((args.host, args.port), make_study_handler(app))
+        actual_host, actual_port = server.server_address[0], server.server_address[1]
+        display_host = "127.0.0.1" if actual_host in ("127.0.0.1", "0.0.0.0") else str(actual_host)
+        url = f"http://{display_host}:{actual_port}/"
+        print(f"StudyLedger Frontend Server v{__version__}")
+        print(f"  URL     : {url}")
+        print(f"  Database: {app.db_path} (sidecar: {app.study.sidecar_path})")
+        print(f"  Course  : owner={app.owner} course={app.default_course} lecture={app.default_lecture}")
+        print("Press Ctrl+C to stop.", flush=True)
+        if args.open_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nShutting down...")
+        finally:
+            server.server_close()
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
