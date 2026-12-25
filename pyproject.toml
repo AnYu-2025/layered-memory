@@ -25,6 +25,7 @@ layered-memory = "layered_memory.cli:main"
 layered-memory-web = "layered_memory.web:main"
 layered-memory-study = "layered_memory.study_web:main"
 layered-memory-eval = "layered_memory.study_eval:main"
+layered-memory-pilot = "layered_memory.study_pilot:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
