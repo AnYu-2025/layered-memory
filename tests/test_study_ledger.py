@@ -551,8 +551,8 @@ class StudyLedgerModulesTest(unittest.TestCase):
             summary="安全导出测试摘要",
             canonical_key="sec-ck",
             details=[
-                Detail("pub_tip", "公开提示", "public-ok-val", depth=2),
-                Detail("locked_tip", "受限提示", "locked-secret-val", depth=3, permission="memory:confirm"),
+                Detail("pub_tip", "公开提示", "public-ok-val", depth=1),
+                Detail("locked_tip", "受限提示", "locked-secret-val", depth=1, permission="memory:confirm"),
             ],
             reflection="sensitive-reflection-secret",
             now=self.t0,
