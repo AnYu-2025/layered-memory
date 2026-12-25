@@ -50,6 +50,11 @@ from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.handoff import (
+    create_handoff_packet,
+    import_handoff_packet,
+    verify_handoff_packet,
+)
 from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
 from layered_memory.policy import evaluate_policy, scan_payload
@@ -989,6 +994,122 @@ class MemoryWebApp:
                 scanned = scan_payload(text, custom_rules)
                 json.dumps(scanned, ensure_ascii=False, allow_nan=False)
                 return {"ok": True, "dropped_permissions": dropped, **scanned}
+
+            if path == "/api/handoff/export":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {
+                        "owner", "permissions", "db", "access", "path",
+                        "file", "input", "filename", "filepath", "output",
+                    }
+                )
+                if blocked:
+                    raise ValueError(
+                        "handoff export cannot override server Access or accept file paths: "
+                        + ", ".join(blocked)
+                    )
+                query = payload.get("query", "")
+                if query is None:
+                    query = ""
+                if not isinstance(query, str):
+                    raise ValueError("query must be a string")
+                scopes = payload.get("scopes", payload.get("scope"))
+                budget_raw = payload.get("budget_tokens", 4000)
+                if isinstance(budget_raw, bool) or not isinstance(budget_raw, int):
+                    raise ValueError("budget_tokens must be an integer")
+                title = payload.get("title")
+                if title is not None and not isinstance(title, str):
+                    raise ValueError("title must be a string")
+                if "redact_secrets" in payload and not isinstance(payload["redact_secrets"], bool):
+                    raise ValueError("redact_secrets must be a boolean")
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                packet = create_handoff_packet(
+                    self.service,
+                    access,
+                    query=query,
+                    scopes=scopes,
+                    budget_tokens=int(budget_raw),
+                    title=title,
+                    redact_secrets=bool(payload.get("redact_secrets", True)),
+                    now=at,
+                )
+                json.dumps(packet, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **packet}
+
+            if path == "/api/handoff/verify":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {
+                        "owner", "permissions", "db", "access", "path",
+                        "file", "input", "filename", "filepath",
+                    }
+                )
+                if blocked:
+                    raise ValueError(
+                        "handoff verify accepts an inline packet only: "
+                        + ", ".join(blocked)
+                    )
+                packet_obj = payload.get("packet")
+                if not isinstance(packet_obj, dict):
+                    raise ValueError("packet must be an inline JSON object")
+                verified = verify_handoff_packet(packet_obj)
+                body = verified.to_dict()
+                json.dumps(body, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **body}
+
+            if path == "/api/handoff/import":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {
+                        "owner", "permissions", "db", "access", "path",
+                        "file", "input", "filename", "filepath",
+                    }
+                )
+                if blocked:
+                    raise ValueError(
+                        "handoff import accepts an inline packet only: "
+                        + ", ".join(blocked)
+                    )
+                packet_obj = payload.get("packet")
+                if not isinstance(packet_obj, dict):
+                    raise ValueError("packet must be an inline JSON object")
+                if "dry_run" in payload and not isinstance(payload["dry_run"], bool):
+                    raise ValueError("dry_run must be a boolean")
+                dry_run = payload.get("dry_run", True)
+                if "redact_on_import" in payload and not isinstance(
+                    payload["redact_on_import"], bool
+                ):
+                    raise ValueError("redact_on_import must be a boolean")
+                if "recreate_links" in payload and not isinstance(
+                    payload["recreate_links"], bool
+                ):
+                    raise ValueError("recreate_links must be a boolean")
+                scope = payload.get("scope")
+                if scope is not None and not isinstance(scope, str):
+                    raise ValueError("scope must be a string")
+                if dry_run is False:
+                    if "memory:write" not in access.permissions:
+                        raise PermissionError("memory:write is required")
+                    if "conversation:write" not in access.permissions:
+                        raise PermissionError("conversation:write is required")
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                imported = import_handoff_packet(
+                    self.service,
+                    access,
+                    packet_obj,
+                    scope=scope,
+                    dry_run=bool(dry_run),
+                    redact_on_import=bool(payload.get("redact_on_import", True)),
+                    recreate_links=bool(payload.get("recreate_links", True)),
+                    now=at,
+                    surface="web",
+                    actor=access.session,
+                )
+                payload_out = imported.to_dict()
+                json.dumps(payload_out, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **payload_out}
 
             if path == "/api/ingest":
                 blocked = sorted(

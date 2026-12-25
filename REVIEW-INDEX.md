@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **483 tests**.
+Package **0.4.2** · **489 tests**.
 
 ## Where things live
 
@@ -39,6 +39,7 @@ Package **0.4.2** · **483 tests**.
 | `src/layered_memory/ingest.py` | Idempotent Markdown/JSONL ingestion and L1 Markdown knowledge-base export |
 | `src/layered_memory/timeline.py` | Episodic timeline, deterministic session digest, and decay forecast |
 | `src/layered_memory/policy.py` | Declarative policy, retention quota, and secret/PII hygiene guard |
+| `src/layered_memory/handoff.py` | Verified multi-agent handoff packets, integrity checks, and dry-run import |
 | `src/layered_memory/batch.py` | Public-API JSONL import/export |
 | `src/layered_memory/web.py` / `web_ui.html` | Optional loopback local acceptance console |
 | `src/layered_memory/study_*.py` / `study_ui.html` | Optional StudyLedger sidecar modules & mobile PWA (`docs/STUDYLEDGER.md`) |

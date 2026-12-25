@@ -42,6 +42,12 @@ from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import run_doctor
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.graph import MemoryGraph
+from layered_memory.handoff import (
+    MAX_PACKET_BYTES,
+    create_handoff_packet,
+    import_handoff_packet,
+    verify_handoff_packet,
+)
 from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
 from layered_memory.policy import DEFAULT_MAX_BYTES as POLICY_MAX_BYTES
@@ -742,6 +748,46 @@ def tool_definitions() -> list[JsonDict]:
             read_only=True,
         ),
         _tool(
+            "memory_handoff_export",
+            "Export a verified Access-scoped L1 handoff packet. Read-only; "
+            "never returns field values. Secrets are redacted by default. "
+            "Access and now are server-bound.",
+            {
+                "query": str_prop,
+                "scopes": {"type": "array", "items": {"type": "string"}},
+                "budget_tokens": {"type": "integer", "minimum": 32, "maximum": 1000000},
+                "title": str_prop,
+                "redact_secrets": bool_prop,
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_handoff_verify",
+            "Verify an inline handoff packet. Read-only; rejects tampering, "
+            "NaN/Inf, NUL bytes, and oversized payloads.",
+            {
+                "packet": {"type": "object"},
+            },
+            ["packet"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_handoff_import",
+            "Verify and preview or import an inline handoff packet. Defaults to "
+            "dry_run=true. Accepts packet only; filesystem paths are rejected. "
+            "Access and now are server-bound.",
+            {
+                "packet": {"type": "object"},
+                "scope": {"type": "string", "enum": ["user", "project", "session"]},
+                "dry_run": bool_prop,
+                "redact_on_import": bool_prop,
+                "recreate_links": bool_prop,
+            },
+            ["packet"],
+            read_only=False,
+        ),
+        _tool(
             "memory_policy_scan",
             "Scan inline text for leaked secret patterns and return findings plus "
             "redacted_text. Read-only; findings never echo raw secret values.",
@@ -1025,6 +1071,9 @@ class McpMemoryServer:
             "memory_digest": McpMemoryServer._tool_digest,
             "memory_policy_check": McpMemoryServer._tool_policy_check,
             "memory_policy_scan": McpMemoryServer._tool_policy_scan,
+            "memory_handoff_export": McpMemoryServer._tool_handoff_export,
+            "memory_handoff_verify": McpMemoryServer._tool_handoff_verify,
+            "memory_handoff_import": McpMemoryServer._tool_handoff_import,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -1208,7 +1257,16 @@ class McpMemoryServer:
             name == "memory_ingest_text"
             and arguments.get("dry_run", True) is False
         )
-        mutating = name in WRITE_TOOLS or name in STUDY_WRITE_TOOLS or ingest_execute
+        handoff_execute = (
+            name == "memory_handoff_import"
+            and arguments.get("dry_run", True) is False
+        )
+        mutating = (
+            name in WRITE_TOOLS
+            or name in STUDY_WRITE_TOOLS
+            or ingest_execute
+            or handoff_execute
+        )
         dry_apply = (
             name == "memory_consolidate_apply"
             and arguments.get("dry_run", True) is not False
@@ -1283,7 +1341,8 @@ class McpMemoryServer:
                 and bool(result.get("dry_run", True))
             )
             skip_ingest = name == "memory_ingest_text"
-            if not skip_dry_apply and not skip_ingest:
+            skip_handoff = name == "memory_handoff_import"
+            if not skip_dry_apply and not skip_ingest and not skip_handoff:
                 # apply_consolidation already records a single privacy-safe
                 # consolidate event on execute; skip the generic surface event.
                 if name != "memory_consolidate_apply":
@@ -2050,6 +2109,99 @@ class McpMemoryServer:
             now=self._now(),
         )
         return report.to_dict()
+
+    def _tool_handoff_export(self, args: Mapping[str, Any]) -> JsonDict:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "input", "filename", "filepath", "output", "db"}
+        )
+        if blocked:
+            raise ValueError(
+                "memory_handoff_export cannot accept filesystem paths: "
+                + ", ".join(blocked)
+            )
+        _reject_unknown(
+            args,
+            frozenset({"query", "scopes", "budget_tokens", "title", "redact_secrets"}),
+        )
+        query = _as_raw_str(args, "query", required=False, max_bytes=4096)
+        budget = _as_int(args, "budget_tokens", required=False, lower=32, upper=1_000_000)
+        title = _as_raw_str(args, "title", required=False, max_bytes=256)
+        scopes = args.get("scopes")
+        if scopes is not None and (
+            not isinstance(scopes, list) or any(not isinstance(item, str) for item in scopes)
+        ):
+            raise ValueError("scopes must be a list of strings")
+        packet = create_handoff_packet(
+            self.service,
+            self.access,
+            query="" if query is None else query,
+            scopes=scopes,
+            budget_tokens=4000 if budget is None else budget,
+            title=title,
+            redact_secrets=_as_bool(args, "redact_secrets", default=True),
+            now=self._now(),
+        )
+        json.dumps(packet, ensure_ascii=False, allow_nan=False)
+        return packet
+
+    def _tool_handoff_verify(self, args: Mapping[str, Any]) -> JsonDict:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "input", "filename", "filepath"}
+        )
+        if blocked:
+            raise ValueError(
+                "memory_handoff_verify accepts an inline packet only: "
+                + ", ".join(blocked)
+            )
+        _reject_unknown(args, frozenset({"packet"}))
+        packet = args.get("packet")
+        if not isinstance(packet, dict):
+            raise ValueError("packet must be an object")
+        result = verify_handoff_packet(packet)
+        return result.to_dict()
+
+    def _tool_handoff_import(self, args: Mapping[str, Any]) -> JsonDict:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "input", "filename", "filepath"}
+        )
+        if blocked:
+            raise ValueError(
+                "memory_handoff_import accepts an inline packet only: "
+                + ", ".join(blocked)
+            )
+        _reject_unknown(
+            args,
+            frozenset({
+                "packet",
+                "scope",
+                "dry_run",
+                "redact_on_import",
+                "recreate_links",
+            }),
+        )
+        packet = args.get("packet")
+        if not isinstance(packet, dict):
+            raise ValueError("packet must be an object")
+        encoded = json.dumps(packet, ensure_ascii=False, allow_nan=False)
+        if len(encoded.encode("utf-8")) > MAX_PACKET_BYTES:
+            raise ValueError(f"handoff payload exceeds {MAX_PACKET_BYTES} bytes")
+        scope = _as_str(args, "scope", required=False, max_bytes=16)
+        result = import_handoff_packet(
+            self.service,
+            self.access,
+            packet,
+            scope=scope,
+            dry_run=_as_bool(args, "dry_run", default=True),
+            redact_on_import=_as_bool(args, "redact_on_import", default=True),
+            recreate_links=_as_bool(args, "recreate_links", default=True),
+            now=self._now(),
+            surface="mcp",
+            actor=self.access.session,
+        )
+        return result.to_dict()
 
     def _tool_policy_scan(self, args: Mapping[str, Any]) -> JsonDict:
         blocked = sorted(

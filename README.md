@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测与声明式策略/保留配额/密钥卫生等表征测试。全量 **483** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生与可验证多智能体交接包等表征测试。全量 **489** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`timeline`、`digest`、`policy`（含 `check` / `scan`）、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`timeline`、`digest`、`policy`（含 `check` / `scan`）、`handoff`（含 `export` / `verify` / `import`）、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -177,6 +177,22 @@ layered-memory --db memory.db --owner u --session s --project p policy scan \
 ```
 
 本地控制台提供需鉴权的只读 `POST /api/policy/check`（只接受内联 `policy` 对象，拒绝服务器路径）与 `POST /api/policy/scan`（只接受内联 `text`，返回 `findings` + `redacted_text`，JSON `allow_nan=False`）。MCP 只读工具为 `memory_policy_check` 与 `memory_policy_scan`；`--read-only` 下仍可用，客户端不能覆盖 `owner` / permissions / `now`。
+
+### 可验证多智能体交接包
+
+`src/layered_memory/handoff.py` 把当前 `Access` 可见的 L1 摘要打成确定性 JSON 包（`schema: layered-memory.handoff.v1`）。导出只读：不写库，也不创建 `memory_links` 或 `memory_audit_log`；跨 owner / project / session、过期与遗忘记忆一律排除，且永不导出 L2 字段或证据正文。可选 `--query` / `--scope`，并用 `packer.estimate_tokens` 限制在 `--budget-tokens` 内；若存在 `supersedes` 边，被更新记忆默认抑制。默认对摘要与 note 调用 `policy.redact_text()`，避免凭据跨智能体泄漏。包内只包含两端都入选的内部图谱边，并用规范化 SHA-256 `integrity_sha256` 校验。`handoff verify` 拒绝篡改、坏 schema、NaN/Inf、NUL 与超过 1 MiB 的载荷。`handoff import` 先验包，默认 dry-run；`--execute` 才按调用方 `Access` 写入，按内容指纹幂等跳过重复，可选重建内部边，并追加一条只含计数的 `handoff_import` 审计事件。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p handoff export \
+  --budget-tokens 4000 --title agent-a --output packet.json --json
+layered-memory handoff verify --input packet.json --json
+layered-memory --db dest.db --owner v --session s2 --project p2 handoff import \
+  --input packet.json
+layered-memory --db dest.db --owner v --session s2 --project p2 handoff import \
+  --input packet.json --execute
+```
+
+本地控制台提供需鉴权的只读 `POST /api/handoff/export` 与 `POST /api/handoff/verify`（只接受内联 packet，JSON `allow_nan=False`），以及 `POST /api/handoff/import`（默认 `dry_run: true`；`dry_run: false` 需要写权限；拒绝服务器路径）。MCP 工具为只读 `memory_handoff_export` / `memory_handoff_verify`，以及 `memory_handoff_import`（默认 dry-run；`dry_run=false` 时 `--read-only` 拒绝）。客户端不能覆盖 `owner` / permissions / `now`。
 
 ### 可验证快照包与原子恢复
 

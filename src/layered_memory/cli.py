@@ -36,6 +36,15 @@ from layered_memory.batch import _audit_connect, export_memories, import_jsonl, 
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.doctor import doctor_exit_code, format_doctor_text, report_json, run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.handoff import (
+    DEFAULT_BUDGET_TOKENS,
+    MAX_PACKET_BYTES,
+    create_handoff_packet,
+    dump_handoff_packet,
+    import_handoff_packet,
+    load_handoff_bytes,
+    verify_handoff_packet,
+)
 from layered_memory.ingest import (
     DEFAULT_MAX_BYTES,
     decode_ingest_bytes,
@@ -624,6 +633,122 @@ def cmd_policy_dispatch(ns: argparse.Namespace) -> int:
     if command == "scan":
         return cmd_policy_scan(ns)
     raise ValueError("policy requires a subcommand: check or scan")
+
+
+def _handoff_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "handoff_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    return getattr(ns, "now", None)
+
+
+def _handoff_access(ns: argparse.Namespace) -> Access:
+    session = getattr(ns, "handoff_session", None) or getattr(ns, "session", None)
+    if not session:
+        raise ValueError("handoff export/import requires --session")
+    project = getattr(ns, "project", None)
+    if getattr(ns, "handoff_project", None) is not None:
+        project = ns.handoff_project or None
+    owner = getattr(ns, "owner", None)
+    if not owner:
+        raise ValueError("handoff export/import requires --owner")
+    perms = tuple(ns.perm) if getattr(ns, "perm", None) else DEFAULT_PERMS
+    return Access(owner, session, project, frozenset(perms))
+
+
+def _read_handoff_input(raw_input: str) -> dict[str, Any]:
+    if raw_input == "-":
+        payload = sys.stdin.buffer.read(MAX_PACKET_BYTES + 1)
+    else:
+        path = Path(raw_input)
+        if not path.is_file():
+            raise ValueError(f"input file not found: {path}")
+        if path.stat().st_size > MAX_PACKET_BYTES:
+            raise ValueError(f"handoff payload exceeds {MAX_PACKET_BYTES} bytes")
+        payload = path.read_bytes()
+    return load_handoff_bytes(payload, max_bytes=MAX_PACKET_BYTES)
+
+
+def _write_handoff_output(packet: dict[str, Any], output: str | None) -> None:
+    text = dump_handoff_packet(packet)
+    if output in (None, "", "-"):
+        sys.stdout.write(text)
+        return
+    target = Path(output)
+    target.write_text(text, encoding="utf-8")
+
+
+def cmd_handoff_export(ns: argparse.Namespace) -> int:
+    db_path = Path(ns.db)
+    if not db_path.is_file():
+        raise ValueError("database does not exist")
+    scopes = getattr(ns, "scopes", None)
+    packet = create_handoff_packet(
+        MemoryService(db_path, read_only=True),
+        _handoff_access(ns),
+        query=getattr(ns, "query", "") or "",
+        scopes=scopes,
+        budget_tokens=int(ns.budget_tokens),
+        title=getattr(ns, "title", None),
+        now=_handoff_now(ns),
+    )
+    output = getattr(ns, "output", None)
+    if output not in (None, "", "-"):
+        _write_handoff_output(packet, output)
+    if ns.json or output in (None, "", "-"):
+        _print(packet)
+    return 0
+
+
+def cmd_handoff_verify(ns: argparse.Namespace) -> int:
+    packet = _read_handoff_input(ns.input)
+    result = verify_handoff_packet(packet)
+    payload = result.to_dict()
+    if ns.json:
+        _print(payload)
+    else:
+        sys.stdout.write(f"valid: {str(result.valid).lower()}\n")
+        sys.stdout.write(f"item_count: {result.item_count}\n")
+        sys.stdout.write(f"link_count: {result.link_count}\n")
+        for error in result.errors:
+            sys.stdout.write(f"error: {error}\n")
+    return 0 if result.valid else 1
+
+
+def cmd_handoff_import(ns: argparse.Namespace) -> int:
+    db_path = Path(ns.db)
+    dry_run = not bool(getattr(ns, "execute", False))
+    if dry_run and not db_path.is_file():
+        raise ValueError("database does not exist")
+    packet = _read_handoff_input(ns.input)
+    result = import_handoff_packet(
+        db_path if dry_run else _service_from_handoff(ns),
+        _handoff_access(ns),
+        packet,
+        scope=getattr(ns, "scope", None),
+        dry_run=dry_run,
+        now=_handoff_now(ns),
+        surface="cli",
+        actor=str(getattr(ns, "session", "") or ""),
+    )
+    payload = result.to_dict()
+    _print(payload)
+    return 0
+
+
+def _service_from_handoff(ns: argparse.Namespace) -> MemoryService:
+    return MemoryService(ns.db)
+
+
+def cmd_handoff_dispatch(ns: argparse.Namespace) -> int:
+    command = getattr(ns, "handoff_cmd", None)
+    if command == "export":
+        return cmd_handoff_export(ns)
+    if command == "verify":
+        return cmd_handoff_verify(ns)
+    if command == "import":
+        return cmd_handoff_import(ns)
+    raise ValueError("handoff requires a subcommand: export, verify, or import")
 
 
 def cmd_digest(ns: argparse.Namespace) -> int:
@@ -1820,6 +1945,66 @@ def build_parser() -> argparse.ArgumentParser:
     policy_scan.set_defaults(func=cmd_policy_dispatch)
     policy.set_defaults(func=cmd_policy_dispatch, policy_cmd=None)
 
+    handoff = sub.add_parser(
+        "handoff",
+        help=(
+            "Export, verify, or import a verified Access-scoped L1 handoff packet. "
+            "Import defaults to dry-run unless --execute is passed."
+        ),
+    )
+    handoff_sub = handoff.add_subparsers(dest="handoff_cmd", required=True)
+    handoff_export = handoff_sub.add_parser(
+        "export",
+        help="Export a read-only, secret-redacted L1 handoff packet.",
+    )
+    handoff_export.add_argument("--query", default="", help="Optional retrieval query")
+    handoff_export.add_argument(
+        "--scope",
+        dest="scopes",
+        action="append",
+        default=None,
+        choices=("user", "project", "session"),
+        help="Restrict export to this scope (repeatable)",
+    )
+    handoff_export.add_argument(
+        "--budget-tokens", type=int, default=DEFAULT_BUDGET_TOKENS
+    )
+    handoff_export.add_argument("--title", default=None)
+    handoff_export.add_argument(
+        "--output", default=None, help="Write packet JSON to this path, or - for stdout"
+    )
+    handoff_export.add_argument("--project", dest="handoff_project", default=None)
+    handoff_export.add_argument("--session", dest="handoff_session", default=None)
+    handoff_export.add_argument("--now", dest="handoff_now", type=float, default=None)
+    handoff_export.add_argument("--json", action="store_true", help="Print packet JSON")
+    handoff_export.set_defaults(func=cmd_handoff_dispatch)
+
+    handoff_verify = handoff_sub.add_parser(
+        "verify",
+        help="Verify a handoff packet without importing. Non-zero exit if invalid.",
+    )
+    handoff_verify.add_argument("--input", required=True, help="Input file path, or - for stdin")
+    handoff_verify.add_argument("--json", action="store_true", help="Print verification JSON")
+    handoff_verify.set_defaults(func=cmd_handoff_dispatch)
+
+    handoff_import = handoff_sub.add_parser(
+        "import",
+        help="Verify and preview or import a handoff packet. Default is dry-run.",
+    )
+    handoff_import.add_argument("--input", required=True, help="Input file path, or - for stdin")
+    handoff_import.add_argument("--scope", default=None, choices=("user", "project", "session"))
+    handoff_import.add_argument("--project", dest="handoff_project", default=None)
+    handoff_import.add_argument("--session", dest="handoff_session", default=None)
+    handoff_import.add_argument(
+        "--execute",
+        action="store_true",
+        help="Write imported memories. Default is dry-run with zero DB writes.",
+    )
+    handoff_import.add_argument("--now", dest="handoff_now", type=float, default=None)
+    handoff_import.add_argument("--json", action="store_true", help="Print import JSON")
+    handoff_import.set_defaults(func=cmd_handoff_dispatch)
+    handoff.set_defaults(func=cmd_handoff_dispatch, handoff_cmd=None)
+
     confirm = sub.add_parser(
         "confirm",
         help=(
@@ -2315,6 +2500,98 @@ def cmd_snapshot_dispatch(ns: argparse.Namespace) -> int:
     raise ValueError("snapshot requires a subcommand: create, verify, restore, or diff")
 
 
+def build_handoff_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="layered-memory handoff",
+        description=(
+            "Verified Access-scoped L1 handoff packets. Export is read-only. "
+            "Import defaults to dry-run unless --execute is passed."
+        ),
+    )
+    parser.add_argument("--db", type=Path, default=None, help="SQLite file path")
+    parser.add_argument("--owner", default=None)
+    parser.add_argument("--session", default=None)
+    parser.add_argument("--project", default=None)
+    parser.add_argument("--perm", action="append", default=[])
+    parser.add_argument("--now", type=float, default=None)
+    sub = parser.add_subparsers(dest="handoff_cmd", required=True)
+
+    export = sub.add_parser("export", help="Export a read-only L1 handoff packet")
+    export.add_argument("--query", default="")
+    export.add_argument(
+        "--scope",
+        dest="scopes",
+        action="append",
+        default=None,
+        choices=("user", "project", "session"),
+    )
+    export.add_argument("--budget-tokens", type=int, default=DEFAULT_BUDGET_TOKENS)
+    export.add_argument("--title", default=None)
+    export.add_argument("--output", default=None)
+    export.add_argument("--project", dest="handoff_project", default=None)
+    export.add_argument("--session", dest="handoff_session", default=None)
+    export.add_argument("--now", dest="handoff_now", type=float, default=None)
+    export.add_argument("--json", action="store_true")
+    export.set_defaults(func=cmd_handoff_dispatch)
+
+    verify = sub.add_parser("verify", help="Verify a handoff packet")
+    verify.add_argument("--input", required=True, help="Input file path, or - for stdin")
+    verify.add_argument("--json", action="store_true")
+    verify.set_defaults(func=cmd_handoff_dispatch)
+
+    import_cmd = sub.add_parser("import", help="Import a handoff packet (dry-run by default)")
+    import_cmd.add_argument("--input", required=True, help="Input file path, or - for stdin")
+    import_cmd.add_argument("--scope", default=None, choices=("user", "project", "session"))
+    import_cmd.add_argument("--project", dest="handoff_project", default=None)
+    import_cmd.add_argument("--session", dest="handoff_session", default=None)
+    import_cmd.add_argument("--execute", action="store_true")
+    import_cmd.add_argument("--now", dest="handoff_now", type=float, default=None)
+    import_cmd.add_argument("--json", action="store_true")
+    import_cmd.set_defaults(func=cmd_handoff_dispatch)
+    return parser
+
+
+def _handoff_argv_from_cli(argv: list[str]) -> list[str] | None:
+    split = _split_named_subcommand(argv, "handoff")
+    if split is None:
+        return None
+    prefix, rest = split
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument("--db", type=Path, default=None)
+    parent.add_argument("--owner", default=None)
+    parent.add_argument("--session", default=None)
+    parent.add_argument("--project", default=None)
+    parent.add_argument("--perm", action="append", default=[])
+    parent.add_argument("--now", type=float, default=None)
+    try:
+        known, unknown = parent.parse_known_args(prefix)
+    except SystemExit:
+        return None
+    if unknown:
+        return None
+    merged: list[str] = []
+    rest_has_db = any(item == "--db" or item.startswith("--db=") for item in rest)
+    rest_has_owner = any(item == "--owner" or item.startswith("--owner=") for item in rest)
+    rest_has_session = any(item == "--session" or item.startswith("--session=") for item in rest)
+    rest_has_project = any(item == "--project" or item.startswith("--project=") for item in rest)
+    rest_has_now = any(item == "--now" or item.startswith("--now=") for item in rest)
+    if known.db is not None and not rest_has_db:
+        merged.extend(["--db", str(known.db)])
+    if known.owner is not None and not rest_has_owner:
+        merged.extend(["--owner", known.owner])
+    if known.session is not None and not rest_has_session:
+        merged.extend(["--session", known.session])
+    if known.project is not None and not rest_has_project:
+        merged.extend(["--project", known.project])
+    if known.perm:
+        for perm in known.perm:
+            merged.extend(["--perm", perm])
+    if known.now is not None and not rest_has_now:
+        merged.extend(["--now", str(known.now)])
+    merged.extend(rest)
+    return merged
+
+
 def build_snapshot_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="layered-memory snapshot",
@@ -2488,6 +2765,18 @@ def main(argv: list[str] | None = None) -> int:
             code = exc.code
             return 0 if code in (0, None) else 2
         except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    handoff_argv = _handoff_argv_from_cli(argv_list)
+    if handoff_argv is not None:
+        parser = build_handoff_parser()
+        try:
+            ns = parser.parse_args(handoff_argv)
+            return cmd_handoff_dispatch(ns)
+        except SystemExit as exc:
+            code = exc.code
+            return 0 if code in (0, None) else 2
+        except (ValueError, LookupError, PermissionError, OSError, sqlite3.Error) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
     snapshot_argv = _snapshot_argv_from_cli(argv_list)
