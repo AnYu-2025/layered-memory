@@ -136,11 +136,14 @@ class FileRelayTransport:
             tmp_path = None
         except PermissionError:
             # Windows NTFS can briefly hold sharing locks during antivirus/indexer scans.
+            if tmp_path is None:
+                raise
+            replace_src = tmp_path
             replaced = False
             for _ in range(3):
                 time.sleep(0.02)
                 try:
-                    os.replace(tmp_path, target)
+                    os.replace(replace_src, target)
                     tmp_path = None
                     replaced = True
                     break
