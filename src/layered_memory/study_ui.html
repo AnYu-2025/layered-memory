@@ -301,6 +301,8 @@
     lastSearchResult: null,
     lastErrataResult: null,
     relayExportText: "",
+    markdownExportText: "",
+    evalSmokeResult: null,
     armedEraseId: null,
     listeners: [],
     subscribe(fn) { this.listeners.push(fn); },
@@ -711,12 +713,43 @@
         ${manageRows}
       </div>
       <div class="card">
-        <h2>多端课程接力包（JSON 导出 / 导入）</h2>
+        <h2>多端课程接力包（全量 / 增量 Delta + SHA-256 / Markdown 导出）</h2>
         <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
-          <button class="btn teal sm" id="btn-export-relay">导出当前课程接力包</button>
-          <button class="btn secondary sm" id="btn-import-relay">导入下方 JSON 接力包</button>
+          <button class="btn teal sm" id="btn-export-relay">导出课程全量包</button>
+          <button class="btn secondary sm" id="btn-import-relay">导入全量包</button>
+          <button class="btn sm" id="btn-export-delta">导出增量接力包 (Delta + SHA-256)</button>
+          <button class="btn secondary sm" id="btn-import-delta">导入增量接力包</button>
+          <button class="btn secondary sm" id="btn-export-md">导出 Markdown 课程笔记（仅已永久）</button>
         </div>
-        <textarea id="relay-json" class="code-area" placeholder="点击「导出」生成课程接力包，或粘贴其他终端导出的JSON…">${esc(StudyStore.relayExportText)}</textarea>
+        <textarea id="relay-json" class="code-area" placeholder="点击「导出」生成课程包/增量 Delta 包/Markdown，或粘贴其他终端导出的 JSON…">${esc(StudyStore.relayExportText)}</textarea>
+        ${(s.relay_history && s.relay_history.length) ? `
+          <h3 style="margin-top:12px;">接力历史记录</h3>
+          <div class="table-wrap"><table><thead><tr><th>packet_id</th><th>方向</th><th>设备</th><th>条数</th><th>SHA-256 前缀</th></tr></thead><tbody>
+            ${s.relay_history.map((r) => `<tr><td class="mono">${esc(r.packet_id)}</td><td>${esc(r.direction)}</td><td>${esc(r.source_device)}</td><td>${esc(r.item_count)}</td><td class="mono">${esc(String(r.sha256).slice(0, 12))}…</td></tr>`).join("")}
+          </tbody></table></div>` : ""}
+      </div>
+      <div class="card">
+        <h2>可控对照评测冒烟（合成语料 · 非真实用户数据）</h2>
+        <p class="muted">在隔离临时目录运行 Naive Flat RAG 基线 vs StudyLedger 对照实验，不修改当前课程数据库，结果明确标注为 <code>synthetic_smoke</code>。</p>
+        <div class="btn-row" style="margin-top:4px;margin-bottom:8px;">
+          <button class="btn teal sm" id="btn-run-eval-smoke">运行对照评测冒烟（合成语料）</button>
+        </div>
+        ${StudyStore.evalSmokeResult ? (() => {
+          const ev = StudyStore.evalSmokeResult.report;
+          const m = ev.metrics;
+          return `
+            <div class="banner" style="margin-bottom:10px;"><strong>${esc(ev.corpus_origin)}：</strong>${esc(ev.honesty_notice)}</div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>指标</th><th>Naive Flat RAG 基线</th><th>StudyLedger</th></tr></thead>
+              <tbody>
+                <tr><td>OCR 纠错后错误复发率（越低越好）</td><td>${esc(m.ocr_error_recurrence_rate.baseline_flat_rag)}</td><td><strong>${esc(m.ocr_error_recurrence_rate.studyledger)}</strong></td></tr>
+                <tr><td>勘误冲突最新证据命中率（越高越好）</td><td>${esc(m.errata_latest_hit_rate.baseline_flat_rag)}</td><td><strong>${esc(m.errata_latest_hit_rate.studyledger)}</strong></td></tr>
+                <tr><td>跨课干扰 Precision@5（越高越好）</td><td>${esc(m.cross_course_precision_at_5.baseline_flat_rag)}</td><td><strong>${esc(m.cross_course_precision_at_5.studyledger)}</strong></td></tr>
+                <tr><td>衰减前 Prompt Token 数</td><td>${esc(m.prompt_tokens_before_decay.baseline_flat_rag)}</td><td><strong>${esc(m.prompt_tokens_before_decay.studyledger)}</strong></td></tr>
+                <tr><td>90 天衰减后 Prompt Token 数</td><td>${esc(m.prompt_tokens_after_90d_decay.baseline_flat_rag)}</td><td><strong>${esc(m.prompt_tokens_after_90d_decay.studyledger)}</strong></td></tr>
+              </tbody>
+            </table></div>`;
+        })() : ""}
       </div>`;
   }
 
@@ -851,6 +884,55 @@
         showToast(`已导入 ${r.result.imported_terms} 条术语，重放 ${r.result.replayed_ops} 条记录`);
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnDeltaExp = document.getElementById("btn-export-delta");
+    if (btnDeltaExp) btnDeltaExp.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/relay/delta-export", { source_device: "local-web" });
+        StudyStore.relayExportText = JSON.stringify(r.result, null, 2);
+        await StudyStore.refresh();
+        showToast("已导出增量接力包（含 SHA-256 完整性校验）");
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnDeltaImp = document.getElementById("btn-import-delta");
+    if (btnDeltaImp) btnDeltaImp.onclick = async () => {
+      try {
+        const raw = document.getElementById("relay-json").value;
+        const packet = JSON.parse(raw);
+        const r = await StudyApi.post("/api/study/relay/delta-import", { packet });
+        showToast(
+          r.result.already_applied
+            ? `包 ${r.result.packet_id} 已应用（幂等跳过）`
+            : `增量导入完成：术语 ${r.result.imported_terms}，记录 ${r.result.replayed_ops}，墓碑跳过 ${r.result.skipped_tombstoned}`
+        );
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnMd = document.getElementById("btn-export-md");
+    if (btnMd) btnMd.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/relay/markdown", { permanent_only: true });
+        StudyStore.relayExportText = r.result.markdown;
+        render();
+        showToast(`已导出 Markdown（${r.result.note_count} 条永久笔记，已排除敏感反思）`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnEval = document.getElementById("btn-run-eval-smoke");
+    if (btnEval) btnEval.onclick = async () => {
+      try {
+        btnEval.disabled = true;
+        const r = await StudyApi.post("/api/study/eval/smoke", {});
+        StudyStore.evalSmokeResult = r.result;
+        render();
+        showToast("合成语料对照评测冒烟完成（结果已显式标注）");
+      } catch (e) {
+        btnEval.disabled = false;
+        showToast(e.message, "error");
+      }
     };
 
     document.querySelectorAll("[data-action]").forEach((btn) => {

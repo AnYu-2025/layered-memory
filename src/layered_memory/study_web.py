@@ -26,7 +26,9 @@ from urllib.parse import parse_qs, urlparse
 
 from layered_memory import DAY, Access, Detail, MemoryService, __version__
 from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.study_eval import format_eval_markdown, run_controlled_eval
 from layered_memory.study_guardrail import StudyLedgerService
+from layered_memory.study_relay import StudyRelayService
 from layered_memory.web import (
     DEFAULT_MAX_BODY_BYTES,
     DEFAULT_REQUEST_TIMEOUT_SEC,
@@ -116,6 +118,7 @@ class StudyWebApp:
         self._lock = threading.RLock()
         self.svc = MemoryService(str(self.db_path))
         self.study = StudyLedgerService(self.svc)
+        self.relay = StudyRelayService(self.study)
         self._demo_seeded = False
 
     def build_access(
@@ -283,6 +286,7 @@ class StudyWebApp:
             snap["clock_is_preview"] = now is not None and float(now) != self.current_now
             snap["demo_seeded"] = self._demo_seeded
             snap["allowed_permissions"] = sorted(self.allowed_permissions)
+            snap["relay_history"] = self.relay.list_relay_history(acc)
             return snap
 
     def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -499,6 +503,41 @@ class StudyWebApp:
                     now=eff_now,
                 )
                 return {"ok": True, "result": res}
+
+            if path == "/api/study/relay/delta-export":
+                packet = self.relay.export_delta_packet(
+                    acc,
+                    source_device=str(payload.get("source_device") or "local-web"),
+                    since_ts=float(_opt_float(payload.get("since_ts")) or 0.0),
+                    packet_id=_opt_str(payload.get("packet_id")),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": packet}
+
+            if path == "/api/study/relay/delta-import":
+                packet_obj = payload.get("packet")
+                if not isinstance(packet_obj, dict):
+                    raise ValueError("packet must be a JSON object")
+                res = self.relay.apply_delta_packet(acc, packet_obj, now=eff_now)
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/relay/markdown":
+                res = self.relay.export_course_markdown(
+                    acc,
+                    permanent_only=bool(payload.get("permanent_only", False)),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/eval/smoke":
+                report = run_controlled_eval(None)
+                return {
+                    "ok": True,
+                    "result": {
+                        "report": report,
+                        "markdown": format_eval_markdown(report),
+                    },
+                }
 
             raise KeyError(f"Unknown endpoint: {path}")
 
