@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS study_cards (
 );
 CREATE INDEX IF NOT EXISTS idx_study_cards_owner_course
     ON study_cards(owner, course_id, forgotten);
+CREATE INDEX IF NOT EXISTS idx_study_cards_owner_course_created
+    ON study_cards(owner, course_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_study_cards_canonical
     ON study_cards(owner, course_id, canonical_key);
 
@@ -102,6 +104,12 @@ CREATE TABLE IF NOT EXISTS review_attempts (
     grader TEXT NOT NULL,
     created_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_review_schedule_owner_course
+    ON review_schedule(owner, course_id);
+CREATE INDEX IF NOT EXISTS idx_review_attempts_owner_mem_passed
+    ON review_attempts(owner, memory_id, passed);
+CREATE INDEX IF NOT EXISTS idx_review_attempts_owner_mem_id
+    ON review_attempts(owner, memory_id, id DESC);
 """
 
 _TOKEN_SPLIT_RE = re.compile(r"[\s,，。；;、:：()（）\[\]【】\"'“”‘’/\\+\-_=]+")
@@ -159,6 +167,7 @@ class StudyLedgerService:
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.sidecar_path), timeout=10.0)
+        conn.execute("PRAGMA busy_timeout = 10000;")
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -178,6 +187,26 @@ class StudyLedgerService:
                 (owner, memory_id),
             ).fetchone()
             return row
+        finally:
+            db.close()
+
+    def _read_memory_rows(self, owner: str, memory_ids: Iterable[str]) -> dict[str, sqlite3.Row]:
+        ids = list(dict.fromkeys(str(m) for m in memory_ids if m))
+        if not ids:
+            return {}
+        out: dict[str, sqlite3.Row] = {}
+        db = _audit_connect(self.svc.path)
+        try:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"SELECT * FROM memories WHERE owner = ? AND id IN ({placeholders})",
+                    (owner, *chunk),
+                ).fetchall()
+                for row in rows:
+                    out[str(row["id"])] = row
+            return out
         finally:
             db.close()
 
@@ -522,9 +551,10 @@ class StudyLedgerService:
         finally:
             conn.close()
 
+        mem_map = self._read_memory_rows(access.owner, (str(pr["memory_id"]) for pr in prev_rows))
         previous_cards: list[dict[str, Any]] = []
         for pr in prev_rows:
-            mr = self._read_memory_row(access.owner, str(pr["memory_id"]))
+            mr = mem_map.get(str(pr["memory_id"]))
             previous_cards.append(self._build_card_dict(pr, mem_row=mr))
 
         errata_card = self.capture_note(
@@ -924,6 +954,18 @@ class StudyLedgerService:
                        ORDER BY started ASC, id ASC""",
                     (access.owner,),
                 ).fetchall()
+            mids = [str(r["id"]) for r in rows]
+            non_perm_counts: dict[str, int] = {}
+            for start in range(0, len(mids), 500):
+                chunk = mids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for f_row in db.execute(
+                    f"""SELECT memory_id, COUNT(*) AS cnt FROM fields
+                        WHERE memory_id IN ({placeholders}) AND deleted IS NULL AND permanent = 0
+                        GROUP BY memory_id""",
+                    chunk,
+                ).fetchall():
+                    non_perm_counts[str(f_row["memory_id"])] = int(f_row["cnt"])
             out: list[dict[str, Any]] = []
             for r in rows:
                 mid = str(r["id"])
@@ -934,12 +976,7 @@ class StudyLedgerService:
                     if age_days < mark:
                         next_m = mark
                         break
-                f_row = db.execute(
-                    """SELECT COUNT(*) AS cnt FROM fields
-                       WHERE memory_id = ? AND deleted IS NULL AND permanent = 0""",
-                    (mid,),
-                ).fetchone()
-                non_perm_fields = int(f_row["cnt"]) if f_row is not None else 0
+                non_perm_fields = non_perm_counts.get(mid, 0)
                 perm = bool(r["permanent"])
                 summary_live = bool(r["summary"])
                 status = "permanent_pinned" if perm else ("summary_cleared" if not summary_live else "aging")
@@ -1061,11 +1098,12 @@ class StudyLedgerService:
             conn.close()
 
         sched_map = {str(r["memory_id"]): r for r in sched_rows}
+        mem_map = self._read_memory_rows(access.owner, (str(row["memory_id"]) for row in card_rows))
         cards: list[dict[str, Any]] = []
         due_reviews: list[dict[str, Any]] = []
         for row in card_rows:
             mid = str(row["memory_id"])
-            mr = self._read_memory_row(access.owner, mid)
+            mr = mem_map.get(mid)
             sr = sched_map.get(mid)
             card = self._build_card_dict(row, mem_row=mr, sched_row=sr)
             cards.append(card)

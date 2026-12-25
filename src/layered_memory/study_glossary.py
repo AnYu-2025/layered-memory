@@ -214,12 +214,24 @@ class StudyGlossary:
     def __init__(self, sidecar_path: Path | str) -> None:
         self.path = Path(sidecar_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._terms_cache: dict[tuple[str, str | None, bool], tuple[tuple[int, int], list[GlossaryEntry]]] = {}
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=10.0)
+        conn.execute("PRAGMA busy_timeout = 10000;")
         conn.row_factory = sqlite3.Row
         return conn
+
+    def _stat_sig(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _invalidate_cache(self) -> None:
+        self._terms_cache.clear()
 
     def _init_db(self) -> None:
         conn = self._connect()
@@ -301,6 +313,7 @@ class StudyGlossary:
                 (owner_clean, cid, ckey),
             ).fetchone()
             assert row is not None
+            self._invalidate_cache()
             return self._row_to_entry(row)
         finally:
             conn.close()
@@ -312,6 +325,12 @@ class StudyGlossary:
         *,
         include_global: bool = True,
     ) -> list[GlossaryEntry]:
+        cache_key = (owner, course_id, bool(include_global))
+        sig_before = self._stat_sig()
+        if sig_before is not None:
+            cached = self._terms_cache.get(cache_key)
+            if cached is not None and cached[0] == sig_before:
+                return list(cached[1])
         conn = self._connect()
         try:
             if course_id is None:
@@ -337,9 +356,13 @@ class StudyGlossary:
                            ORDER BY canonical_key""",
                         (owner, cid),
                     ).fetchall()
-            return [self._row_to_entry(r) for r in rows]
+            entries = [self._row_to_entry(r) for r in rows]
         finally:
             conn.close()
+        sig_after = self._stat_sig()
+        if sig_after is not None:
+            self._terms_cache[cache_key] = (sig_after, entries)
+        return list(entries)
 
     def delete_term(self, owner: str, course_id: str | None, canonical_key: str) -> bool:
         cid = _normalize_course_id(course_id)
@@ -351,6 +374,8 @@ class StudyGlossary:
                 (owner, cid, canonical_key.strip()),
             )
             conn.commit()
+            if cur.rowcount > 0:
+                self._invalidate_cache()
             return cur.rowcount > 0
         finally:
             conn.close()
