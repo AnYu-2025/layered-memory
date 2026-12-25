@@ -29,11 +29,13 @@ layered-memory-mcp --db memory.db --owner student --session Lec08 --enable-study
 
 Tools include `memory_record`, `memory_search`, `memory_get`, `memory_confirm`, `memory_forget`, field/ticket helpers, decay preview, `memory_stats`, graph tools `memory_link`, `memory_unlink`, `memory_neighbors`, `memory_graph_recall`, and read-only `memory_audit_events`. Graph writes require `memory:write` and are blocked by `--read-only`. Graph reads hydrate neighbors through `get_memory` and keep L1 seed summaries null. Mutating tools, `--read-only` denials, and privilege-escalation attempts append privacy-safe audit events; payloads never include memory text.
 
-Read-only resources: `memory://stats`, `memory://recent`, `memory://item/<id>`, `memory://health`, `memory://audit`.
+Read-only resources: `memory://stats`, `memory://recent`, `memory://item/<id>`, `memory://health`, `memory://audit`, `memory://snapshot-readiness`.
 
 `memory://health` returns the same privacy-safe doctor report as `layered-memory doctor --json`, bound to the server DB path and `Access`. Clients cannot supply a path, owner, or `now`. The payload contains structural metadata, sizes, and counts only.
 
 `memory://audit` returns the hash-chain verification summary and owner-scoped event counts. It never includes memory text, notes, or secrets.
+
+`memory://snapshot-readiness` returns a privacy-safe readiness summary for the server-bound database: size, WAL status, companion tables, and audit chain head. Clients cannot supply a path. The payload never includes memory text, notes, secrets, or filesystem locations.
 
 Prompts: `memory_recall`, `memory_capture`.
 

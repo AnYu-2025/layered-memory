@@ -106,6 +106,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         "doctor.py",
         "graph.py",
         "audit.py",
+        "snapshots.py",
     ):
         opt_mod = root / "src" / "layered_memory" / opt_name
         if opt_mod.is_file():
@@ -504,6 +505,7 @@ def check_packaging(
                 "examples/api_optin_042.py",
                 "src/layered_memory/py.typed",
                 "src/layered_memory/backup.py",
+                "src/layered_memory/snapshots.py",
             ):
                 if not any(m.endswith(f"/{required_item}") for m in members):
                     raise RuntimeError(f"sdist missing {required_item}")

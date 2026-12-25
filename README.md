@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回与防篡改审计日志等表征测试。全量 **429** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志与可验证快照包等表征测试。全量 **440** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -112,6 +112,19 @@ layered-memory doctor --db memory.db --owner u --deep --json
 ```
 
 退出码：`ok` 为 0；`warn` 默认为 0，`--strict` 时为 1；`error`（库缺失、无法打开或损坏）为 2。本地控制台提供 `GET /api/health/doctor`（需操作者令牌，可选 `?deep=1`）。MCP 只读资源为 `memory://health`。
+
+### 可验证快照包与原子恢复
+
+`src/layered_memory/snapshots.py` 用 SQLite Online Backup API 生成一致的时间点副本，再打包为只含 `manifest.json` 与 `memory.sqlite` 的 `.tar.gz`。清单只保存哈希、大小、companion 表、审计链头和隐私安全计数，不含记忆正文、摘要、note 或密钥。校验会拒绝路径穿越、符号链接、多余成员和超大成员；恢复前必须先通过校验，并可用 `--overwrite` 覆盖已有库（默认先做 `<db>.pre-restore.<ts>.sqlite` 在线备份）。
+
+```bash
+layered-memory snapshot create --db memory.db --out memory.tar.gz --label before-decay
+layered-memory snapshot verify --bundle memory.tar.gz
+layered-memory snapshot restore --bundle memory.tar.gz --db restored.db
+layered-memory snapshot diff --a before.tar.gz --b after.tar.gz
+```
+
+本地控制台提供 `GET /api/snapshots`、`POST /api/snapshots/create`、`POST /api/snapshots/verify`（需操作者令牌与同源校验）。包名不得含路径分隔符或 `..`，且只能落在服务器配置的 `snapshots_dir`（默认 `<db_parent>/snapshots`）。MCP 只读资源为 `memory://snapshot-readiness`，报告库大小、WAL 状态、companion 表与审计链头，不暴露任意路径。
 
 ### 备份与衰减预演
 

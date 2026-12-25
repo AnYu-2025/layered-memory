@@ -41,6 +41,7 @@ from layered_memory.audit import AuditLog, record_surface_event
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.snapshots import snapshot_readiness
 from layered_memory.mcp_study import (
     STUDY_WRITE_TOOLS,
     StudyMcpBridge,
@@ -1443,6 +1444,16 @@ class McpMemoryServer:
                 ),
                 "mimeType": "application/json",
             },
+            {
+                "uri": "memory://snapshot-readiness",
+                "name": "snapshot-readiness",
+                "description": (
+                    "Privacy-safe snapshot readiness summary: database size, WAL "
+                    "status, companion tables, and audit chain head. Never exposes "
+                    "filesystem paths, memory text, notes, or secrets."
+                ),
+                "mimeType": "application/json",
+            },
         ]
         for hit in self._recent_hits():
             resources.append({
@@ -1506,6 +1517,8 @@ class McpMemoryServer:
                 "counts": counts,
                 "count": sum(counts.values()),
             }
+        if uri == "memory://snapshot-readiness":
+            return snapshot_readiness(self.service.path)
         if uri.startswith(RESOURCE_ITEM_PREFIX):
             memory_id = unquote(uri[len(RESOURCE_ITEM_PREFIX):])
             if not memory_id or "/" in memory_id or "\\" in memory_id or ".." in memory_id:

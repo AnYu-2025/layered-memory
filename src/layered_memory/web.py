@@ -28,6 +28,7 @@ import io
 import ipaddress
 import json
 import math
+import os
 import re
 import secrets
 import socket
@@ -48,6 +49,14 @@ from layered_memory.batch import _audit_connect, export_memories, import_jsonl, 
 from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.snapshots import (
+    SnapshotError,
+    create_snapshot,
+    default_snapshots_dir,
+    list_snapshot_bundles,
+    resolve_bundle_in_dir,
+    verify_snapshot,
+)
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -273,6 +282,7 @@ class MemoryWebApp:
         allowed_hosts: frozenset[str] | None = None,
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
         request_timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
+        snapshots_dir: Path | str | None = None,
     ) -> None:
         self.db_path = Path(db_path).resolve()
         self.owner = owner.strip()
@@ -300,6 +310,17 @@ class MemoryWebApp:
         self.service = MemoryService(self.db_path)
         self.graph = MemoryGraph(self.service)
         self.audit = AuditLog(self.service)
+        configured = Path(snapshots_dir) if snapshots_dir is not None else default_snapshots_dir(self.db_path)
+        if configured.exists() and configured.is_symlink():
+            raise ValueError("snapshots_dir must not be a symlink")
+        self.snapshots_dir = configured.resolve()
+        db_parent = self.db_path.parent.resolve()
+        try:
+            self.snapshots_dir.relative_to(db_parent)
+        except ValueError as exc:
+            raise ValueError("snapshots_dir must stay under the database parent directory") from exc
+        if self.snapshots_dir == db_parent:
+            raise ValueError("snapshots_dir must be a subdirectory of the database parent")
 
     def doctor_report(self, *, deep: bool = False) -> dict[str, Any]:
         """Return a privacy-safe read-only health report for the bound database."""
@@ -854,7 +875,84 @@ class MemoryWebApp:
                 )
                 return {"ok": True, "dropped_permissions": dropped, **result}
 
+            if path == "/api/snapshots/create":
+                return self.create_snapshot_bundle(payload)
+            if path == "/api/snapshots/verify":
+                return self.verify_snapshot_bundle(payload)
+
             raise KeyError(f"Unknown endpoint: {path}")
+
+    def list_snapshots(self) -> dict[str, Any]:
+        with self._lock:
+            items = list_snapshot_bundles(self.snapshots_dir)
+            return {"ok": True, "count": len(items), "snapshots": items}
+
+    def create_snapshot_bundle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            blocked = sorted(
+                key for key in payload if key in {"owner", "permissions", "db", "access", "path", "out"}
+            )
+            if blocked:
+                raise ValueError(
+                    "snapshot create cannot override server paths or Access: " + ", ".join(blocked)
+                )
+            label = payload.get("label", "")
+            if label is None:
+                label = ""
+            if not isinstance(label, str):
+                raise ValueError("label must be a string")
+            now_val = self._resolve_now(payload)
+            self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+            if self.snapshots_dir.is_symlink():
+                raise SnapshotError("snapshots directory must not be a symlink")
+            stamp_name = f"snapshot-{int(now_val)}.tar.gz"
+            candidate = resolve_bundle_in_dir(self.snapshots_dir, stamp_name)
+            suffix = 1
+            while os.path.lexists(candidate):
+                stamp_name = f"snapshot-{int(now_val)}-{suffix}.tar.gz"
+                candidate = resolve_bundle_in_dir(self.snapshots_dir, stamp_name)
+                suffix += 1
+            manifest = create_snapshot(
+                self.db_path,
+                candidate,
+                label=label,
+                include_doctor=True,
+                now=now_val,
+            )
+            verified = verify_snapshot(candidate)
+            access, _dropped = self.resolve_access(payload)
+            record_surface_event(
+                self.db_path,
+                access,
+                "snapshot_create",
+                actor=access.session,
+                surface="web",
+                target_id=candidate.name,
+                outcome="ok",
+                now=now_val,
+            )
+            return {
+                "ok": True,
+                "name": candidate.name,
+                "manifest": manifest.to_dict(),
+                "verified": verified.ok,
+            }
+
+    def verify_snapshot_bundle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            blocked = sorted(
+                key for key in payload if key in {"owner", "permissions", "db", "access", "path"}
+            )
+            if blocked:
+                raise ValueError(
+                    "snapshot verify cannot override server paths or Access: " + ", ".join(blocked)
+                )
+            name = payload.get("bundle") or payload.get("name")
+            target = resolve_bundle_in_dir(self.snapshots_dir, name)
+            if not target.is_file() or target.is_symlink():
+                raise SnapshotError("snapshot bundle not found")
+            result = verify_snapshot(target)
+            return {"ok": result.ok, "name": target.name, "verification": result.to_dict()}
 
     def dispatch_audit_get(self, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated owner-scoped audit queries. Never accepts a client owner."""
@@ -1639,6 +1737,37 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
                 return
+            if parsed.path == "/api/snapshots":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                extra = sorted(qs)
+                if extra:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "ok": False,
+                            "error": "snapshot listing does not accept client-supplied path, owner, or now",
+                            "type": "ValueError",
+                        },
+                    )
+                    return
+                try:
+                    self._send_json(HTTPStatus.OK, app.list_snapshots())
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
             if parsed.path in {"/api/graph/neighbors", "/api/graph/recall"}:
                 origin_err = self._check_origin_and_fetch_site()
                 if origin_err is not None:
@@ -1753,6 +1882,12 @@ def build_web_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--open-browser", action="store_true", help="Open the console URL in the default browser on startup")
     parser.add_argument("--seed-demo", action="store_true", help="Pre-populate live DB with welcome demo memories on startup")
+    parser.add_argument(
+        "--snapshots-dir",
+        type=Path,
+        default=None,
+        help="Directory for verified snapshot bundles (default: <db_parent>/snapshots; must stay under the DB parent)",
+    )
     return parser
 
 
@@ -1792,6 +1927,7 @@ def main(argv: list[str] | None = None) -> int:
             initial_now=args.now,
             allow_reset=allow_reset,
             allowed_hosts=allowed_hosts,
+            snapshots_dir=args.snapshots_dir,
         )
         if args.seed_demo:
             app.run_scenarios("l1_search", target="live")

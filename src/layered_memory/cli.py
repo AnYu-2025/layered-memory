@@ -35,6 +35,13 @@ from layered_memory.audit import AuditLog, record_surface_event
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report, write_jsonl
 from layered_memory.doctor import doctor_exit_code, format_doctor_text, report_json, run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.snapshots import (
+    SnapshotError,
+    create_snapshot,
+    diff_snapshots,
+    restore_snapshot,
+    verify_snapshot,
+)
 
 
 DEFAULT_PERMS = (
@@ -1263,6 +1270,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doctor_cmd.set_defaults(func=cmd_doctor)
 
+    snapshot = sub.add_parser(
+        "snapshot",
+        help=(
+            "Create, verify, restore, or diff portable verified snapshot bundles. "
+            "Does not require --owner/--session. Manifests never include memory text."
+        ),
+    )
+    snapshot.set_defaults(func=cmd_snapshot_dispatch)
+
     record = sub.add_parser("record", help="Record a point and optionally consolidate")
     record.add_argument("--question", required=True)
     record.add_argument("--answer", required=True)
@@ -1721,6 +1737,247 @@ def _split_doctor_argv(argv: list[str]) -> tuple[list[str], list[str]] | None:
     return None
 
 
+def _print_snapshot_payload(payload: dict[str, Any], *, as_json: bool) -> None:
+    if as_json:
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+        return
+    for key, value in payload.items():
+        if isinstance(value, (dict, list)):
+            sys.stdout.write(f"{key}: {json.dumps(value, ensure_ascii=False, allow_nan=False)}\n")
+        else:
+            sys.stdout.write(f"{key}: {value}\n")
+
+
+def _snapshot_access(ns: argparse.Namespace) -> Access | None:
+    owner = getattr(ns, "owner", None)
+    session = getattr(ns, "session", None)
+    if not owner or not session:
+        return None
+    return Access(str(owner), str(session), getattr(ns, "project", None), frozenset(DEFAULT_PERMS))
+
+
+def _record_snapshot_audit(
+    ns: argparse.Namespace,
+    db_path: str | Path,
+    action: str,
+    *,
+    outcome: str,
+    target_id: str = "",
+) -> None:
+    access = _snapshot_access(ns)
+    if access is None:
+        return
+    path = Path(db_path)
+    if not path.is_file():
+        return
+    record_surface_event(
+        path,
+        access,
+        action,
+        actor=str(access.session),
+        surface="cli",
+        target_id=target_id,
+        outcome=outcome,
+        now=getattr(ns, "now", None),
+    )
+
+
+def cmd_snapshot_create(ns: argparse.Namespace) -> int:
+    try:
+        manifest = create_snapshot(
+            ns.db,
+            ns.out,
+            label=getattr(ns, "label", "") or "",
+            include_doctor=True,
+            now=ns.now,
+        )
+    except (SnapshotError, ValueError, OSError, sqlite3.Error):
+        _record_snapshot_audit(ns, ns.db, "snapshot_create", outcome="error")
+        raise
+    _record_snapshot_audit(
+        ns,
+        ns.db,
+        "snapshot_create",
+        outcome="ok",
+        target_id=Path(ns.out).name,
+    )
+    payload = {"ok": True, "path": str(Path(ns.out)), "manifest": manifest.to_dict()}
+    _print_snapshot_payload(payload, as_json=bool(getattr(ns, "json", False)))
+    return 0
+
+
+def cmd_snapshot_verify(ns: argparse.Namespace) -> int:
+    result = verify_snapshot(ns.bundle)
+    payload = result.to_dict()
+    _print_snapshot_payload(payload, as_json=bool(getattr(ns, "json", False)))
+    return 0 if result.ok else 1
+
+
+def cmd_snapshot_restore(ns: argparse.Namespace) -> int:
+    try:
+        result = restore_snapshot(
+            ns.bundle,
+            ns.db,
+            overwrite=bool(getattr(ns, "overwrite", False)),
+            backup_existing=not bool(getattr(ns, "no_backup", False)),
+            now=ns.now,
+        )
+    except (SnapshotError, ValueError, OSError, sqlite3.Error):
+        if Path(ns.db).is_file():
+            _record_snapshot_audit(ns, ns.db, "snapshot_restore", outcome="error")
+        raise
+    _record_snapshot_audit(
+        ns,
+        ns.db,
+        "snapshot_restore",
+        outcome="ok",
+        target_id=Path(ns.bundle).name,
+    )
+    payload = result.to_dict()
+    _print_snapshot_payload(payload, as_json=bool(getattr(ns, "json", False)))
+    return 0
+
+
+def cmd_snapshot_diff(ns: argparse.Namespace) -> int:
+    result = diff_snapshots(ns.a, ns.b)
+    _print_snapshot_payload(result.to_dict(), as_json=bool(getattr(ns, "json", False)))
+    return 0 if result.ok else 1
+
+
+def cmd_snapshot_dispatch(ns: argparse.Namespace) -> int:
+    command = getattr(ns, "snapshot_cmd", None)
+    if command == "create":
+        return cmd_snapshot_create(ns)
+    if command == "verify":
+        return cmd_snapshot_verify(ns)
+    if command == "restore":
+        return cmd_snapshot_restore(ns)
+    if command == "diff":
+        return cmd_snapshot_diff(ns)
+    raise ValueError("snapshot requires a subcommand: create, verify, restore, or diff")
+
+
+def build_snapshot_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="layered-memory snapshot",
+        description=(
+            "Portable verified SQLite snapshot bundles. Manifests and diffs "
+            "contain hashes and privacy-safe counts only."
+        ),
+    )
+    parser.add_argument("--owner", default=None, help="Optional owner used only for audit recording")
+    parser.add_argument("--session", default=None, help="Optional session used only for audit recording")
+    parser.add_argument("--project", default=None, help="Optional project used only for audit recording")
+    sub = parser.add_subparsers(dest="snapshot_cmd", required=True)
+
+    create = sub.add_parser("create", help="Create a verified .tar.gz snapshot bundle")
+    create.add_argument("--db", required=True, type=Path, help="SQLite file path")
+    create.add_argument("--out", required=True, type=Path, help="Output .tar.gz path")
+    create.add_argument("--label", default="", help="Optional privacy-safe snapshot label")
+    create.add_argument("--json", action="store_true", help="Print JSON")
+    create.add_argument("--now", type=float, default=None, help="Optional business timestamp")
+    create.set_defaults(func=cmd_snapshot_dispatch)
+
+    verify = sub.add_parser("verify", help="Verify a snapshot bundle without restoring")
+    verify.add_argument("--bundle", required=True, type=Path, help="Snapshot .tar.gz path")
+    verify.add_argument("--json", action="store_true", help="Print JSON")
+    verify.set_defaults(func=cmd_snapshot_dispatch)
+
+    restore = sub.add_parser("restore", help="Verify and atomically restore a snapshot bundle")
+    restore.add_argument("--bundle", required=True, type=Path, help="Snapshot .tar.gz path")
+    restore.add_argument("--db", required=True, type=Path, help="Target SQLite file path")
+    restore.add_argument("--overwrite", action="store_true", help="Allow replacing an existing target")
+    restore.add_argument("--no-backup", action="store_true", help="Skip the pre-restore online backup")
+    restore.add_argument("--json", action="store_true", help="Print JSON")
+    restore.add_argument("--now", type=float, default=None, help="Optional business timestamp")
+    restore.set_defaults(func=cmd_snapshot_dispatch)
+
+    diff = sub.add_parser("diff", help="Privacy-safe structural diff of two snapshot bundles")
+    diff.add_argument("--a", required=True, type=Path, help="First snapshot bundle")
+    diff.add_argument("--b", required=True, type=Path, help="Second snapshot bundle")
+    diff.add_argument("--json", action="store_true", help="Print JSON")
+    diff.set_defaults(func=cmd_snapshot_dispatch)
+    return parser
+
+
+def _split_named_subcommand(argv: list[str], name: str) -> tuple[list[str], list[str]] | None:
+    """Return (parent_prefix, subcommand_args) when the subcommand is ``name``."""
+    i = 0
+    n = len(argv)
+    prefix: list[str] = []
+    while i < n:
+        token = argv[i]
+        if token == "--":
+            if i + 1 < n and argv[i + 1] == name:
+                return prefix, argv[i + 2 :]
+            return None
+        if token == name:
+            return prefix, argv[i + 1 :]
+        if token.startswith("-"):
+            flag, eq, _val = token.partition("=")
+            if flag in {"-h", "--help", "-V", "--package-version"}:
+                return None
+            if flag in _PARENT_VALUE_FLAGS:
+                prefix.append(token)
+                if not eq:
+                    if i + 1 >= n:
+                        return None
+                    prefix.append(argv[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                continue
+            return None
+        return None
+    return None
+
+
+def _snapshot_argv_from_cli(argv: list[str]) -> list[str] | None:
+    split = _split_named_subcommand(argv, "snapshot")
+    if split is None:
+        return None
+    prefix, rest = split
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument("--db", type=Path, default=None)
+    parent.add_argument("--owner", default=None)
+    parent.add_argument("--session", default=None)
+    parent.add_argument("--project", default=None)
+    parent.add_argument("--perm", action="append", default=[])
+    parent.add_argument("--now", type=float, default=None)
+    try:
+        known, unknown = parent.parse_known_args(prefix)
+    except SystemExit:
+        return None
+    if unknown:
+        return None
+    merged: list[str] = []
+    rest_has_owner = any(item == "--owner" or item.startswith("--owner=") for item in rest)
+    rest_has_session = any(item == "--session" or item.startswith("--session=") for item in rest)
+    rest_has_project = any(item == "--project" or item.startswith("--project=") for item in rest)
+    if known.owner is not None and not rest_has_owner:
+        merged.extend(["--owner", known.owner])
+    if known.session is not None and not rest_has_session:
+        merged.extend(["--session", known.session])
+    if known.project is not None and not rest_has_project:
+        merged.extend(["--project", known.project])
+    # create/restore accept --db/--now on the subcommand; inject parent values
+    # after the subcommand token when the remainder omitted them.
+    if rest:
+        subcmd = rest[0]
+        sub_rest = rest[1:]
+        rest_has_db = any(item == "--db" or item.startswith("--db=") for item in sub_rest)
+        rest_has_now = any(item == "--now" or item.startswith("--now=") for item in sub_rest)
+        merged.append(subcmd)
+        if known.db is not None and not rest_has_db and subcmd in {"create", "restore"}:
+            merged.extend(["--db", str(known.db)])
+        if known.now is not None and not rest_has_now and subcmd in {"create", "restore"}:
+            merged.extend(["--now", str(known.now)])
+        merged.extend(sub_rest)
+    else:
+        merged.extend(rest)
+    return merged
+
+
 def _doctor_argv_from_cli(argv: list[str]) -> list[str] | None:
     split = _split_doctor_argv(argv)
     if split is None:
@@ -1773,6 +2030,18 @@ def main(argv: list[str] | None = None) -> int:
             code = exc.code
             return 0 if code in (0, None) else 2
         except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    snapshot_argv = _snapshot_argv_from_cli(argv_list)
+    if snapshot_argv is not None:
+        parser = build_snapshot_parser()
+        try:
+            ns = parser.parse_args(snapshot_argv)
+            return cmd_snapshot_dispatch(ns)
+        except SystemExit as exc:
+            code = exc.code
+            return 0 if code in (0, None) else 2
+        except (SnapshotError, ValueError, OSError, sqlite3.Error) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
     parser = build_parser()

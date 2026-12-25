@@ -38,6 +38,8 @@ coverage-report/html/
 *.lmb
 .lm-create-*/
 .lm-restore-*/
+.lm-snap-*/
+snapshots/
 
 # Secrets / local env
 .env

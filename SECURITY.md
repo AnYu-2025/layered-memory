@@ -32,6 +32,10 @@ Decay previews expose memory IDs and field keys to holders of `memory:decay_owne
 Protect the plan as sensitive metadata. Confirmation rechecks this permission, then
 validates the planned changes within the write transaction.
 
+## Portable verified snapshots
+
+`layered_memory.snapshots` writes unencrypted `.tar.gz` bundles that contain a full SQLite copy of every owner. Treat snapshot archives like backups: keep them on trusted storage, and restore only bundles from a trusted source. SHA-256, SQLite integrity checks, and the audit hash chain detect damage or tampering; they do not authenticate the sender. Verification rejects non-regular archive members, path traversal, unexpected names, and oversized payloads before extraction. Manifests and `diff_snapshots` store hashes and aggregate counts only. Local Web snapshot endpoints accept bundle names, never client filesystem paths, and confine files to the server `snapshots_dir`. MCP `memory://snapshot-readiness` binds the server DB path and never returns that path.
+
 ## Append-only audit log
 
 `layered_memory.audit` stores companion table `memory_audit_log` in the MemoryService database. Events form a SHA-256 hash chain and never include memory text, field values, graph notes, or secrets. Query and export are scoped to `Access.owner`. MCP `memory_audit_events` and `memory://audit` cannot override owner. Doctor verifies the chain only when the table already exists and reports `checked` plus `first_broken_seq` only. The older `audit --memory-id` command remains an owner-level raw SQLite view and can still show hidden text.
