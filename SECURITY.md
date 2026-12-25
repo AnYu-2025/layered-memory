@@ -144,6 +144,46 @@ security controls as `layered_memory.web`:
   permission-gated fields from both `memories` and `import_ops`, and
   `import_course_bundle` rejects mismatched `course_id` values when present.
 
+## Optional MCP stdio server (`layered_memory.mcp_stdio`)
+
+The `layered-memory-mcp` (`python -m layered_memory.mcp_stdio`) process is an
+opt-in Model Context Protocol server. It speaks JSON-RPC 2.0 over stdio
+(newline-delimited JSON, plus Content-Length framing for legacy clients) and
+wraps the public `MemoryService` API with these boundaries:
+
+- **Server-constructed `Access`**: `owner`, `session`, `project`, and
+  permissions come only from trusted startup flags (`--owner`, `--session`,
+  `--project`, `--permissions` / `--perm`). Tool arguments named `owner`,
+  `session`, `permissions`, `db`, `access`, `now`, or `read_only` are rejected
+  and cannot escalate identity or the business clock.
+- **`--read-only`**: strips write permissions down to `conversation:read` and
+  `memory:read_pinned`, and rejects mutating tools even if a client retries.
+- **`--now`**: optional operator clock. Clients cannot pass `now` in tool
+  arguments to bypass expiry or retention windows.
+- **Faithful public-API semantics**: search L1 hits keep `summary: null`;
+  default `memory_forget` leaves point text; `erase_text=true` requires
+  `conversation:erase`; scope and summary/field permissions still apply.
+- **Bounded input**: `--max-message-bytes` (default 1 MiB) caps each stdin
+  message; oversized, malformed, or non-UTF-8 payloads return structured
+  JSON-RPC / tool errors without stack traces and without crashing the loop
+  when the stream can be resynchronized.
+- **stdio hygiene**: stdout carries only MCP messages; diagnostics go to
+  stderr. Shutdown is clean EOF. Detail tickets remain process-local, which
+  matches the long-lived MCP server process.
+- **Decay preview**: `memory_decay_preview` calls public `preview_decay` and
+  does not mutate the live file.
+- **Resources**: `memory://stats`, `memory://recent`, and `memory://item/<id>`
+  are read-only. Candidate ids may be listed from the bound owner, but each
+  item is hydrated through `get_memory`, so scope, expiry, and summary
+  permission still apply. Resource payloads never include field values.
+  Resource params cannot override `owner`, permissions, or `now`.
+- **Prompts**: `memory_recall` and `memory_capture` are guidance text only;
+  they do not execute writes or change Access.
+
+Do not expose this process to untrusted local users who should not hold the
+bound `--owner` database. MCP clients (Cursor, Claude Desktop, and similar)
+are treated as untrusted tool callers.
+
 ## Reporting
 
 Prefer opening a private report to the repository owner (`ohGGBob`) rather than

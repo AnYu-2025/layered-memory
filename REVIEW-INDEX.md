@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **333 tests**.
+Package **0.4.2** · **368 tests**.
 
 ## Where things live
 

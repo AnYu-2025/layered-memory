@@ -11,6 +11,7 @@ redaction (Hit.summary is None).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -295,7 +296,7 @@ class StudyGlossary:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._terms_cache: dict[
             tuple[str, str | None, bool],
-            tuple[tuple[int, int, bytes, int, int], list[GlossaryEntry]],
+            tuple[bytes, list[GlossaryEntry]],
         ] = {}
         self._init_db()
 
@@ -305,21 +306,22 @@ class StudyGlossary:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _stat_sig(self) -> tuple[int, int, bytes, int, int] | None:
+    def _stat_sig(self) -> bytes | None:
+        """Content signature so same-length WAL/in-place updates invalidate cache.
+
+        mtime/size/header counters can stay unchanged across a same-length
+        rewrite, especially when WAL files checkpoint quickly. Hashing the
+        sidecar bytes (and WAL sidecar, if present) makes cache hits safe.
+        """
         try:
-            st = self.path.stat()
-            change_counter = b""
-            if st.st_size >= 28:
-                with self.path.open("rb") as fh:
-                    fh.seek(24)
-                    change_counter = fh.read(4)
+            digest = hashlib.sha256()
+            digest.update(self.path.read_bytes())
             wal_path = self.path.with_name(f"{self.path.name}-wal")
             try:
-                wal_st = wal_path.stat()
-                wal_mtime, wal_size = wal_st.st_mtime_ns, wal_st.st_size
+                digest.update(wal_path.read_bytes())
             except OSError:
-                wal_mtime, wal_size = 0, 0
-            return (st.st_mtime_ns, st.st_size, change_counter, wal_mtime, wal_size)
+                pass
+            return digest.digest()
         except OSError:
             return None
 

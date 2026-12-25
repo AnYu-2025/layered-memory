@@ -1,0 +1,1544 @@
+"""Security-hardened MCP JSON-RPC 2.0 stdio server for layered-memory.
+
+Optional sidecar around ``MemoryService``. ``Access`` is constructed only
+from trusted process flags; tool arguments cannot change owner, session,
+project, or permissions. Stdio speaks newline-delimited JSON (current MCP)
+and Content-Length framing (legacy clients, including Windows CRLF).
+Exposes tools plus read-only resources and guidance prompts. Standard
+library only.
+"""
+
+# SPDX-License-Identifier: MIT
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sqlite3
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, Callable, Mapping
+from urllib.parse import unquote, urlparse
+
+from layered_memory import (
+    DAY,
+    MAX_ID,
+    Access,
+    Detail,
+    Draft,
+    Hit,
+    MemoryService,
+    Search,
+    __version__,
+    bounded_int,
+    clean,
+    key_list,
+)
+from layered_memory.cli import DEFAULT_PERMS
+
+
+SERVER_NAME = "layered-memory"
+LATEST_PROTOCOL_VERSION = "2025-03-26"
+SUPPORTED_PROTOCOL_VERSIONS = (
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+)
+DEFAULT_MAX_MESSAGE_BYTES = 1 * 1024 * 1024
+MIN_MAX_MESSAGE_BYTES = 256
+MAX_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+MAX_HEADER_BYTES = 8192
+MAX_JSON_DEPTH = 32
+MAX_BATCH_ITEMS = 16
+
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+SERVER_NOT_INITIALIZED = -32002
+
+READ_PERMS = frozenset({"conversation:read", "memory:read_pinned"})
+WRITE_TOOLS = frozenset({
+    "memory_record",
+    "memory_confirm",
+    "memory_forget",
+    "memory_erase_point",
+    "memory_decay",
+    "memory_append",
+    "memory_correct_summary",
+    "memory_correct_detail",
+    "memory_attest",
+})
+FORBIDDEN_ARG_KEYS = frozenset({
+    "owner",
+    "session",
+    "permissions",
+    "db",
+    "access",
+    "read_only",
+    "now",
+    "perm",
+    "allowed_permissions",
+})
+
+JsonDict = dict[str, Any]
+ToolHandler = Callable[["McpMemoryServer", Mapping[str, Any]], Any]
+
+
+class ProtocolError(Exception):
+    """JSON-RPC protocol failure with a stable error code."""
+
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+class FramingError(Exception):
+    """Unrecoverable stdio framing failure."""
+
+
+def _json_depth(value: Any, depth: int = 0) -> int:
+    if depth > MAX_JSON_DEPTH:
+        return depth
+    if isinstance(value, dict):
+        if not value:
+            return depth
+        return max(_json_depth(item, depth + 1) for item in value.values())
+    if isinstance(value, list):
+        if not value:
+            return depth
+        return max(_json_depth(item, depth + 1) for item in value)
+    return depth
+
+
+def _dumps(payload: Any) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _hit_dict(hit: Hit) -> JsonDict:
+    return {
+        "memory_id": hit.memory_id,
+        "version": hit.version,
+        "level": hit.level,
+        "score": hit.score,
+        "summary": hit.summary,
+        "permanent": hit.permanent,
+    }
+
+
+def _search_dict(search: Search) -> JsonDict:
+    return {
+        "point_ids": list(search.point_ids),
+        "hits": [_hit_dict(hit) for hit in search.hits],
+        "constraints": [
+            {
+                "memory_id": hit.memory_id,
+                "version": hit.version,
+                "summary": hit.summary,
+                "permanent": hit.permanent,
+            }
+            for hit in search.constraints
+        ],
+    }
+
+
+def parse_permission_flags(
+    permissions: str | None,
+    perm_items: list[str] | tuple[str, ...],
+) -> tuple[str, ...]:
+    """Parse ``--permissions`` CSV and repeatable ``--perm`` values."""
+    collected: list[str] = []
+    if permissions is not None:
+        for raw in permissions.split(","):
+            item = raw.strip()
+            if item:
+                collected.append(item)
+    for raw in perm_items:
+        item = raw.strip()
+        if item:
+            collected.append(item)
+    if not collected:
+        return DEFAULT_PERMS
+    # Preserve order while dropping duplicates.
+    return tuple(dict.fromkeys(collected))
+
+
+def bind_access(
+    *,
+    owner: str,
+    session: str,
+    project: str | None,
+    permissions: tuple[str, ...],
+    read_only: bool,
+) -> Access:
+    granted = frozenset(permissions)
+    if read_only:
+        granted = granted & READ_PERMS
+    return Access(owner, session, project, granted)
+
+
+def _require_mapping(value: Any, name: str) -> Mapping[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must be an object")
+    return value
+
+
+def _reject_forbidden(args: Mapping[str, Any]) -> None:
+    blocked = sorted(key for key in args if key in FORBIDDEN_ARG_KEYS)
+    if blocked:
+        raise PermissionError(
+            "tool arguments cannot override server Access or clock: "
+            + ", ".join(blocked)
+        )
+
+
+def _reject_unknown(args: Mapping[str, Any], allowed: frozenset[str]) -> None:
+    extra = sorted(key for key in args if key not in allowed)
+    if extra:
+        raise ValueError("unknown argument(s): " + ", ".join(extra))
+
+
+def _as_str(args: Mapping[str, Any], key: str, *, required: bool, max_bytes: int) -> str | None:
+    if key not in args or args[key] is None:
+        if required:
+            raise ValueError(f"{key} is required")
+        return None
+    value = args[key]
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
+    return clean(value, key, max_bytes)
+
+
+def _as_raw_str(args: Mapping[str, Any], key: str, *, required: bool, max_bytes: int) -> str | None:
+    """Like ``_as_str`` but allows empty / whitespace-only text (search queries)."""
+    if key not in args or args[key] is None:
+        if required:
+            raise ValueError(f"{key} is required")
+        return None
+    value = args[key]
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
+    if len(value.encode("utf-8")) > max_bytes:
+        raise ValueError(f"{key} exceeds {max_bytes} UTF-8 bytes")
+    return value
+
+
+def _as_int(args: Mapping[str, Any], key: str, *, required: bool, lower: int, upper: int) -> int | None:
+    if key not in args or args[key] is None:
+        if required:
+            raise ValueError(f"{key} is required")
+        return None
+    value = args[key]
+    if type(value) is not int:
+        raise ValueError(f"{key} must be an integer")
+    return bounded_int(value, lower, upper, key)
+
+
+def _as_bool(args: Mapping[str, Any], key: str, *, default: bool) -> bool:
+    if key not in args or args[key] is None:
+        return default
+    value = args[key]
+    if type(value) is not bool:
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _as_float(args: Mapping[str, Any], key: str, *, required: bool) -> float | None:
+    if key not in args or args[key] is None:
+        if required:
+            raise ValueError(f"{key} is required")
+        return None
+    value = args[key]
+    if type(value) not in (int, float) or isinstance(value, bool):
+        raise ValueError(f"{key} must be a finite number")
+    number = float(value)
+    if number != number or number in (float("inf"), float("-inf")):
+        raise ValueError(f"{key} must be a finite number")
+    return number
+
+
+def _as_str_list(args: Mapping[str, Any], key: str, *, required: bool) -> list[str] | None:
+    if key not in args or args[key] is None:
+        if required:
+            raise ValueError(f"{key} is required")
+        return None
+    value = args[key]
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError(f"{key} must be a list of strings")
+    return list(key_list(value, allow_empty=not required))
+
+
+def _details_from_args(raw: Any) -> tuple[Detail, ...]:
+    if raw is None:
+        return ()
+    items: list[Detail] = []
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise ValueError("fields object keys and values must be strings")
+            items.append(Detail(clean(key, "field key", 128), clean(key, "field key", 128), value))
+        return tuple(items)
+    if not isinstance(raw, list):
+        raise ValueError("fields must be an object or a list")
+    if len(raw) > 64:
+        raise ValueError("fields must contain at most 64 items")
+    for index, item in enumerate(raw):
+        if isinstance(item, str):
+            if "=" not in item:
+                raise ValueError(f"fields[{index}] must be key=value")
+            key, value = item.split("=", 1)
+            items.append(Detail(clean(key, "field key", 128), clean(key, "field key", 128), value))
+            continue
+        mapping = _require_mapping(item, f"fields[{index}]")
+        extra = sorted(k for k in mapping if k not in {"key", "label", "value", "depth", "permission", "expires_at"})
+        if extra:
+            raise ValueError(f"fields[{index}] has unknown keys: {', '.join(extra)}")
+        key = mapping.get("key")
+        value = mapping.get("value")
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise ValueError(f"fields[{index}] requires string key and value")
+        label = mapping.get("label", key)
+        if not isinstance(label, str):
+            raise ValueError(f"fields[{index}].label must be a string")
+        depth = mapping.get("depth", 1)
+        if type(depth) is not int:
+            raise ValueError(f"fields[{index}].depth must be an integer")
+        permission = mapping.get("permission")
+        if permission is not None and not isinstance(permission, str):
+            raise ValueError(f"fields[{index}].permission must be a string")
+        expires_at = mapping.get("expires_at")
+        if expires_at is not None:
+            if type(expires_at) not in (int, float) or isinstance(expires_at, bool):
+                raise ValueError(f"fields[{index}].expires_at must be a finite number")
+            expires_at = float(expires_at)
+        items.append(Detail(key, label, value, depth=depth, permission=permission, expires_at=expires_at))
+    return tuple(items)
+
+
+def _tool(
+    name: str,
+    description: str,
+    properties: JsonDict,
+    required: list[str],
+    *,
+    read_only: bool,
+    destructive: bool = False,
+) -> JsonDict:
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": properties,
+            "required": required,
+        },
+        "annotations": {
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": read_only and not destructive,
+            "openWorldHint": False,
+        },
+    }
+
+
+def tool_definitions() -> list[JsonDict]:
+    str_prop = {"type": "string"}
+    int_prop = {"type": "integer"}
+    bool_prop = {"type": "boolean"}
+    num_prop = {"type": "number"}
+    fields_prop = {
+        "description": "Field map {key: value}, key=value strings, or field objects.",
+        "oneOf": [
+            {"type": "object", "additionalProperties": {"type": "string"}},
+            {"type": "array"},
+        ],
+    }
+    return [
+        _tool(
+            "memory_record",
+            "Record a conversation point and optionally consolidate a summary. "
+            "Access is bound by the server; owner/permissions/now are rejected.",
+            {
+                "question": str_prop,
+                "answer": str_prop,
+                "source_key": str_prop,
+                "summary": str_prop,
+                "fact_key": str_prop,
+                "scope": {"type": "string", "enum": ["user", "project", "session"]},
+                "kind": str_prop,
+                "canonical_key": str_prop,
+                "summary_permission": str_prop,
+                "expires_at": num_prop,
+                "valid_from": num_prop,
+                "valid_to": num_prop,
+                "observed_at": num_prop,
+                "admission_score": num_prop,
+                "fields": fields_prop,
+            },
+            ["question", "answer", "source_key"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_search",
+            "Search visible summaries. L1 hits keep memory_id/score and set summary to null.",
+            {
+                "query": str_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            ["query"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_get",
+            "Fetch one summary-live memory by id (level ID). Returns found=false when hidden.",
+            {"memory_id": str_prop},
+            ["memory_id"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_read_point",
+            "Read a conversation point by id. Requires conversation:read.",
+            {"point_id": int_prop},
+            ["point_id"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_confirm",
+            "Confirm a summary and/or fields as permanent. Requires memory:write and memory:confirm.",
+            {
+                "memory_id": str_prop,
+                "version": int_prop,
+                "include_summary": bool_prop,
+                "field_keys": {"type": "array", "items": str_prop},
+            },
+            ["memory_id", "version"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_forget",
+            "Forget a memory. Default leaves point text; erase_text=true scrubs question/answer "
+            "and requires conversation:erase.",
+            {
+                "memory_id": str_prop,
+                "erase_text": bool_prop,
+            },
+            ["memory_id"],
+            read_only=False,
+            destructive=True,
+        ),
+        _tool(
+            "memory_erase_point",
+            "Scrub one point's question/answer, hide it, and write a tombstone.",
+            {"point_id": int_prop},
+            ["point_id"],
+            read_only=False,
+            destructive=True,
+        ),
+        _tool(
+            "memory_read_fields",
+            "Read permanent field values. Requires memory:read_pinned.",
+            {
+                "memory_id": str_prop,
+                "version": int_prop,
+                "field_keys": {"type": "array", "items": str_prop},
+                "max_depth": {"type": "integer", "minimum": 1, "maximum": 10},
+            },
+            ["memory_id", "version", "field_keys"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_catalog",
+            "Issue a 5-second in-process detail ticket for non-permanent fields. "
+            "Redeem with memory_open_details in this same server process.",
+            {
+                "query": str_prop,
+                "memory_id": str_prop,
+                "version": int_prop,
+                "max_depth": {"type": "integer", "minimum": 1, "maximum": 10},
+            },
+            ["query", "memory_id", "version"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_open_details",
+            "Redeem a catalog ticket issued by this server process.",
+            {
+                "token": str_prop,
+                "field_keys": {"type": "array", "items": str_prop},
+            },
+            ["token", "field_keys"],
+            read_only=True,
+        ),
+        _tool(
+            "memory_append",
+            "Append new fields. Fails at started+75d even if search still finds the summary.",
+            {
+                "memory_id": str_prop,
+                "version": int_prop,
+                "fields": fields_prop,
+            },
+            ["memory_id", "version", "fields"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_correct_summary",
+            "Rewrite a summary. Omitting observed_at preserves the existing observed timestamp.",
+            {
+                "memory_id": str_prop,
+                "version": int_prop,
+                "summary": str_prop,
+                "observed_at": num_prop,
+            },
+            ["memory_id", "version", "summary"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_correct_detail",
+            "Correct one field value.",
+            {
+                "memory_id": str_prop,
+                "version": int_prop,
+                "key": str_prop,
+                "value": str_prop,
+            },
+            ["memory_id", "version", "key", "value"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_attest",
+            "Attach evidence to the current summary_revision. Requires memory:evidence and memory:attest.",
+            {
+                "memory_id": str_prop,
+                "version": int_prop,
+                "evidence_key": str_prop,
+                "observed_at": num_prop,
+            },
+            ["memory_id", "version", "evidence_key", "observed_at"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_decay",
+            "Run staged retention for the bound owner (owner-global by default). "
+            "Optional only_project / only_session filters match the public API.",
+            {
+                "only_project": str_prop,
+                "only_session": str_prop,
+            },
+            [],
+            read_only=False,
+            destructive=True,
+        ),
+        _tool(
+            "memory_decay_preview",
+            "Preview decay actions through MemoryService.preview_decay. Does not mutate the live file.",
+            {
+                "only_project": str_prop,
+                "only_session": str_prop,
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_stats",
+            "Return the server-bound Access, read-only flag, and protocol metadata. No database dump.",
+            {},
+            [],
+            read_only=True,
+        ),
+    ]
+
+
+TOOL_INDEX = {item["name"]: item for item in tool_definitions()}
+
+RESOURCE_ITEM_PREFIX = "memory://item/"
+RECENT_RESOURCE_LIMIT = 20
+
+
+def prompt_definitions() -> list[JsonDict]:
+    return [
+        {
+            "name": "memory_recall",
+            "description": (
+                "Guide a recall pass over layered-memory: search first, honor L1 "
+                "summary redaction, then fetch a visible id. Never invent hidden text."
+            ),
+            "arguments": [
+                {
+                    "name": "query",
+                    "description": "Recall query or topic to search for.",
+                    "required": True,
+                }
+            ],
+        },
+        {
+            "name": "memory_capture",
+            "description": (
+                "Guide a capture pass: record a conversation point and optional "
+                "summary without escalating Access or bypassing --read-only."
+            ),
+            "arguments": [
+                {
+                    "name": "topic",
+                    "description": "Short topic or source key for the new memory.",
+                    "required": False,
+                }
+            ],
+        },
+    ]
+
+
+PROMPT_INDEX = {item["name"]: item for item in prompt_definitions()}
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    db: str
+    access: Access
+    read_only: bool
+    max_message_bytes: int
+    now: float | None = None
+
+
+class StdioFramer:
+    """Read/write MCP messages using NDJSON or Content-Length framing."""
+
+    def __init__(self, stdin: BinaryIO, stdout: BinaryIO, max_message_bytes: int) -> None:
+        self.stdin = stdin
+        self.stdout = stdout
+        self.max_message_bytes = max_message_bytes
+        self.mode: str | None = None
+
+    def read_message(self) -> bytes | None:
+        first = self._read_first_line()
+        if first is None:
+            return None
+        stripped = first.lstrip()
+        if stripped.lower().startswith(b"content-length:"):
+            self.mode = self.mode or "content-length"
+            if self.mode != "content-length":
+                raise FramingError("mixed stdio framing is not supported")
+            return self._read_content_length_body(first)
+        self.mode = self.mode or "ndjson"
+        if self.mode != "ndjson":
+            raise FramingError("mixed stdio framing is not supported")
+        if len(first) > self.max_message_bytes:
+            self._drain_ndjson_line(first)
+            raise ProtocolError(INVALID_REQUEST, "message exceeds max_message_bytes")
+        line = first.rstrip(b"\r\n")
+        if line.startswith(b"\xef\xbb\xbf"):
+            line = line[3:]
+        if not line.strip():
+            return self.read_message()
+        return line
+
+    def write_message(self, payload: Any) -> None:
+        body = _dumps(payload)
+        if self.mode == "content-length":
+            header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+            self.stdout.write(header + body)
+        else:
+            self.stdout.write(body + b"\n")
+        self.stdout.flush()
+
+    def _read_first_line(self) -> bytes | None:
+        buf = bytearray()
+        limit = max(self.max_message_bytes, MAX_HEADER_BYTES) + 1
+        while True:
+            chunk = self.stdin.read(1)
+            if not chunk:
+                return bytes(buf) if buf else None
+            buf.extend(chunk)
+            if chunk == b"\n":
+                return bytes(buf)
+            if len(buf) >= limit:
+                # Oversized first line: keep draining through newline if NDJSON-like.
+                if not bytes(buf).lstrip().lower().startswith(b"content-length:"):
+                    self._drain_until_newline()
+                    raise ProtocolError(INVALID_REQUEST, "message exceeds max_message_bytes")
+                raise FramingError("header line exceeds limit")
+
+    def _drain_until_newline(self) -> None:
+        while True:
+            chunk = self.stdin.read(1)
+            if not chunk or chunk == b"\n":
+                return
+
+    def _drain_ndjson_line(self, already: bytes) -> None:
+        if already.endswith(b"\n"):
+            return
+        self._drain_until_newline()
+
+    def _read_content_length_body(self, first_header: bytes) -> bytes:
+        headers = [self._parse_header_line(first_header)]
+        header_bytes = len(first_header)
+        while True:
+            line = self._read_header_line()
+            if line is None:
+                raise FramingError("EOF inside Content-Length headers")
+            header_bytes += len(line)
+            if header_bytes > MAX_HEADER_BYTES:
+                raise FramingError("Content-Length headers exceed limit")
+            if line in (b"\n", b"\r\n"):
+                break
+            headers.append(self._parse_header_line(line))
+        length_values = [value for key, value in headers if key == "content-length"]
+        if len(length_values) != 1:
+            raise ProtocolError(INVALID_REQUEST, "Content-Length must appear exactly once")
+        raw_len = length_values[0]
+        if not raw_len.isdigit():
+            raise ProtocolError(INVALID_REQUEST, "Content-Length must be a non-negative integer")
+        length = int(raw_len)
+        if length > self.max_message_bytes:
+            # Drain a bounded oversized body so a later message cannot be smuggled
+            # through leftover bytes; refuse unbounded lengths without reading.
+            if length <= MAX_MAX_MESSAGE_BYTES:
+                drained = self._read_exact(length)
+                if drained is None:
+                    raise FramingError("EOF inside oversized Content-Length body")
+                raise ProtocolError(INVALID_REQUEST, "message exceeds max_message_bytes")
+            raise FramingError("Content-Length exceeds drain limit")
+        body = self._read_exact(length)
+        if body is None:
+            raise FramingError("EOF inside Content-Length body")
+        return body
+
+    def _read_header_line(self) -> bytes | None:
+        buf = bytearray()
+        while True:
+            chunk = self.stdin.read(1)
+            if not chunk:
+                return bytes(buf) if buf else None
+            buf.extend(chunk)
+            if chunk == b"\n":
+                return bytes(buf)
+            if len(buf) > MAX_HEADER_BYTES:
+                raise FramingError("header line exceeds limit")
+
+    def _read_exact(self, length: int) -> bytes | None:
+        buf = bytearray()
+        while len(buf) < length:
+            chunk = self.stdin.read(length - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    @staticmethod
+    def _parse_header_line(line: bytes) -> tuple[str, str]:
+        text = line.decode("ascii", "replace").strip()
+        if ":" not in text:
+            raise ProtocolError(INVALID_REQUEST, "malformed Content-Length header")
+        key, value = text.split(":", 1)
+        return key.strip().lower(), value.strip()
+
+
+class McpMemoryServer:
+    """JSON-RPC MCP server bound to one MemoryService and one Access."""
+
+    def __init__(self, config: ServerConfig, service: MemoryService | None = None) -> None:
+        self.config = config
+        self.service = service if service is not None else MemoryService(config.db)
+        self.initialized = False
+        self.handshake_complete = False
+        self.protocol_version = LATEST_PROTOCOL_VERSION
+        self._handlers: dict[str, ToolHandler] = {
+            "memory_record": McpMemoryServer._tool_record,
+            "memory_search": McpMemoryServer._tool_search,
+            "memory_get": McpMemoryServer._tool_get,
+            "memory_read_point": McpMemoryServer._tool_read_point,
+            "memory_confirm": McpMemoryServer._tool_confirm,
+            "memory_forget": McpMemoryServer._tool_forget,
+            "memory_erase_point": McpMemoryServer._tool_erase_point,
+            "memory_read_fields": McpMemoryServer._tool_read_fields,
+            "memory_catalog": McpMemoryServer._tool_catalog,
+            "memory_open_details": McpMemoryServer._tool_open_details,
+            "memory_append": McpMemoryServer._tool_append,
+            "memory_correct_summary": McpMemoryServer._tool_correct_summary,
+            "memory_correct_detail": McpMemoryServer._tool_correct_detail,
+            "memory_attest": McpMemoryServer._tool_attest,
+            "memory_decay": McpMemoryServer._tool_decay,
+            "memory_decay_preview": McpMemoryServer._tool_decay_preview,
+            "memory_stats": McpMemoryServer._tool_stats,
+        }
+
+    @property
+    def access(self) -> Access:
+        return self.config.access
+
+    def serve(self, stdin: BinaryIO, stdout: BinaryIO) -> int:
+        framer = StdioFramer(stdin, stdout, self.config.max_message_bytes)
+        while True:
+            try:
+                raw = framer.read_message()
+            except ProtocolError as exc:
+                framer.write_message(self._error(None, exc.code, exc.message, exc.data))
+                if "exceeds max_message_bytes" in exc.message:
+                    continue
+                return 1
+            except FramingError as exc:
+                self._log(f"framing error: {exc}")
+                return 1
+            if raw is None:
+                return 0
+            try:
+                outgoing = self.handle_raw(raw)
+            except Exception:
+                self._log("internal error while handling message")
+                outgoing = [self._error(None, INTERNAL_ERROR, "internal error")]
+            for message in outgoing:
+                framer.write_message(message)
+
+    def handle_raw(self, raw: bytes) -> list[JsonDict]:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return [self._error(None, PARSE_ERROR, "message is not valid UTF-8")]
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            return [self._error(None, PARSE_ERROR, "parse error")]
+        if _json_depth(payload) > MAX_JSON_DEPTH:
+            return [self._error(None, INVALID_REQUEST, "JSON nesting exceeds limit")]
+        if isinstance(payload, list):
+            return self._handle_batch(payload)
+        response = self._handle_one(payload)
+        return [] if response is None else [response]
+
+    def _handle_batch(self, payload: list[Any]) -> list[JsonDict]:
+        if not payload:
+            return [self._error(None, INVALID_REQUEST, "batch must not be empty")]
+        if len(payload) > MAX_BATCH_ITEMS:
+            return [self._error(None, INVALID_REQUEST, "batch exceeds item limit")]
+        if any(isinstance(item, dict) and item.get("method") == "initialize" for item in payload):
+            return [self._error(None, INVALID_REQUEST, "initialize must not be batched")]
+        responses: list[JsonDict] = []
+        for item in payload:
+            response = self._handle_one(item)
+            if response is not None:
+                responses.append(response)
+        return responses
+
+    def _handle_one(self, payload: Any) -> JsonDict | None:
+        if not isinstance(payload, dict):
+            return self._error(None, INVALID_REQUEST, "request must be an object")
+        if payload.get("jsonrpc") != "2.0":
+            return self._error(payload.get("id"), INVALID_REQUEST, "jsonrpc must be \"2.0\"")
+        method = payload.get("method")
+        msg_id = payload.get("id", _MISSING)
+        is_notification = msg_id is _MISSING
+        if not is_notification and not _valid_id(msg_id):
+            return self._error(None, INVALID_REQUEST, "id must be a string or number")
+        if not isinstance(method, str) or not method:
+            if is_notification:
+                return None
+            return self._error(msg_id, INVALID_REQUEST, "method is required")
+        params = payload.get("params", {})
+        if params is None:
+            params = {}
+        try:
+            result = self._dispatch(method, params, is_notification=is_notification)
+        except ProtocolError as exc:
+            if is_notification:
+                return None
+            return self._error(msg_id, exc.code, exc.message, exc.data)
+        except Exception:
+            self._log("internal error in dispatch")
+            if is_notification:
+                return None
+            return self._error(msg_id, INTERNAL_ERROR, "internal error")
+        if is_notification:
+            return None
+        return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+    def _dispatch(self, method: str, params: Any, *, is_notification: bool) -> Any:
+        if method == "initialize":
+            if is_notification:
+                raise ProtocolError(INVALID_REQUEST, "initialize must be a request")
+            return self._initialize(params)
+        if method == "notifications/initialized":
+            self.handshake_complete = True
+            return None
+        if method == "notifications/cancelled":
+            return None
+        if method == "ping":
+            return {}
+        if not self.initialized:
+            raise ProtocolError(SERVER_NOT_INITIALIZED, "server not initialized")
+        if method == "tools/list":
+            if params not in ({}, None) and not isinstance(params, dict):
+                raise ProtocolError(INVALID_PARAMS, "params must be an object")
+            return {"tools": tool_definitions()}
+        if method == "tools/call":
+            return self._tools_call(params)
+        if method == "resources/list":
+            if params not in ({}, None) and not isinstance(params, dict):
+                raise ProtocolError(INVALID_PARAMS, "params must be an object")
+            return {"resources": self._resource_list()}
+        if method == "resources/templates/list":
+            return {
+                "resourceTemplates": [
+                    {
+                        "uriTemplate": "memory://item/{id}",
+                        "name": "memory_item",
+                        "description": (
+                            "Read one summary-live memory by id. Hidden, expired, "
+                            "out-of-scope, or permission-locked memories are omitted."
+                        ),
+                        "mimeType": "application/json",
+                    }
+                ]
+            }
+        if method == "resources/read":
+            return self._resources_read(params)
+        if method == "prompts/list":
+            if params not in ({}, None) and not isinstance(params, dict):
+                raise ProtocolError(INVALID_PARAMS, "params must be an object")
+            return {"prompts": prompt_definitions()}
+        if method == "prompts/get":
+            return self._prompts_get(params)
+        raise ProtocolError(METHOD_NOT_FOUND, f"method not found: {method}")
+
+    def _initialize(self, params: Any) -> JsonDict:
+        mapping = params if isinstance(params, dict) else {}
+        requested = mapping.get("protocolVersion")
+        if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
+            self.protocol_version = requested
+        else:
+            self.protocol_version = LATEST_PROTOCOL_VERSION
+        self.initialized = True
+        return {
+            "protocolVersion": self.protocol_version,
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "resources": {"subscribe": False, "listChanged": False},
+                "prompts": {"listChanged": False},
+            },
+            "serverInfo": {"name": SERVER_NAME, "version": __version__},
+            "instructions": (
+                "layered-memory MCP server. Access is bound at process start; "
+                "tool arguments cannot change owner, session, project, or permissions. "
+                "Search L1 hits redact summary text. Default forget leaves point text."
+            ),
+        }
+
+    def _tools_call(self, params: Any) -> JsonDict:
+        mapping = _require_mapping_protocol(params, "params")
+        name = mapping.get("name")
+        if not isinstance(name, str) or not name:
+            raise ProtocolError(INVALID_PARAMS, "tools/call requires a tool name")
+        arguments = mapping.get("arguments", {})
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise ProtocolError(INVALID_PARAMS, "arguments must be an object")
+        handler = self._handlers.get(name)
+        if handler is None:
+            raise ProtocolError(INVALID_PARAMS, f"unknown tool: {name}")
+        if self.config.read_only and name in WRITE_TOOLS:
+            return _tool_error("PermissionError", "server is read-only")
+        try:
+            _reject_forbidden(arguments)
+            result = handler(self, arguments)
+        except PermissionError as exc:
+            return _tool_error("PermissionError", str(exc))
+        except KeyError as exc:
+            return _tool_error("KeyError", str(exc))
+        except (ValueError, TypeError) as exc:
+            return _tool_error(type(exc).__name__, str(exc))
+        except sqlite3.Error:
+            return _tool_error("sqlite3.Error", "database error")
+        except Exception:
+            self._log(f"tool {name} failed")
+            return _tool_error("InternalError", "internal error")
+        return {
+            "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+            "isError": False,
+            "structuredContent": result if isinstance(result, dict) else {"result": result},
+        }
+
+    def _now(self) -> float | None:
+        return self.config.now
+
+    def _tool_record(self, args: Mapping[str, Any]) -> JsonDict:
+        allowed = frozenset({
+            "question", "answer", "source_key", "summary", "fact_key", "scope", "kind",
+            "canonical_key", "summary_permission", "expires_at", "valid_from", "valid_to",
+            "observed_at", "admission_score", "fields",
+        })
+        _reject_unknown(args, allowed)
+        question = _as_str(args, "question", required=True, max_bytes=8192)
+        answer = _as_str(args, "answer", required=True, max_bytes=16384)
+        source_key = _as_str(args, "source_key", required=True, max_bytes=4096)
+        assert question is not None and answer is not None and source_key is not None
+        point_id = self.service.record_point(
+            self.access, question, answer, source_key=source_key, now=self._now()
+        )
+        result: JsonDict = {"point_id": point_id}
+        summary = _as_str(args, "summary", required=False, max_bytes=4096)
+        if summary is None:
+            return result
+        fact_key = _as_str(args, "fact_key", required=False, max_bytes=256) or source_key
+        scope = _as_str(args, "scope", required=False, max_bytes=32) or "user"
+        if scope not in {"user", "project", "session"}:
+            raise ValueError("scope must be user, project, or session")
+        kind = _as_str(args, "kind", required=False, max_bytes=64) or "fact"
+        canonical = _as_str(args, "canonical_key", required=False, max_bytes=256)
+        permission = _as_str(args, "summary_permission", required=False, max_bytes=256)
+        score = _as_float(args, "admission_score", required=False)
+        admission = self.service.consolidate(
+            self.access,
+            point_id,
+            Draft(
+                summary,
+                fact_key,
+                scope=scope,
+                kind=kind,
+                canonical_key=canonical,
+                permission=permission,
+                expires_at=_as_float(args, "expires_at", required=False),
+                valid_from=_as_float(args, "valid_from", required=False),
+                valid_to=_as_float(args, "valid_to", required=False),
+                details=_details_from_args(args.get("fields")),
+                observed_at=_as_float(args, "observed_at", required=False),
+            ),
+            admission_score=1.0 if score is None else score,
+            now=self._now(),
+        )
+        result["admission"] = {
+            "status": admission.status,
+            "memory_id": admission.memory_id,
+            "version": admission.version,
+            "pending_details": list(admission.pending_details),
+        }
+        return result
+
+    def _tool_search(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"query", "limit"}))
+        query = _as_raw_str(args, "query", required=True, max_bytes=4096)
+        assert query is not None
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        search = self.service.search(
+            self.access, query, limit=10 if limit is None else limit, now=self._now()
+        )
+        return _search_dict(search)
+
+    def _tool_get(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        assert memory_id is not None
+        hit = self.service.get_memory(self.access, memory_id, now=self._now())
+        if hit is None:
+            return {"found": False, "hit": None}
+        return {"found": True, "hit": _hit_dict(hit)}
+
+    def _tool_read_point(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"point_id"}))
+        point_id = _as_int(args, "point_id", required=True, lower=1, upper=MAX_ID)
+        assert point_id is not None
+        row = self.service.read_point(self.access, point_id, now=self._now())
+        if row is None:
+            return {"found": False, "question": None, "answer": None}
+        return {"found": True, "question": row[0], "answer": row[1]}
+
+    def _tool_confirm(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id", "version", "include_summary", "field_keys"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        version = _as_int(args, "version", required=True, lower=1, upper=MAX_ID)
+        include_summary = _as_bool(args, "include_summary", default=True)
+        field_keys = _as_str_list(args, "field_keys", required=False) or []
+        assert memory_id is not None and version is not None
+        new_version = self.service.confirm_memory(
+            self.access,
+            memory_id,
+            version,
+            include_summary=include_summary,
+            field_keys=tuple(field_keys),
+            now=self._now(),
+        )
+        return {"version": new_version}
+
+    def _tool_forget(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id", "erase_text"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        erase_text = _as_bool(args, "erase_text", default=False)
+        assert memory_id is not None
+        forgotten = self.service.forget_memory(
+            self.access, memory_id, now=self._now(), erase_text=erase_text
+        )
+        return {"forgotten": forgotten, "erase_text": erase_text}
+
+    def _tool_erase_point(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"point_id"}))
+        point_id = _as_int(args, "point_id", required=True, lower=1, upper=MAX_ID)
+        assert point_id is not None
+        erased = self.service.erase_point_text(self.access, point_id, now=self._now())
+        return {"erased": erased}
+
+    def _tool_read_fields(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id", "version", "field_keys", "max_depth"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        version = _as_int(args, "version", required=True, lower=1, upper=MAX_ID)
+        keys = _as_str_list(args, "field_keys", required=True)
+        max_depth = _as_int(args, "max_depth", required=False, lower=1, upper=10)
+        assert memory_id is not None and version is not None and keys is not None
+        values = self.service.read_permanent_details(
+            self.access,
+            memory_id,
+            version,
+            keys,
+            max_depth=1 if max_depth is None else max_depth,
+            now=self._now(),
+        )
+        return {"values": values}
+
+    def _tool_catalog(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"query", "memory_id", "version", "max_depth"}))
+        query = _as_raw_str(args, "query", required=True, max_bytes=4096)
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        version = _as_int(args, "version", required=True, lower=1, upper=MAX_ID)
+        max_depth = _as_int(args, "max_depth", required=False, lower=1, upper=10)
+        assert query is not None and memory_id is not None and version is not None
+        catalog = self.service.field_catalog(
+            self.access,
+            query,
+            memory_id,
+            version,
+            max_depth=1 if max_depth is None else max_depth,
+            now=self._now(),
+        )
+        if catalog is None:
+            return {"token": None, "search": None}
+        search, token = catalog
+        return {"token": token, "search": _search_dict(search)}
+
+    def _tool_open_details(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"token", "field_keys"}))
+        token = _as_str(args, "token", required=True, max_bytes=256)
+        keys = _as_str_list(args, "field_keys", required=True)
+        assert token is not None and keys is not None
+        values = self.service.open_details(self.access, token, keys, now=self._now())
+        return {"values": values}
+
+    def _tool_append(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id", "version", "fields"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        version = _as_int(args, "version", required=True, lower=1, upper=MAX_ID)
+        details = _details_from_args(args.get("fields"))
+        if not details:
+            raise ValueError("fields must not be empty")
+        assert memory_id is not None and version is not None
+        new_version = self.service.append_details(
+            self.access, memory_id, version, details, now=self._now()
+        )
+        return {"version": new_version}
+
+    def _tool_correct_summary(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id", "version", "summary", "observed_at"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        version = _as_int(args, "version", required=True, lower=1, upper=MAX_ID)
+        summary = _as_str(args, "summary", required=True, max_bytes=4096)
+        observed_at = _as_float(args, "observed_at", required=False)
+        assert memory_id is not None and version is not None and summary is not None
+        new_version = self.service.correct_summary(
+            self.access,
+            memory_id,
+            version,
+            summary,
+            observed_at=observed_at,
+            now=self._now(),
+        )
+        return {"version": new_version}
+
+    def _tool_correct_detail(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id", "version", "key", "value"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        version = _as_int(args, "version", required=True, lower=1, upper=MAX_ID)
+        key = _as_str(args, "key", required=True, max_bytes=128)
+        value = _as_str(args, "value", required=True, max_bytes=8192)
+        assert memory_id is not None and version is not None and key is not None and value is not None
+        new_version = self.service.correct_detail(
+            self.access, memory_id, version, key, value, now=self._now()
+        )
+        return {"version": new_version}
+
+    def _tool_attest(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id", "version", "evidence_key", "observed_at"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        version = _as_int(args, "version", required=True, lower=1, upper=MAX_ID)
+        evidence_key = _as_str(args, "evidence_key", required=True, max_bytes=512)
+        observed_at = _as_float(args, "observed_at", required=True)
+        assert (
+            memory_id is not None
+            and version is not None
+            and evidence_key is not None
+            and observed_at is not None
+        )
+        attested = self.service.attest(
+            self.access,
+            memory_id,
+            version,
+            evidence_key=evidence_key,
+            observed_at=observed_at,
+            now=self._now(),
+        )
+        return {"attested": attested}
+
+    def _decay_filters(self, args: Mapping[str, Any]) -> tuple[str | None, str | None]:
+        _reject_unknown(args, frozenset({"only_project", "only_session"}))
+        project = _as_str(args, "only_project", required=False, max_bytes=256)
+        session = _as_str(args, "only_session", required=False, max_bytes=256)
+        return project, session
+
+    def _format_decay(self, actions: Any) -> JsonDict:
+        return {
+            "actions": [
+                {
+                    "memory_id": memory_id,
+                    "action": action,
+                    "target": target,
+                    "key": key,
+                }
+                for memory_id, action, target, key in actions
+            ]
+        }
+
+    def _tool_decay(self, args: Mapping[str, Any]) -> JsonDict:
+        project, session = self._decay_filters(args)
+        actions = self.service.run_decay(
+            self.access, now=self._now(), project=project, session=session
+        )
+        payload = self._format_decay(actions)
+        payload["preview"] = False
+        return payload
+
+    def _tool_decay_preview(self, args: Mapping[str, Any]) -> JsonDict:
+        project, session = self._decay_filters(args)
+        report = self.service.preview_decay(
+            self.access, now=self._now(), project=project, session=session
+        )
+        payload = self._format_decay(report["actions"])
+        payload["preview"] = True
+        payload["mutated"] = False
+        payload["plan_id"] = report["plan_id"]
+        payload["action_count"] = report["action_count"]
+        return payload
+
+    def _resource_list(self) -> list[JsonDict]:
+        resources = [
+            {
+                "uri": "memory://stats",
+                "name": "stats",
+                "description": "Server-bound Access and protocol metadata. No database dump.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "memory://recent",
+                "name": "recent",
+                "description": (
+                    "Recently started memories visible to the bound Access. "
+                    "Omits field values, locked summaries, and out-of-scope rows."
+                ),
+                "mimeType": "application/json",
+            },
+        ]
+        for hit in self._recent_hits():
+            resources.append({
+                "uri": f"{RESOURCE_ITEM_PREFIX}{hit.memory_id}",
+                "name": hit.memory_id,
+                "description": "Summary-live memory visible to the bound Access.",
+                "mimeType": "application/json",
+            })
+        return resources
+
+    def _resources_read(self, params: Any) -> JsonDict:
+        mapping = _require_mapping_protocol(params, "params")
+        blocked = sorted(key for key in mapping if key in FORBIDDEN_ARG_KEYS)
+        if blocked:
+            raise ProtocolError(
+                INVALID_PARAMS,
+                "resource arguments cannot override server Access or clock: "
+                + ", ".join(blocked),
+            )
+        uri = mapping.get("uri")
+        if not isinstance(uri, str) or not uri:
+            raise ProtocolError(INVALID_PARAMS, "resources/read requires a uri")
+        payload = self._read_resource(uri)
+        return {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": json.dumps(payload, ensure_ascii=False),
+                }
+            ]
+        }
+
+    def _read_resource(self, uri: str) -> JsonDict:
+        if uri == "memory://stats":
+            return self._tool_stats({})
+        if uri == "memory://recent":
+            hits = [_hit_dict(hit) for hit in self._recent_hits()]
+            return {"hits": hits, "count": len(hits)}
+        if uri.startswith(RESOURCE_ITEM_PREFIX):
+            memory_id = unquote(uri[len(RESOURCE_ITEM_PREFIX):])
+            if not memory_id or "/" in memory_id or "\\" in memory_id or ".." in memory_id:
+                raise ProtocolError(INVALID_PARAMS, "invalid memory item uri")
+            hit = self.service.get_memory(self.access, memory_id, now=self._now())
+            if hit is None:
+                raise ProtocolError(INVALID_PARAMS, "resource not found")
+            return {"found": True, "hit": _hit_dict(hit)}
+        parsed = urlparse(uri)
+        if parsed.scheme != "memory":
+            raise ProtocolError(INVALID_PARAMS, "unsupported resource uri")
+        raise ProtocolError(INVALID_PARAMS, "resource not found")
+
+    def _recent_hits(self) -> list[Hit]:
+        hits: list[Hit] = []
+        for memory_id in self._candidate_memory_ids():
+            hit = self.service.get_memory(self.access, memory_id, now=self._now())
+            if hit is not None:
+                hits.append(hit)
+            if len(hits) >= RECENT_RESOURCE_LIMIT:
+                break
+        return hits
+
+    def _candidate_memory_ids(self) -> list[str]:
+        """Return owner-scoped candidate ids without reading summary or field text."""
+        uri = Path(self.service.path).as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True)
+        try:
+            rows = db.execute(
+                """SELECT id, owner, scope, scope_ref, session_project, forgotten
+                   FROM memories
+                   WHERE owner = ? AND forgotten = 0
+                   ORDER BY started DESC, id DESC""",
+                (self.access.owner,),
+            ).fetchall()
+        finally:
+            db.close()
+        visible: list[str] = []
+        for memory_id, owner, scope, scope_ref, session_project, forgotten in rows:
+            if forgotten or owner != self.access.owner:
+                continue
+            if scope == "project" and self.access.project is None:
+                continue
+            try:
+                expected = MemoryService._scope(self.access, scope)
+            except ValueError:
+                continue
+            if (scope_ref, session_project) != expected:
+                continue
+            visible.append(memory_id)
+        return visible
+
+    def _prompts_get(self, params: Any) -> JsonDict:
+        mapping = _require_mapping_protocol(params, "params")
+        name = mapping.get("name")
+        if not isinstance(name, str) or name not in PROMPT_INDEX:
+            raise ProtocolError(INVALID_PARAMS, "unknown prompt")
+        arguments = mapping.get("arguments", {})
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise ProtocolError(INVALID_PARAMS, "arguments must be an object")
+        extra = sorted(key for key in arguments if key not in {"query", "topic"})
+        if extra:
+            raise ProtocolError(INVALID_PARAMS, "unknown prompt argument(s): " + ", ".join(extra))
+        if name == "memory_recall":
+            query = arguments.get("query")
+            if not isinstance(query, str) or not query.strip():
+                raise ProtocolError(INVALID_PARAMS, "memory_recall requires a query")
+            text = (
+                "Recall layered memories for this query:\n"
+                f"{query.strip()}\n\n"
+                "Use memory_search first. If a hit is L1, summary is null: keep "
+                "the memory_id and do not invent the hidden summary. Then call "
+                "memory_get for a visible id. Do not request owner, permissions, "
+                "or now. Field values require memory_read_fields or a catalog ticket."
+            )
+        else:
+            topic = arguments.get("topic")
+            topic_text = topic.strip() if isinstance(topic, str) and topic.strip() else "the current topic"
+            text = (
+                f"Capture a layered memory about {topic_text}.\n\n"
+                "Call memory_record with question, answer, and source_key. Add "
+                "summary only when the fact should be searchable. Do not pass "
+                "owner, session, project, permissions, or now. If the server is "
+                "read-only, stop and report that writes are disabled."
+            )
+        return {
+            "description": PROMPT_INDEX[name]["description"],
+            "messages": [
+                {"role": "user", "content": {"type": "text", "text": text}},
+            ],
+        }
+
+    def _tool_stats(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset())
+        return {
+            "server": SERVER_NAME,
+            "version": __version__,
+            "protocolVersion": self.protocol_version,
+            "read_only": self.config.read_only,
+            "owner": self.access.owner,
+            "session": self.access.session,
+            "project": self.access.project,
+            "permissions": sorted(self.access.permissions),
+            "now": self.config.now,
+            "day_seconds": DAY,
+            "tools": sorted(self._handlers),
+        }
+
+    @staticmethod
+    def _error(msg_id: Any, code: int, message: str, data: Any = None) -> JsonDict:
+        error: JsonDict = {"code": code, "message": message}
+        if data is not None:
+            error["data"] = data
+        return {"jsonrpc": "2.0", "id": msg_id, "error": error}
+
+    @staticmethod
+    def _log(message: str) -> None:
+        sys.stderr.write(f"layered-memory-mcp: {message}\n")
+        sys.stderr.flush()
+
+
+_MISSING = object()
+
+
+def _valid_id(value: Any) -> bool:
+    return isinstance(value, (str, int)) and not isinstance(value, bool)
+
+
+def _require_mapping_protocol(value: Any, name: str) -> Mapping[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ProtocolError(INVALID_PARAMS, f"{name} must be an object")
+    return value
+
+
+def _tool_error(kind: str, message: str) -> JsonDict:
+    payload = {"error": message, "type": kind}
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        "isError": True,
+        "structuredContent": payload,
+    }
+
+
+def _configure_binary_stdio() -> tuple[BinaryIO, BinaryIO]:
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+    return stdin, stdout
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="layered-memory-mcp",
+        description=(
+            "MCP JSON-RPC 2.0 stdio server wrapping MemoryService. "
+            "Access is constructed from these flags; clients cannot escalate it."
+        ),
+    )
+    parser.add_argument("--db", required=True, help="SQLite database path")
+    parser.add_argument("--owner", required=True, help="Trusted owner identity")
+    parser.add_argument("--session", required=True, help="Trusted session id")
+    parser.add_argument("--project", default=None, help="Trusted project name (omit for none)")
+    parser.add_argument(
+        "--permissions",
+        default=None,
+        help="Comma-separated permission set (default: full local operator set)",
+    )
+    parser.add_argument(
+        "--perm",
+        action="append",
+        default=[],
+        help="Permission string (repeatable; combined with --permissions)",
+    )
+    parser.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Strip write permissions and reject mutating tools",
+    )
+    parser.add_argument(
+        "--max-message-bytes",
+        type=int,
+        default=DEFAULT_MAX_MESSAGE_BYTES,
+        help=f"Maximum stdin message size (default {DEFAULT_MAX_MESSAGE_BYTES})",
+    )
+    parser.add_argument(
+        "--now",
+        type=float,
+        default=None,
+        help="Optional fixed business clock; clients cannot override this",
+    )
+    parser.add_argument(
+        "-V",
+        "--package-version",
+        action="store_true",
+        help="Print package version and exit",
+    )
+    return parser
+
+
+def config_from_args(ns: argparse.Namespace) -> ServerConfig:
+    max_bytes = ns.max_message_bytes
+    if type(max_bytes) is not int or not MIN_MAX_MESSAGE_BYTES <= max_bytes <= MAX_MAX_MESSAGE_BYTES:
+        raise ValueError(
+            f"max_message_bytes must be an integer in "
+            f"[{MIN_MAX_MESSAGE_BYTES}, {MAX_MAX_MESSAGE_BYTES}]"
+        )
+    project = ns.project
+    if project == "":
+        project = None
+    permissions = parse_permission_flags(ns.permissions, ns.perm)
+    access = bind_access(
+        owner=ns.owner,
+        session=ns.session,
+        project=project,
+        permissions=permissions,
+        read_only=bool(ns.read_only),
+    )
+    now = None if ns.now is None else float(ns.now)
+    return ServerConfig(
+        db=str(ns.db),
+        access=access,
+        read_only=bool(ns.read_only),
+        max_message_bytes=max_bytes,
+        now=now,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv_list = sys.argv[1:] if argv is None else list(argv)
+    if (
+        any(token in {"-V", "--package-version"} for token in argv_list)
+        and not any(token in {"-h", "--help"} for token in argv_list)
+    ):
+        sys.stdout.write(f"layered-memory {__version__}\n")
+        return 0
+    parser = build_parser()
+    ns = parser.parse_args(argv_list)
+    try:
+        config = config_from_args(ns)
+        server = McpMemoryServer(config)
+    except (ValueError, PermissionError, sqlite3.Error) as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
+    stdin, stdout = _configure_binary_stdio()
+    return server.serve(stdin, stdout)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

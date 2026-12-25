@@ -32,7 +32,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台与 StudyLedger 学迹模块/前端框架等表征测试。全量 **333** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架，以及可选 MCP stdio 服务等表征测试。全量 **368** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -178,7 +178,7 @@ bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042 + api_opt
 
 ```
 upstream/                 # 基线原件（保留）
-src/layered_memory/       # service / cli / batch / web / study_* (可选本地控制台与学迹模块)
+src/layered_memory/       # service / cli / batch / web / study_* / mcp_stdio (可选本地控制台、学迹模块与 MCP)
 tests/                    # 回归 + 表征
 docs/PRINCIPLES.md        # 原理说明（本文）
 DESIGN.md PERMISSIONS.md
@@ -187,7 +187,7 @@ examples/ scripts/
 
 ## 明确边界
 
-不内置 Web 或机器人集成（`layered_memory.web` / `layered-memory-web` 与 `layered_memory.study_web` / `layered-memory-study` 均为独立可选的本地回环附加入口，默认仅绑 `127.0.0.1` 并严格校验 `Host`/`Origin`/`Sec-Fetch-Site` 与启动令牌，核心 `service.py` 零外部依赖且不引入 Web 耦合）。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+核心库不内置 Web 或机器人集成（`layered_memory.web` / `layered-memory-web` 与 `layered_memory.study_web` / `layered-memory-study` 均为独立可选的本地回环附加入口，默认仅绑 `127.0.0.1` 并严格校验 `Host`/`Origin`/`Sec-Fetch-Site` 与启动令牌；`layered_memory.mcp_stdio` / `layered-memory-mcp` 为可选 MCP JSON-RPC stdio 入口。核心 `service.py` 零外部依赖且不引入 Web/MCP 耦合）。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
 
 ### StudyLedger（学迹）可选学习模块（方案 B）
 
@@ -210,6 +210,10 @@ layered-memory-study --ephemeral --seed-demo --open-browser
 layered-memory-eval --format markdown --bench-counts 50,200
 # 可选 StudyLedger 实验三脱敏试点报告/冒烟：
 layered-memory-pilot --smoke --format json
+# 可选 MCP stdio 服务（Access 由启动参数绑定；客户端不能提权）：
+layered-memory-mcp --db memory.db --owner u --session s --project p
+# 只读：
+layered-memory-mcp --db memory.db --owner u --session s --project p --read-only
 ```
 
 保留默认行为（勿随手改）：衰减时钟用 `started`；默认非 WAL；L1 `Hit.summary is None`；默认 `forget` 留文案；默认 `run_decay` 为 owner 全局。

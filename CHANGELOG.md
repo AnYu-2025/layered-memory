@@ -4,6 +4,8 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added optional zero-dependency MCP JSON-RPC 2.0 stdio server `layered_memory.mcp_stdio` (`layered-memory-mcp`) with server-bound `Access`, `--read-only`, tools, read-only resources (`memory://stats`, `memory://recent`, `memory://item/<id>`), and recall/capture prompts. Resources hydrate through `get_memory` and never return field values. `memory_decay_preview` now uses public `preview_decay`. Added 35 MCP regression tests, bringing the suite to 368.
+- Fixed StudyGlossary term-cache invalidation for same-length WAL/in-place updates by hashing sidecar bytes instead of relying on mtime/size/header counters that can stay unchanged after a fast checkpoint.
 - Added local, unencrypted SQLite backups for all owners with optional StudyLedger data. The new `layered-memory-backup` command creates WAL-aware snapshots, verifies digests and integrity, and restores into a new directory. See the [operator guide](docs/OPERATIONS.md).
 - Added `preview_decay`, a read-only service mode, `decay --dry-run` and `--expect-plan`. Both local consoles now preview manual decay and check for changes before applying it. Direct execution remains available for existing callers.
 - Added scoped SQLite transactions through `MemoryService.atomic()`, nested savepoints and isolated transaction tickets. CLI, JSONL, console and StudyLedger capture now roll back the point when admission raises an exception.
