@@ -33,6 +33,7 @@ from layered_memory.service import (
 )
 from layered_memory.audit import AuditLog, record_surface_event
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report, write_jsonl
+from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.doctor import doctor_exit_code, format_doctor_text, report_json, run_doctor
 from layered_memory.graph import MemoryGraph
 from layered_memory.snapshots import (
@@ -370,6 +371,46 @@ def cmd_graph_recall(ns: argparse.Namespace) -> int:
     )
     _print(result)
     return 0
+
+
+def _advisor(ns: argparse.Namespace) -> ConsolidationAdvisor:
+    return ConsolidationAdvisor(_service(ns))
+
+
+def cmd_consolidate_plan(ns: argparse.Namespace) -> int:
+    plan = _advisor(ns).plan_consolidation(
+        _access(ns),
+        similarity_threshold=ns.threshold,
+        now=ns.now,
+        limit=ns.limit,
+    )
+    _print(plan.to_dict())
+    return 0
+
+
+def cmd_consolidate_apply(ns: argparse.Namespace) -> int:
+    result = _advisor(ns).apply_consolidation(
+        _access(ns),
+        dry_run=not bool(getattr(ns, "execute", False)),
+        link_supersedes=not bool(getattr(ns, "no_link", False)),
+        forget_duplicates=bool(getattr(ns, "forget_duplicates", False)),
+        similarity_threshold=ns.threshold,
+        now=ns.now,
+        limit=getattr(ns, "limit", 50),
+        surface="cli",
+        actor=str(ns.session),
+    )
+    _print(result)
+    return 0
+
+
+def cmd_consolidate_dispatch(ns: argparse.Namespace) -> int:
+    command = getattr(ns, "consolidate_cmd", None)
+    if command == "plan":
+        return cmd_consolidate_plan(ns)
+    if command == "apply":
+        return cmd_consolidate_apply(ns)
+    raise ValueError("consolidate requires a subcommand: plan or apply")
 
 
 def cmd_confirm(ns: argparse.Namespace) -> int:
@@ -1361,6 +1402,48 @@ def build_parser() -> argparse.ArgumentParser:
     )
     graph_recall.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
     graph_recall.set_defaults(func=cmd_graph_recall)
+
+    consolidate = sub.add_parser(
+        "consolidate",
+        help=(
+            "Plan or apply deterministic duplicate clustering and conflict detection. "
+            "Apply defaults to dry-run unless --execute is passed."
+        ),
+    )
+    consolidate_sub = consolidate.add_subparsers(dest="consolidate_cmd", required=True)
+    consolidate_plan = consolidate_sub.add_parser(
+        "plan",
+        help="Read-only consolidation plan: duplicate clusters, conflicts, and recommended actions",
+    )
+    consolidate_plan.add_argument("--threshold", type=float, default=0.75)
+    consolidate_plan.add_argument("--limit", type=int, default=50)
+    consolidate_plan.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    consolidate_plan.set_defaults(func=cmd_consolidate_dispatch)
+
+    consolidate_apply = consolidate_sub.add_parser(
+        "apply",
+        help="Preview consolidation actions, or apply them when --execute is set",
+    )
+    consolidate_apply.add_argument("--threshold", type=float, default=0.75)
+    consolidate_apply.add_argument("--limit", type=int, default=50)
+    consolidate_apply.add_argument(
+        "--execute",
+        action="store_true",
+        help="Apply supersedes links (and optional forgets). Default is dry-run.",
+    )
+    consolidate_apply.add_argument(
+        "--no-link",
+        action="store_true",
+        help="Do not create supersedes edges",
+    )
+    consolidate_apply.add_argument(
+        "--forget-duplicates",
+        action="store_true",
+        help="Forget duplicate losers after optional supersedes links",
+    )
+    consolidate_apply.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    consolidate_apply.set_defaults(func=cmd_consolidate_dispatch)
+    consolidate.set_defaults(func=cmd_consolidate_dispatch, consolidate_cmd=None)
 
     confirm = sub.add_parser(
         "confirm",

@@ -47,6 +47,7 @@ from layered_memory import DAY, Access, Detail, Draft, Hit, MemoryService, Ticke
 from layered_memory.audit import AuditLog, record_surface_event
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report
 from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
+from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
 from layered_memory.snapshots import (
@@ -310,6 +311,7 @@ class MemoryWebApp:
         self.service = MemoryService(self.db_path)
         self.graph = MemoryGraph(self.service)
         self.audit = AuditLog(self.service)
+        self.consolidate = ConsolidationAdvisor(self.service)
         configured = Path(snapshots_dir) if snapshots_dir is not None else default_snapshots_dir(self.db_path)
         if configured.exists() and configured.is_symlink():
             raise ValueError("snapshots_dir must not be a symlink")
@@ -557,6 +559,7 @@ class MemoryWebApp:
                 self.service = MemoryService(self.db_path)
                 self.graph = MemoryGraph(self.service)
                 self.audit = AuditLog(self.service)
+                self.consolidate = ConsolidationAdvisor(self.service)
                 return {"ok": True, "reset": True, "now": self.current_now}
 
             if path == "/api/scenarios/run":
@@ -880,6 +883,42 @@ class MemoryWebApp:
             if path == "/api/snapshots/verify":
                 return self.verify_snapshot_bundle(payload)
 
+            if path == "/api/consolidate/apply":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {"owner", "permissions", "db", "access", "path"}
+                )
+                if blocked:
+                    raise ValueError(
+                        "consolidate apply cannot override server Access: " + ", ".join(blocked)
+                    )
+                for key in ("dry_run", "link_supersedes", "forget_duplicates"):
+                    if key in payload and not isinstance(payload[key], bool):
+                        raise ValueError(f"{key} must be a boolean")
+                dry_run = payload.get("dry_run", True)
+                link_supersedes = payload.get("link_supersedes", True)
+                forget_duplicates = payload.get("forget_duplicates", False)
+                threshold = payload.get("threshold", payload.get("similarity_threshold", 0.75))
+                if isinstance(threshold, bool):
+                    raise ValueError("threshold must be a finite number")
+                limit_raw = payload.get("limit", 50)
+                if isinstance(limit_raw, bool) or not isinstance(limit_raw, int):
+                    raise ValueError("limit must be an integer")
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                result = self.consolidate.apply_consolidation(
+                    access,
+                    dry_run=bool(dry_run),
+                    link_supersedes=bool(link_supersedes),
+                    forget_duplicates=bool(forget_duplicates),
+                    similarity_threshold=float(threshold),
+                    now=at,
+                    limit=int(limit_raw),
+                    surface="web",
+                    actor=access.session,
+                )
+                return {"ok": True, "dropped_permissions": dropped, **result}
+
             raise KeyError(f"Unknown endpoint: {path}")
 
     def list_snapshots(self) -> dict[str, Any]:
@@ -1148,6 +1187,43 @@ class MemoryWebApp:
                 )
                 return {"ok": True, "dropped_permissions": dropped, **result}
             raise KeyError(f"Unknown endpoint: {path}")
+
+    def dispatch_consolidate_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only consolidation plan. Query clocks never mutate current_now."""
+        with self._lock:
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            extra = sorted(
+                key for key in query
+                if key not in {"session", "project", "now", "threshold", "limit"}
+            )
+            if extra:
+                raise ValueError(
+                    "consolidate plan does not accept client-supplied owner or permissions"
+                )
+            access, dropped = self.resolve_access(payload)
+            at = self.current_now if now_val is None else now_val
+            threshold_raw = (query.get("threshold") or ["0.75"])[0]
+            limit_raw = (query.get("limit") or ["50"])[0]
+            threshold = float(threshold_raw)
+            if not math.isfinite(threshold):
+                raise ValueError("threshold must be a finite number")
+            plan = self.consolidate.plan_consolidation(
+                access,
+                similarity_threshold=threshold,
+                now=at,
+                limit=int(limit_raw),
+            )
+            return {"ok": True, "dropped_permissions": dropped, **plan.to_dict()}
 
     def run_scenarios(self, scenario_id: str = "all", *, target: str = "isolated") -> dict[str, Any]:
         """Run ReAct acceptance verification scenarios against isolated or live DB."""
@@ -1762,6 +1838,30 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     return
                 try:
                     self._send_json(HTTPStatus.OK, app.list_snapshots())
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            if parsed.path == "/api/consolidate/plan":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    self._send_json(HTTPStatus.OK, app.dispatch_consolidate_get(qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
                 except Exception as exc:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,

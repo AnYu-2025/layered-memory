@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志与可验证快照包等表征测试。全量 **440** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包与确定性记忆去重/冲突整合等表征测试。全量 **451** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`consolidate`（含 `plan` / `apply`）、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -112,6 +112,18 @@ layered-memory doctor --db memory.db --owner u --deep --json
 ```
 
 退出码：`ok` 为 0；`warn` 默认为 0，`--strict` 时为 1；`error`（库缺失、无法打开或损坏）为 2。本地控制台提供 `GET /api/health/doctor`（需操作者令牌，可选 `?deep=1`）。MCP 只读资源为 `memory://health`。
+
+### 确定性去重、冲突检测与受保护整合
+
+`src/layered_memory/consolidate.py` 对当前 `Access` 可见的活跃记忆做只读规划：CJK 用字 unigram/bigram、英文用小写词，计算 Jaccard 与 TF cosine 的确定性相似度；在同一 `(owner, scope, project, session)` 内按阈值聚类近重复，并按确认状态、证据数、更新时间与 id 选出规范赢家。冲突来自可见的 `contradicts` 边，以及同 key/topic 的值冲突或否定极性冲突。计划只返回 id、分数、原因码与计数，不含 L2 正文或密钥。`consolidate apply` 默认 dry-run，不创建 `memory_links` 或 `memory_audit_log`；`--execute` 才写入 `supersedes` 边，可选 `--forget-duplicates`，并追加一条仅含计数的 `consolidate` 审计事件。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p consolidate plan --threshold 0.75 --limit 50
+layered-memory --db memory.db --owner u --session s --project p consolidate apply
+layered-memory --db memory.db --owner u --session s --project p consolidate apply --execute
+```
+
+本地控制台提供只读 `GET /api/consolidate/plan` 与需鉴权的 `POST /api/consolidate/apply`（默认 `dry_run: true`，JSON `allow_nan=False`）。MCP 工具为只读 `memory_consolidate_plan` 与 `memory_consolidate_apply`；后者默认 dry-run，`--read-only` 拒绝执行并记拒绝审计，客户端不能覆盖 `owner` / permissions / `now`。
 
 ### 可验证快照包与原子恢复
 

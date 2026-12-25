@@ -40,6 +40,7 @@ from layered_memory import (
 from layered_memory.audit import AuditLog, record_surface_event
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import run_doctor
+from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.graph import MemoryGraph
 from layered_memory.snapshots import snapshot_readiness
 from layered_memory.mcp_study import (
@@ -87,6 +88,7 @@ WRITE_TOOLS = frozenset({
     "memory_attest",
     "memory_link",
     "memory_unlink",
+    "memory_consolidate_apply",
 })
 FORBIDDEN_ARG_KEYS = frozenset({
     "owner",
@@ -645,6 +647,32 @@ def tool_definitions() -> list[JsonDict]:
             read_only=True,
         ),
         _tool(
+            "memory_consolidate_plan",
+            "Read-only duplicate clustering and conflict detection for the bound Access. "
+            "Returns ids, scores, reason codes, and counts only.",
+            {
+                "threshold": num_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_consolidate_apply",
+            "Preview or apply guarded consolidation. Defaults to dry_run=true. "
+            "Blocked when the server is read-only. Access and now are server-bound.",
+            {
+                "dry_run": bool_prop,
+                "link_supersedes": bool_prop,
+                "forget_duplicates": bool_prop,
+                "threshold": num_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            [],
+            read_only=False,
+            destructive=True,
+        ),
+        _tool(
             "memory_audit_events",
             "List owner-scoped tamper-evident audit events for the bound Access. "
             "Never returns memory text and cannot override owner.",
@@ -856,6 +884,7 @@ class McpMemoryServer:
         self.service = service if service is not None else MemoryService(config.db)
         self.graph = MemoryGraph(self.service)
         self.audit = AuditLog(self.service)
+        self.consolidate = ConsolidationAdvisor(self.service)
         self.initialized = False
         self.handshake_complete = False
         self.protocol_version = LATEST_PROTOCOL_VERSION
@@ -890,6 +919,8 @@ class McpMemoryServer:
             "memory_neighbors": McpMemoryServer._tool_neighbors,
             "memory_graph_recall": McpMemoryServer._tool_graph_recall,
             "memory_audit_events": McpMemoryServer._tool_audit_events,
+            "memory_consolidate_plan": McpMemoryServer._tool_consolidate_plan,
+            "memory_consolidate_apply": McpMemoryServer._tool_consolidate_apply,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -1070,6 +1101,10 @@ class McpMemoryServer:
         if handler is None:
             raise ProtocolError(INVALID_PARAMS, f"unknown tool: {name}")
         mutating = name in WRITE_TOOLS or name in STUDY_WRITE_TOOLS
+        dry_apply = (
+            name == "memory_consolidate_apply"
+            and arguments.get("dry_run", True) is not False
+        )
         if self.config.read_only and mutating:
             self._audit_mcp_event(
                 name,
@@ -1084,7 +1119,7 @@ class McpMemoryServer:
             if self.study_bridge is not None and name.startswith("study_"):
                 result = sanitize_study_payload(result)
         except PermissionError as exc:
-            if mutating or any(key in FORBIDDEN_ARG_KEYS for key in arguments):
+            if (mutating and not dry_apply) or any(key in FORBIDDEN_ARG_KEYS for key in arguments):
                 reason = (
                     "privilege_escalation"
                     if any(key in FORBIDDEN_ARG_KEYS for key in arguments)
@@ -1098,28 +1133,28 @@ class McpMemoryServer:
                 )
             return _tool_error("PermissionError", str(exc))
         except LookupError as exc:
-            if mutating:
+            if mutating and not dry_apply:
                 self._audit_mcp_event(
                     name, arguments, outcome="error",
                     detail={"reason_code": "not_visible", "error_type": "LookupError"},
                 )
             return _tool_error("LookupError", str(exc))
         except KeyError as exc:
-            if mutating:
+            if mutating and not dry_apply:
                 self._audit_mcp_event(
                     name, arguments, outcome="error",
                     detail={"reason_code": "missing_key", "error_type": "KeyError"},
                 )
             return _tool_error("KeyError", str(exc))
         except (ValueError, TypeError) as exc:
-            if mutating:
+            if mutating and not dry_apply:
                 self._audit_mcp_event(
                     name, arguments, outcome="error",
                     detail={"reason_code": "invalid", "error_type": type(exc).__name__},
                 )
             return _tool_error(type(exc).__name__, str(exc))
         except sqlite3.Error:
-            if mutating:
+            if mutating and not dry_apply:
                 self._audit_mcp_event(
                     name, arguments, outcome="error",
                     detail={"reason_code": "database", "error_type": "sqlite3.Error"},
@@ -1127,14 +1162,23 @@ class McpMemoryServer:
             return _tool_error("sqlite3.Error", "database error")
         except Exception:
             self._log(f"tool {name} failed")
-            if mutating:
+            if mutating and not dry_apply:
                 self._audit_mcp_event(
                     name, arguments, outcome="error",
                     detail={"reason_code": "internal", "error_type": "InternalError"},
                 )
             return _tool_error("InternalError", "internal error")
         if mutating:
-            self._audit_mcp_event(name, arguments, outcome="ok", result=result)
+            skip_dry_apply = (
+                name == "memory_consolidate_apply"
+                and isinstance(result, dict)
+                and bool(result.get("dry_run", True))
+            )
+            if not skip_dry_apply:
+                # apply_consolidation already records a single privacy-safe
+                # consolidate event on execute; skip the generic surface event.
+                if name != "memory_consolidate_apply":
+                    self._audit_mcp_event(name, arguments, outcome="ok", result=result)
         return {
             "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
             "isError": False,
@@ -1734,6 +1778,52 @@ class McpMemoryServer:
             outcome=outcome,
             detail=payload,
             now=self._now(),
+        )
+
+    def _tool_consolidate_plan(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"threshold", "limit"}))
+        threshold = _as_float(args, "threshold", required=False)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=200)
+        plan = self.consolidate.plan_consolidation(
+            self.access,
+            similarity_threshold=0.75 if threshold is None else threshold,
+            now=self._now(),
+            limit=50 if limit is None else limit,
+        )
+        return plan.to_dict()
+
+    def _tool_consolidate_apply(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({
+                "dry_run",
+                "link_supersedes",
+                "forget_duplicates",
+                "threshold",
+                "limit",
+            }),
+        )
+        dry_run = args.get("dry_run", True)
+        link_supersedes = args.get("link_supersedes", True)
+        forget_duplicates = args.get("forget_duplicates", False)
+        if not isinstance(dry_run, bool):
+            raise ValueError("dry_run must be a boolean")
+        if not isinstance(link_supersedes, bool):
+            raise ValueError("link_supersedes must be a boolean")
+        if not isinstance(forget_duplicates, bool):
+            raise ValueError("forget_duplicates must be a boolean")
+        threshold = _as_float(args, "threshold", required=False)
+        limit = _as_int(args, "limit", required=False, lower=1, upper=200)
+        return self.consolidate.apply_consolidation(
+            self.access,
+            dry_run=dry_run,
+            link_supersedes=link_supersedes,
+            forget_duplicates=forget_duplicates,
+            similarity_threshold=0.75 if threshold is None else threshold,
+            now=self._now(),
+            limit=50 if limit is None else limit,
+            surface="mcp",
+            actor=self.access.session,
         )
 
     def _tool_audit_events(self, args: Mapping[str, Any]) -> JsonDict:

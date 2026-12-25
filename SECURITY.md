@@ -40,6 +40,10 @@ validates the planned changes within the write transaction.
 
 `layered_memory.audit` stores companion table `memory_audit_log` in the MemoryService database. Events form a SHA-256 hash chain and never include memory text, field values, graph notes, or secrets. Query and export are scoped to `Access.owner`. MCP `memory_audit_events` and `memory://audit` cannot override owner. Doctor verifies the chain only when the table already exists and reports `checked` plus `first_broken_seq` only. The older `audit --memory-id` command remains an owner-level raw SQLite view and can still show hidden text.
 
+## Deterministic consolidation advisor
+
+`layered_memory.consolidate` plans duplicate clusters and conflicts only over memories currently visible to the bound `Access`. Cross-owner, cross-project, cross-session, expired, and forgotten rows are excluded and never compared. Plans and CLI/Web/MCP payloads return ids, similarity scores, reason codes, and counts; they do not return raw L2 text or secrets. Dry-run apply performs no writes and does not create `memory_links` or `memory_audit_log`. Execute re-checks visibility, requires write permission, and records one audit event with counts only. MCP clients cannot override owner, permissions, or `now`.
+
 ## Memory graph links
 
 `layered_memory.graph` stores typed edges in companion table `memory_links` inside the MemoryService database. Linking requires `memory:write` and currently visible endpoints for the bound `Access`. Cross-owner, expired, forgotten, or out-of-scope ids raise a generic lookup failure. Graph recall never returns field values and preserves L1 `summary: null` on search seeds. Doctor reports edge/orphan counts only when the table already exists, and never prints memory text or link notes.

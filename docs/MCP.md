@@ -27,7 +27,7 @@ layered-memory-mcp --db memory.db --owner student --session Lec08 --enable-study
 
 ## MemoryService surface (always on)
 
-Tools include `memory_record`, `memory_search`, `memory_get`, `memory_confirm`, `memory_forget`, field/ticket helpers, decay preview, `memory_stats`, graph tools `memory_link`, `memory_unlink`, `memory_neighbors`, `memory_graph_recall`, and read-only `memory_audit_events`. Graph writes require `memory:write` and are blocked by `--read-only`. Graph reads hydrate neighbors through `get_memory` and keep L1 seed summaries null. Mutating tools, `--read-only` denials, and privilege-escalation attempts append privacy-safe audit events; payloads never include memory text.
+Tools include `memory_record`, `memory_search`, `memory_get`, `memory_confirm`, `memory_forget`, field/ticket helpers, decay preview, `memory_stats`, graph tools `memory_link`, `memory_unlink`, `memory_neighbors`, `memory_graph_recall`, read-only `memory_audit_events`, read-only `memory_consolidate_plan`, and `memory_consolidate_apply`. Graph writes require `memory:write` and are blocked by `--read-only`. Graph reads hydrate neighbors through `get_memory` and keep L1 seed summaries null. Consolidation planning is read-only and returns ids, scores, reason codes, and counts only. `memory_consolidate_apply` defaults to `dry_run=true` and is blocked by `--read-only`. Mutating tools, `--read-only` denials, and privilege-escalation attempts append privacy-safe audit events; payloads never include memory text.
 
 Read-only resources: `memory://stats`, `memory://recent`, `memory://item/<id>`, `memory://health`, `memory://audit`, `memory://snapshot-readiness`.
 
