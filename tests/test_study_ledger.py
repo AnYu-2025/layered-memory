@@ -238,9 +238,20 @@ class StudyLedgerModulesTest(unittest.TestCase):
             source_key="secret-study-1",
             summary="私密摘要内容",
             canonical_key="sec-1",
+            key_concepts=["私密要点A", "私密要点B"],
+            source_ref="私密来源页码",
             now=self.t0,
         )
-        self.study.submit_recall_attempt(self.acc, cap["memory_id"], "私密作答文本", now=self.t0 + DAY)
+        # Apply a dual-column correction before erasing to ensure correction_logs are scrubbed too.
+        self.study.correct_note(
+            self.acc,
+            cap["memory_id"],
+            cap["version"],
+            new_summary="私密修订后摘要",
+            reason="私密纠错原因",
+            now=self.t0 + 60,
+        )
+        self.study.submit_recall_attempt(self.acc, cap["memory_id"], "私密作答文本 私密要点A", now=self.t0 + DAY)
         res = self.study.forget_note(self.acc, cap["memory_id"], erase_text=True, now=self.t0 + 2 * DAY)
         self.assertTrue(res["forgotten"])
         self.assertTrue(res["sidecar_erased"])
@@ -253,25 +264,126 @@ class StudyLedgerModulesTest(unittest.TestCase):
             pconn.close()
         self.assertEqual(prow, ("", "", 1))
 
-        # Verify sidecar raw text & attempt text are cleared
+        # Verify sidecar raw text, concept arrays, correction_logs, and attempt text are cleared
         sconn = sqlite3.connect(str(self.study.sidecar_path))
         try:
             srow = sconn.execute(
-                "SELECT raw_question, raw_answer, forgotten, text_erased FROM study_cards WHERE memory_id = ?",
+                "SELECT raw_question, raw_answer, key_concepts_json, source_ref, forgotten, text_erased "
+                "FROM study_cards WHERE memory_id = ?",
+                (cap["memory_id"],),
+            ).fetchone()
+            crow = sconn.execute(
+                "SELECT old_value, new_value, reason FROM correction_logs WHERE memory_id = ?",
                 (cap["memory_id"],),
             ).fetchone()
             arow = sconn.execute(
-                "SELECT response_text FROM review_attempts WHERE memory_id = ?",
+                "SELECT response_text, matched_concepts_json, missing_concepts_json "
+                "FROM review_attempts WHERE memory_id = ?",
                 (cap["memory_id"],),
             ).fetchone()
         finally:
             sconn.close()
-        self.assertEqual(srow, ("", "", 1, 1))
-        self.assertEqual(arow[0], "")
+        self.assertEqual(srow, ("", "", "[]", "", 1, 1))
+        self.assertEqual(crow, ("", "", ""))
+        self.assertEqual(arow, ("", "[]", "[]"))
+
+        # Workspace snapshot must not surface erased card's correction logs
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 2 * DAY)
+        self.assertEqual([l for l in snap["correction_logs"] if l["memory_id"] == cap["memory_id"]], [])
 
         # Verify tombstone blocks replay
         with self.assertRaises(ValueError):
             self.svc.record_point(self.acc, "replay", "replay", source_key="secret-study-1", now=self.t0 + 3 * DAY)
+
+    def test_capture_note_reflection_fails_closed_without_permission(self) -> None:
+        no_pin_acc = Access("stu", "Lec08", "CS-OS", frozenset({"conversation:write", "memory:write"}))
+        with self.assertRaises(PermissionError):
+            self.study.capture_note(
+                no_pin_acc,
+                question="敏感反思题",
+                raw_transcript="原文",
+                source_key="fail-closed-refl",
+                summary="摘要",
+                canonical_key="fc-refl",
+                reflection="绝不应静默降级为无权限明文",
+                reflection_permission="memory:read_pinned",
+                now=self.t0,
+            )
+        # Fail-closed before record_point so no orphan point is persisted
+        pconn = sqlite3.connect(str(self.db_path))
+        try:
+            cnt = pconn.execute("SELECT COUNT(*) FROM points").fetchone()[0]
+        finally:
+            pconn.close()
+        self.assertEqual(cnt, 0)
+
+    def test_correct_note_redacts_protected_field_in_correction_logs(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Q",
+            raw_transcript="Raw",
+            source_key="redact-log-1",
+            summary="公开课程摘要",
+            canonical_key="redact-ck",
+            reflection="旧版敏感反思",
+            reflection_permission="memory:read_pinned",
+            now=self.t0,
+        )
+        upd = self.study.correct_note(
+            self.acc,
+            cap["memory_id"],
+            cap["version"],
+            detail_updates={"reflection": "新版敏感反思"},
+            reason="更新反思",
+            now=self.t0 + 60,
+        )
+        self.assertTrue(upd["updated"])
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 60)
+        refl_logs = [l for l in snap["correction_logs"] if l["field_name"] == "field:reflection"]
+        self.assertEqual(len(refl_logs), 1)
+        self.assertEqual(refl_logs[0]["old_value"], "[redacted]")
+        self.assertEqual(refl_logs[0]["new_value"], "[redacted]")
+        self.assertNotIn("敏感反思", str(snap["correction_logs"]))
+
+    def test_export_course_bundle_excludes_user_scope_and_import_enforces_allowlist(self) -> None:
+        # Personal user-scope memory must NOT leak into a CS-OS project bundle
+        user_acc = _full_access(project=None, session="Personal")
+        user_pid = self.svc.record_point(user_acc, "个人秘密", "私事", source_key="personal-secret", now=self.t0)
+        from layered_memory import Draft
+
+        self.svc.consolidate(user_acc, user_pid, Draft("个人私密偏好不应随课程导出", "personal"), admission_score=1.0, now=self.t0)
+
+        # Empty course exports cleanly without raising ValueError
+        empty_acc = _full_access(project="CS-EMPTY", session="Lec01")
+        empty_bundle = self.study.glossary.export_course_bundle(self.svc, empty_acc, now=self.t0)
+        self.assertEqual(empty_bundle["memories"], [])
+        self.assertEqual(empty_bundle["import_ops"], [])
+
+        # Project bundle contains only CS-OS project memories
+        self.study.capture_note(
+            self.acc,
+            question="OS",
+            raw_transcript="OS raw",
+            source_key="os-only",
+            summary="操作系统课程专属记忆",
+            canonical_key="os-only",
+            now=self.t0,
+        )
+        bundle = self.study.glossary.export_course_bundle(self.svc, self.acc, now=self.t0)
+        self.assertEqual(len(bundle["memories"]), 1)
+        self.assertNotIn("个人私密偏好", str(bundle))
+
+        # Malicious bundle ops (forget / confirm / scope escalation / erase_text) are rejected
+        bad_bundles = [
+            {**bundle, "import_ops": [{"op": "forget", "memory_id": "abc", "erase_text": True}]},
+            {**bundle, "import_ops": [{"op": "confirm", "memory_id": "abc", "version": 1}]},
+            {**bundle, "import_ops": [{"op": "record", "question": "q", "answer": "a", "source_key": "k", "scope": "user"}]},
+            {**bundle, "glossary_terms": [{"canonical_key": "k", "term": "t", "aliases": "not-a-list"}]},
+            {**bundle, "glossary_terms": [{"canonical_key": "k"}]},
+        ]
+        for bad in bad_bundles:
+            with self.assertRaises(ValueError):
+                self.study.glossary.import_course_bundle(self.svc, self.acc, bad, now=self.t0)
 
     def test_glossary_hybrid_search_bilingual_expansion_and_l1_redaction(self) -> None:
         self.study.glossary.upsert_term(

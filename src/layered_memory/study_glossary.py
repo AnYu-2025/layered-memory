@@ -19,8 +19,75 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from layered_memory.batch import export_memories, import_jsonl
+from layered_memory.batch import _audit_connect, export_memories, import_jsonl
 from layered_memory.service import Access, Hit, MemoryService
+
+
+def _list_course_memory_ids(db_path: Path | str, owner: str, course_id: str | None) -> list[str]:
+    """Discover non-forgotten memory ids strictly matching the target course scope."""
+    db = _audit_connect(db_path)
+    try:
+        if course_id:
+            rows = db.execute(
+                """SELECT id FROM memories
+                   WHERE owner = ? AND forgotten = 0 AND scope = 'project' AND scope_ref = ?
+                   ORDER BY started, id""",
+                (owner, course_id),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT id FROM memories
+                   WHERE owner = ? AND forgotten = 0 AND scope = 'user'
+                   ORDER BY started, id""",
+                (owner,),
+            ).fetchall()
+        return [str(r["id"]) for r in rows]
+    finally:
+        db.close()
+
+
+def _validate_bundle_term(item: Any) -> tuple[str, str, list[str], str]:
+    if not isinstance(item, dict):
+        raise ValueError("each glossary term must be an object")
+    canonical_key = item.get("canonical_key")
+    if not isinstance(canonical_key, str) or not canonical_key.strip():
+        raise ValueError("glossary term canonical_key must be a non-empty string")
+    term = item.get("term")
+    if not isinstance(term, str) or not term.strip():
+        raise ValueError("glossary term must be a non-empty string")
+    aliases_raw = item.get("aliases")
+    if aliases_raw is None:
+        aliases: list[str] = []
+    elif isinstance(aliases_raw, list) and all(isinstance(a, str) for a in aliases_raw):
+        aliases = [a.strip() for a in aliases_raw if a.strip()]
+    else:
+        raise ValueError("glossary term aliases must be a list of strings")
+    hint_raw = item.get("definition_hint")
+    if hint_raw is None:
+        hint = ""
+    elif isinstance(hint_raw, str):
+        hint = hint_raw
+    else:
+        raise ValueError("glossary term definition_hint must be a string")
+    return canonical_key.strip(), term.strip(), aliases, hint
+
+
+def _validate_bundle_op(op: Any, expected_scope: str) -> dict[str, Any]:
+    if not isinstance(op, dict):
+        raise ValueError("each import_op must be a JSON object")
+    if op.get("op") != "record":
+        raise ValueError(f"disallowed import_op {op.get('op')!r}; course bundles only allow 'record'")
+    if "erase_text" in op:
+        raise ValueError("destructive field 'erase_text' is not allowed in course bundle import_ops")
+    if "permission" in op and op["permission"] is not None:
+        raise ValueError("permission escalation field is not allowed in course bundle import_ops")
+    if "scope" in op and op["scope"] != expected_scope:
+        raise ValueError(
+            f"import_op scope {op['scope']!r} does not match target course scope {expected_scope!r}"
+        )
+    sanitized = dict(op)
+    sanitized["scope"] = expected_scope
+    return sanitized
 
 
 GLOBAL_COURSE = "__global__"
@@ -456,14 +523,20 @@ class StudyGlossary:
         now: float | None = None,
         field_keys: Iterable[str] = (),
     ) -> dict[str, Any]:
-        """Export an access-scoped course bundle (memories + glossary + replay ops)."""
-        raw_rows = export_memories(
-            svc,
-            access,
-            all_owner=True,
-            now=now,
-            include_details=True,
-            field_keys=field_keys,
+        """Export a bundle strictly scoped to the active course (project or user)."""
+        course_ids = _list_course_memory_ids(svc.path, access.owner, access.project)
+        raw_rows = (
+            export_memories(
+                svc,
+                access,
+                memory_ids=course_ids,
+                all_owner=False,
+                now=now,
+                include_details=True,
+                field_keys=field_keys,
+            )
+            if course_ids
+            else []
         )
         visible_rows: list[dict[str, Any]] = []
         skipped = 0
@@ -492,7 +565,14 @@ class StudyGlossary:
                 if merged_fields:
                     op["fields"] = merged_fields
                 import_ops.append(op)
-        terms = [e.to_dict() for e in self.list_terms(access.owner, access.project, include_global=True)]
+        terms = [
+            e.to_dict()
+            for e in self.list_terms(
+                access.owner,
+                access.project,
+                include_global=(access.project is None),
+            )
+        ]
         return {
             "format": COURSE_BUNDLE_FORMAT,
             "owner": access.owner,
@@ -512,36 +592,42 @@ class StudyGlossary:
         *,
         now: float | None = None,
     ) -> dict[str, Any]:
-        """Import a portable course bundle via public MemoryService batch APIs."""
+        """Import a portable course bundle using a strict record-only allowlist."""
         if not isinstance(bundle, dict):
             raise ValueError("bundle must be a JSON object")
         fmt = bundle.get("format")
         if fmt != COURSE_BUNDLE_FORMAT:
             raise ValueError(f"Unsupported bundle format {fmt!r}; expected {COURSE_BUNDLE_FORMAT!r}")
 
-        imported_terms = 0
-        raw_terms = bundle.get("glossary_terms") or []
+        raw_terms = bundle.get("glossary_terms")
+        if raw_terms is None:
+            raw_terms = []
         if not isinstance(raw_terms, list):
             raise ValueError("glossary_terms must be a list")
-        for item in raw_terms:
-            if not isinstance(item, dict):
-                raise ValueError("each glossary term must be an object")
-            target_course = access.project if item.get("course_id") != GLOBAL_COURSE else GLOBAL_COURSE
+        validated_terms = [_validate_bundle_term(item) for item in raw_terms]
+
+        raw_ops = bundle.get("import_ops")
+        if raw_ops is None:
+            raw_ops = []
+        if not isinstance(raw_ops, list):
+            raise ValueError("import_ops must be a list")
+        expected_scope = "project" if access.project else "user"
+        sanitized_ops = [_validate_bundle_op(op, expected_scope) for op in raw_ops]
+
+        imported_terms = 0
+        for ckey, term, aliases, hint in validated_terms:
             self.upsert_term(
                 access.owner,
-                target_course,
-                str(item["canonical_key"]),
-                str(item["term"]),
-                [str(a) for a in (item.get("aliases") or [])],
-                definition_hint=str(item.get("definition_hint") or ""),
+                access.project,
+                ckey,
+                term,
+                aliases,
+                definition_hint=hint,
                 now=now,
             )
             imported_terms += 1
 
-        raw_ops = bundle.get("import_ops") or []
-        if not isinstance(raw_ops, list):
-            raise ValueError("import_ops must be a list")
-        jsonl_text = "\n".join(json.dumps(op, ensure_ascii=False) for op in raw_ops)
+        jsonl_text = "\n".join(json.dumps(op, ensure_ascii=False) for op in sanitized_ops)
         replay_results = (
             import_jsonl(svc, access, io.StringIO(jsonl_text), now=now, stop_on_error=False)
             if jsonl_text

@@ -81,6 +81,11 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIn("frame-ancestors 'none'", hdrs.get("content-security-policy", ""))
         self.assertEqual(hdrs.get("x-frame-options"), "DENY")
         self.assertEqual(hdrs.get("referrer-policy"), "no-referrer")
+        # Verify partial ticket countdown IDs and two-step physical erase controls exist
+        self.assertIn("ticket-rem-pill", body)
+        self.assertIn("ticket-rem-bar", body)
+        self.assertIn("arm-erase", body)
+        self.assertIn("cancel-erase", body)
 
     def test_dns_rebinding_host_header_rejected_on_get_and_post(self) -> None:
         app, port = self._start_server()
@@ -357,6 +362,60 @@ class StudyWebServerTest(unittest.TestCase):
 
         st_404, _, _ = self._req(port, "POST", "/api/study/does-not-exist", headers=h, body=b"{}")
         self.assertEqual(st_404, 404)
+
+    def test_capture_reflection_denied_403_and_malicious_bundle_rejected_400(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        # Narrowed permissions lacking memory:read_pinned must return 403 (fail-closed)
+        st_refl, _, b_refl = self._req(
+            port,
+            "POST",
+            "/api/study/capture",
+            headers=h,
+            body=json.dumps({
+                "question": "Q",
+                "raw_transcript": "Raw",
+                "summary": "Sum",
+                "canonical_key": "k-refl",
+                "reflection": "sensitive reflection",
+                "permissions": ["conversation:write", "memory:write"],
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_refl, 403)
+        self.assertIsInstance(b_refl, dict)
+        self.assertEqual(b_refl["type"], "PermissionError")
+
+        # Malicious bundle containing forget op or bare-string aliases must return 400
+        st_bad_op, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/relay/import",
+            headers=h,
+            body=json.dumps({
+                "bundle": {
+                    "format": "studyledger.course_bundle.v1",
+                    "glossary_terms": [],
+                    "import_ops": [{"op": "forget", "memory_id": "m1", "erase_text": True}],
+                }
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_bad_op, 400)
+
+        st_bad_alias, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/relay/import",
+            headers=h,
+            body=json.dumps({
+                "bundle": {
+                    "format": "studyledger.course_bundle.v1",
+                    "glossary_terms": [{"canonical_key": "tlb", "term": "TLB", "aliases": "快表"}],
+                    "import_ops": [],
+                }
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_bad_alias, 400)
 
 
 if __name__ == "__main__":

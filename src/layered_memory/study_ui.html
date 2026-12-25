@@ -301,10 +301,12 @@
     lastSearchResult: null,
     lastErrataResult: null,
     relayExportText: "",
+    armedEraseId: null,
     listeners: [],
     subscribe(fn) { this.listeners.push(fn); },
     notify() { this.listeners.forEach((fn) => fn()); },
     async refresh() {
+      this.armedEraseId = null;
       this.state = await StudyApi.getState(this.course, this.lecture);
       if (!this.selectedCardId && this.state.cards.length) {
         const alive = this.state.cards.find((c) => !c.forgotten) || this.state.cards[0];
@@ -325,6 +327,7 @@
     go(route) {
       if (!ROUTES.includes(route)) route = "capture";
       StudyStore.route = route;
+      StudyStore.armedEraseId = null;
       window.location.hash = "#" + route;
       StudyStore.notify();
     },
@@ -567,12 +570,12 @@
 
     const t = StudyStore.ticketState;
     const ticketHtml = t ? `
-      <div class="ticket-box">
+      <div class="ticket-box" id="ticket-box">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <strong>5 秒短时内存票据已兑现</strong>
-          <span class="pill ${t.remaining > 1.5 ? "ok" : "danger"}">剩余 ${t.remaining.toFixed(1)}s 自动收回</span>
+          <span id="ticket-rem-pill" class="pill ${t.remaining > 1.5 ? "ok" : "danger"}">剩余 ${t.remaining.toFixed(1)}s 自动收回</span>
         </div>
-        <div class="meter ${t.remaining > 1.5 ? "" : "danger"}"><div style="width:${Math.max(0, Math.min(100, (t.remaining / 5) * 100))}%"></div></div>
+        <div id="ticket-rem-meter" class="meter ${t.remaining > 1.5 ? "" : "danger"}"><div id="ticket-rem-bar" style="width:${Math.max(0, Math.min(100, (t.remaining / 5) * 100))}%"></div></div>
         <div class="raw-box" style="margin-top:8px;">${esc(JSON.stringify(t.values, null, 2))}</div>
       </div>` : "";
 
@@ -679,7 +682,10 @@
         </div>
         <div class="btn-row" style="margin:0;">
           <button class="btn secondary sm" data-action="forget-soft" data-id="${esc(c.memory_id)}">逻辑遗忘(留原文)</button>
-          <button class="btn danger sm" data-action="forget-erase" data-id="${esc(c.memory_id)}">物理擦除原文</button>
+          ${StudyStore.armedEraseId === c.memory_id
+            ? `<button class="btn danger sm" data-action="forget-erase" data-id="${esc(c.memory_id)}">确认永久擦除（不可逆）</button>
+               <button class="btn secondary sm" data-action="cancel-erase" data-id="${esc(c.memory_id)}">取消</button>`
+            : `<button class="btn danger sm" data-action="arm-erase" data-id="${esc(c.memory_id)}">物理擦除原文</button>`}
         </div>
       </div>`).join("") || '<p class="muted">当前无可管理的活跃卡片。</p>';
 
@@ -869,19 +875,54 @@
             StudyStore.clearTicket();
             const r = await StudyApi.post("/api/study/ticket/reflection", { memory_id: id, version: ver, field_keys: ["reflection"] });
             if (!r.result.opened) throw new Error(r.result.reason || "票据签发失败");
-            const deadline = Date.now() + Math.max(1, r.result.expires_in_seconds) * 1000;
+            const totalTtl = Math.max(1, r.result.expires_in_seconds);
+            const deadline = Date.now() + totalTtl * 1000;
             StudyStore.ticketState = { values: r.result.values, remaining: r.result.expires_in_seconds };
-            render();
+            // Preserve any in-progress quiz textarea content across ticket open & countdown ticks
+            const existingBox = document.getElementById("ticket-box");
+            if (existingBox) existingBox.remove();
+            const panel = document.querySelector("#view-root .grid-2 > .card:last-child");
+            if (panel) {
+              const wrap = document.createElement("div");
+              wrap.innerHTML = `
+                <div class="ticket-box" id="ticket-box">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <strong>5 秒短时内存票据已兑现</strong>
+                    <span id="ticket-rem-pill" class="pill ok">剩余 ${r.result.expires_in_seconds.toFixed(1)}s 自动收回</span>
+                  </div>
+                  <div id="ticket-rem-meter" class="meter"><div id="ticket-rem-bar" style="width:100%"></div></div>
+                  <div class="raw-box" style="margin-top:8px;">${esc(JSON.stringify(r.result.values, null, 2))}</div>
+                </div>`;
+              panel.appendChild(wrap.firstElementChild);
+            } else {
+              render();
+            }
             StudyStore.ticketTimer = setInterval(() => {
               const rem = (deadline - Date.now()) / 1000;
               if (rem <= 0) {
                 StudyStore.clearTicket();
+                const box = document.getElementById("ticket-box");
+                if (box) box.remove();
                 showToast("5 秒短时票据已过期并自动收回敏感内容");
-              } else {
-                StudyStore.ticketState.remaining = rem;
+                return;
               }
-              if (StudyStore.route === "review") render();
+              StudyStore.ticketState.remaining = rem;
+              const pill = document.getElementById("ticket-rem-pill");
+              const meter = document.getElementById("ticket-rem-meter");
+              const bar = document.getElementById("ticket-rem-bar");
+              if (pill) {
+                pill.textContent = "剩余 " + rem.toFixed(1) + "s 自动收回";
+                pill.className = "pill " + (rem > 1.5 ? "ok" : "danger");
+              }
+              if (meter) meter.className = "meter " + (rem > 1.5 ? "" : "danger");
+              if (bar) bar.style.width = Math.max(0, Math.min(100, (rem / totalTtl) * 100)) + "%";
             }, 250);
+          } else if (act === "arm-erase") {
+            StudyStore.armedEraseId = id;
+            render();
+          } else if (act === "cancel-erase") {
+            StudyStore.armedEraseId = null;
+            render();
           } else if (act === "del-term") {
             await StudyApi.post("/api/study/glossary/delete", {
               canonical_key: btn.getAttribute("data-ck"),

@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**182 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+15 本地 Web 验收控制台安全与功能回归测试；+11 StudyLedger 术语混合检索与教学护栏测试；+9 StudyLedger 前端服务安全与端到端测试。包版本 **0.4.2**）。
+当前计数：**186 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+15 本地 Web 验收控制台安全与功能回归测试；+14 StudyLedger 术语混合检索与教学护栏测试；+10 StudyLedger 前端服务安全与端到端测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -65,8 +65,8 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 24 | `tests/test_more_edges.py`（0.69/0.70 阈值、no-op observed、CLI/session 警告诚实性、version/-V、runpy `__main__`、audit 只读失败、bench 形状、version --help、不完整父级旗标后的 version、`cli.py` `__main__`、短接助手、未知/畸形旗标拒绝、pyproject 版本钉扎、audit 路径含 `?`/`#`、`version` 尾部参数拒绝、`--now` 负数启发式、packaging 临时目录防护、`-V --` / `version --` 拒绝、packaging realpath/TMPDIR 树防护、`--token=` 开头 `-` 的票） |
 | 2 | `tests/test_verify_all.py`（跨平台 `scripts/verify_all.py` 目录防护与仓库门禁同步） |
 | 15 | `tests/test_web_console.py`（可选本地 React Web 验收控制台：DNS rebinding `Host` 拦截、`Origin`/重复 `Sec-Fetch-Site`、`GET /api/state` 鉴权与只读无副作用、非 ASCII 令牌、`Content-Length` 非法/负数/413 上限、错误参数类型 400、请求体读取超时 408、`--allowed-host` 规则、5s 票据与 6 大剧本） |
-| 11 | `tests/test_study_ledger.py`（StudyLedger 学迹模块：Schema v4 零侵入旁路库、课程作用域隔离、双栏纠错保留 `observed`、勘误证据覆盖、教学护栏防剧透与检验后钉永久、5s 票据反思字段、`forget --erase-text` 双库物理擦除、双语术语混合检索与 L1 摘要剥离、衰减预测、课程接力包导出导入） |
-| 9 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state`/400/413/408/`--allowed-host` 安全对齐及全链路端到端 API 回归） |
+| 14 | `tests/test_study_ledger.py`（StudyLedger 学迹模块：Schema v4 零侵入旁路库、课程作用域隔离、双栏纠错保留 `observed`、勘误证据覆盖、教学护栏防剧透与检验后钉永久、5s 票据反思字段、`forget --erase-text` 全旁路表物理擦除、反思 fail-closed 权限校验、受保护字段纠错日志脱敏、双语术语混合检索与 L1 摘要剥离、衰减预测、课程作用域导出与 `record`-only 严格导入校验） |
+| 10 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素及端到端 API 回归） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -146,7 +146,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **182 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **186 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

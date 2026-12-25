@@ -181,16 +181,20 @@ class StudyLedgerService:
         finally:
             db.close()
 
-    def _read_field_value(self, owner: str, memory_id: str, key: str) -> str | None:
+    def _read_field_meta(self, owner: str, memory_id: str, key: str) -> tuple[str | None, str | None]:
         db = _audit_connect(self.svc.path)
         try:
             row = db.execute(
-                """SELECT f.value FROM fields f
+                """SELECT f.value, f.permission FROM fields f
                    JOIN memories m ON m.id = f.memory_id
                    WHERE m.owner = ? AND f.memory_id = ? AND f.key = ? AND f.deleted IS NULL""",
                 (owner, memory_id, key),
             ).fetchone()
-            return str(row["value"]) if row is not None else None
+            if row is None:
+                return None, None
+            val = str(row["value"]) if row["value"] is not None else None
+            perm = str(row["permission"]) if row["permission"] is not None else None
+            return val, perm
         finally:
             db.close()
 
@@ -271,14 +275,17 @@ class StudyLedgerService:
         detail_list = list(details)
         has_reflection = bool(reflection and reflection.strip())
         if has_reflection and reflection is not None:
-            perm = reflection_permission if reflection_permission in access.permissions else None
+            if reflection_permission is not None and reflection_permission not in access.permissions:
+                raise PermissionError(
+                    f"Missing required permission {reflection_permission!r} to store sensitive reflection"
+                )
             detail_list.append(
                 Detail(
                     key="reflection",
                     label="个人反思与易错自评（敏感）",
                     value=reflection.strip(),
                     depth=3,
-                    permission=perm,
+                    permission=reflection_permission,
                 )
             )
 
@@ -402,14 +409,15 @@ class StudyLedgerService:
                 }
             if int(new_v) != cur_ver or new_summary != old_summary:
                 updated_any = True
+                redact_summary = bool(before_mem["permission"])
                 logs_to_write.append((
                     access.owner,
                     memory_id,
                     cur_ver,
                     int(new_v),
                     "summary",
-                    old_summary,
-                    new_summary,
+                    "[redacted]" if redact_summary else old_summary,
+                    "[redacted]" if redact_summary else new_summary,
                     reason.strip(),
                     1 if observed_at is None else 0,
                     eff_now,
@@ -418,7 +426,8 @@ class StudyLedgerService:
 
         if detail_updates:
             for key, value in detail_updates.items():
-                old_val = self._read_field_value(access.owner, memory_id, str(key)) or ""
+                old_raw, field_perm = self._read_field_meta(access.owner, memory_id, str(key))
+                old_val = old_raw or ""
                 new_v = self.svc.correct_detail(
                     access,
                     memory_id,
@@ -435,14 +444,15 @@ class StudyLedgerService:
                         "reason": f"correct_detail_rejected:{key}",
                     }
                 updated_any = True
+                redact_field = bool(field_perm) or str(key) == "reflection"
                 logs_to_write.append((
                     access.owner,
                     memory_id,
                     cur_ver,
                     int(new_v),
                     f"field:{key}",
-                    old_val,
-                    str(value),
+                    "[redacted]" if redact_field else old_val,
+                    "[redacted]" if redact_field else str(value),
                     reason.strip(),
                     1,
                     eff_now,
@@ -974,13 +984,24 @@ class StudyLedgerService:
             if erase_text:
                 conn.execute(
                     """UPDATE study_cards
-                       SET forgotten = 1, text_erased = 1, raw_question = '', raw_answer = '', updated_at = ?
+                       SET forgotten = 1, text_erased = 1,
+                           raw_question = '', raw_answer = '',
+                           key_concepts_json = '[]', source_ref = '',
+                           updated_at = ?
                        WHERE owner = ? AND memory_id = ?""",
                     (eff_now, access.owner, memory_id),
                 )
                 conn.execute(
+                    """UPDATE correction_logs
+                       SET old_value = '', new_value = '', reason = ''
+                       WHERE owner = ? AND memory_id = ?""",
+                    (access.owner, memory_id),
+                )
+                conn.execute(
                     """UPDATE review_attempts
-                       SET response_text = ''
+                       SET response_text = '',
+                           matched_concepts_json = '[]',
+                           missing_concepts_json = '[]'
                        WHERE owner = ? AND memory_id = ?""",
                     (access.owner, memory_id),
                 )
@@ -1032,7 +1053,7 @@ class StudyLedgerService:
             log_rows = conn.execute(
                 """SELECT c.* FROM correction_logs c
                    JOIN study_cards s ON s.memory_id = c.memory_id
-                   WHERE c.owner = ? AND s.course_id = ?
+                   WHERE c.owner = ? AND s.course_id = ? AND s.text_erased = 0
                    ORDER BY c.id DESC LIMIT 50""",
                 (access.owner, cid),
             ).fetchall()
