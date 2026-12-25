@@ -603,6 +603,13 @@ class StudyGlossary:
     ) -> dict[str, Any]:
         """Export a bundle strictly scoped to the active course (project or user)."""
         course_ids = _list_course_memory_ids(svc.path, access.owner, access.project)
+        protected_map = _protected_field_keys_batch(svc.path, course_ids)
+        all_blocked = {"reflection"} | {k for keys in protected_map.values() for k in keys}
+        safe_field_keys = tuple(
+            str(k).strip()
+            for k in field_keys
+            if str(k).strip() and str(k).strip() not in all_blocked
+        )
         raw_rows = (
             export_memories(
                 svc,
@@ -611,12 +618,11 @@ class StudyGlossary:
                 all_owner=False,
                 now=now,
                 include_details=True,
-                field_keys=field_keys,
+                field_keys=safe_field_keys,
             )
             if course_ids
             else []
         )
-        protected_map = _protected_field_keys_batch(svc.path, course_ids)
         visible_rows: list[dict[str, Any]] = []
         skipped = 0
         import_ops: list[dict[str, Any]] = []
