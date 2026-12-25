@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import argparse
 import io
+import ipaddress
 import json
 import re
 import secrets
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -55,6 +57,42 @@ def _normalize_host_label(host: str) -> str:
     if h.startswith("[") and h.endswith("]"):
         h = h[1:-1]
     return h
+
+
+def format_listen_url(actual_host: str, actual_port: int) -> str:
+    """Format an HTTP URL safely for IPv4, wildcard, and IPv6 addresses."""
+    norm = _normalize_host_label(actual_host)
+    if norm in ("0.0.0.0", ""):
+        display = "127.0.0.1"
+    elif norm == "::":
+        display = "[::1]"
+    else:
+        try:
+            ip_obj = ipaddress.ip_address(norm)
+        except ValueError:
+            display = norm
+        else:
+            display = f"[{norm}]" if isinstance(ip_obj, ipaddress.IPv6Address) else norm
+    return f"http://{display}:{int(actual_port)}/"
+
+
+def make_http_server(
+    host: str,
+    port: int,
+    handler_cls: type[BaseHTTPRequestHandler],
+) -> ThreadingHTTPServer:
+    """Create a ThreadingHTTPServer supporting both IPv4 and IPv6 bind hosts."""
+    norm = _normalize_host_label(host)
+    try:
+        ip_obj = ipaddress.ip_address(norm)
+    except ValueError:
+        ip_obj = None
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        class _IPv6ThreadingHTTPServer(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        return _IPv6ThreadingHTTPServer((norm, port), handler_cls)
+    return ThreadingHTTPServer((norm, port), handler_cls)
 
 
 def resolve_allowed_hosts(
@@ -1101,7 +1139,24 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     return f"Disallowed Origin: {raw_origin}"
             return None
 
-        def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        def _drain_small_unread_body(self) -> None:
+            """Drain small unread POST bodies (<=4 KiB) before early rejection to prevent Winsock RST."""
+            if self.headers.get("Transfer-Encoding") is not None:
+                return
+            cl_headers = self.headers.get_all("Content-Length")
+            if not cl_headers or len(cl_headers) != 1:
+                return
+            raw_cl = cl_headers[0].strip()
+            if not _DIGITS_RE.fullmatch(raw_cl):
+                return
+            length = int(raw_cl)
+            if 0 < length <= 4096:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+
+        def _send_json(self, status: int, data: dict[str, Any], *, close_conn: bool = False) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1109,8 +1164,16 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            if close_conn:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(raw)
+            if close_conn:
+                try:
+                    self.wfile.flush()
+                except OSError:
+                    pass
 
         def _send_html(self, status: int, html_text: str) -> None:
             raw = html_text.encode("utf-8")
@@ -1206,25 +1269,29 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:  # noqa: N802
             host_err = self._check_host_header()
             if host_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                self._drain_small_unread_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"}, close_conn=True)
                 return
 
             origin_err = self._check_origin_and_fetch_site()
             if origin_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                self._drain_small_unread_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"}, close_conn=True)
                 return
 
             if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                self._drain_small_unread_body()
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    close_conn=True,
                 )
                 return
 
             payload, body_err = self._read_post_body()
             if body_err is not None or payload is None:
                 status, err_type, err_msg = body_err or (HTTPStatus.BAD_REQUEST, "JSONError", "Invalid body")
-                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type})
+                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type}, close_conn=True)
                 return
 
             parsed = urlparse(self.path)
@@ -1286,7 +1353,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_web_parser()
     args = parser.parse_args(argv)
 
-    if args.host not in LOOPBACK_HOSTS and not args.allow_remote:
+    norm_host = _normalize_host_label(args.host)
+    if norm_host not in LOOPBACK_HOSTS and not args.allow_remote:
         parser.error(
             f"Refusing to bind non-loopback host '{args.host}' without --allow-remote (see SECURITY.md)."
         )
@@ -1322,10 +1390,9 @@ def main(argv: list[str] | None = None) -> int:
             app.run_scenarios("l1_search", target="live")
             app.run_scenarios("tickets", target="live")
 
-        server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
-        actual_host, actual_port = server.server_address[0], server.server_address[1]
-        display_host = "127.0.0.1" if actual_host in ("127.0.0.1", "0.0.0.0") else str(actual_host)
-        url = f"http://{display_host}:{actual_port}/"
+        server = make_http_server(norm_host, args.port, make_handler(app))
+        actual_host, actual_port = str(server.server_address[0]), int(server.server_address[1])
+        url = format_listen_url(actual_host, actual_port)
         print(f"Layered Memory Web Acceptance Console v{__version__}")
         print(f"  URL     : {url}")
         print(f"  Database: {app.db_path}")

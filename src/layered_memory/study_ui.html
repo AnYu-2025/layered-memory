@@ -160,6 +160,7 @@
     .topbar { padding: 10px 12px; }
     .content { padding: 12px 12px 84px; }
     .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    input[type="text"], input[type="number"], textarea, select { font-size: 16px; }
     .bottom-nav {
       display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
       background: var(--surface); border-top: 1px solid var(--line);
@@ -273,28 +274,41 @@
         "X-LM-Operator-Token": BOOT.operator_token,
       };
     },
+    async fetchJson(url, opts, timeoutMs = 15000) {
+      const hasAbort = typeof AbortController === "function";
+      const ctrl = hasAbort ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const res = await fetch(url, ctrl ? Object.assign({}, opts, { signal: ctrl.signal }) : opts);
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ("HTTP " + res.status));
+        return data;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          throw new Error("请求超时（" + Math.round(timeoutMs / 1000) + "s），请检查网络或本地服务状态");
+        }
+        throw err;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
     async getState(course, lecture) {
       const qs = new URLSearchParams();
       if (course) qs.set("course", course);
       if (lecture) qs.set("lecture", lecture);
-      const res = await fetch("/api/study/state?" + qs.toString(), { headers: this.headers() });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || ("HTTP " + res.status));
-      return data;
+      return this.fetchJson("/api/study/state?" + qs.toString(), { headers: this.headers() }, 15000);
     },
     async post(path, body = {}) {
       const payload = Object.assign({
         course: StudyStore.course,
         lecture: StudyStore.lecture,
       }, body);
-      const res = await fetch(path, {
+      const timeoutMs = path.endsWith("/smoke") ? 45000 : 15000;
+      return this.fetchJson(path, {
         method: "POST",
         headers: this.headers(),
         body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || ("HTTP " + res.status));
-      return data;
+      }, timeoutMs);
     },
   };
 
@@ -953,7 +967,7 @@
     const selCourse = document.getElementById("sel-course");
     if (selCourse) {
       const list = Array.isArray(s.available_courses) && s.available_courses.length
-        ? s.available_courses
+        ? s.available_courses.slice()
         : [StudyStore.course];
       if (!list.includes(StudyStore.course)) list.push(StudyStore.course);
       selCourse.innerHTML = list.map((c) =>
@@ -1429,6 +1443,9 @@
     StudyStore.lastSearchResult = null;
     StudyStore.lastDraftResult = null;
     StudyStore.lastPilotEnroll = null;
+    StudyStore.relayExportText = "";
+    StudyStore.pilotSmokeResult = null;
+    StudyStore.armedEraseId = null;
     StudyStore.showNewCourse = false;
     StudyStore.refresh().then(() => showToast("已切换课程作用域：" + clean)).catch((e) => showToast(e.message, "error"));
   }
@@ -1454,6 +1471,18 @@
     if (!val) { showToast("请输入课程编号（如 CS-NET-2026Fall）", "error"); return; }
     if (inp) inp.value = "";
     switchCourse(val);
+  });
+  const inpNewCourse = document.getElementById("input-new-course");
+  if (inpNewCourse) inpNewCourse.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (btnConfirmCourse) btnConfirmCourse.click();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      StudyStore.showNewCourse = false;
+      const ncBox = document.getElementById("new-course-box");
+      if (ncBox) { ncBox.hidden = true; ncBox.style.display = "none"; }
+    }
   });
 
   document.querySelectorAll("[data-route]").forEach((btn) => {
