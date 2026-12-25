@@ -158,6 +158,42 @@ class StudyPilotTest(unittest.TestCase):
         parsed = json.loads(buf.getvalue())
         self.assertEqual(parsed["data_origin"], "synthetic_smoke")
 
+    def test_48h_eligibility_uses_unrounded_seconds(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="边界测试",
+            raw_transcript="边界测试原文",
+            source_key="b48-1",
+            summary="边界测试摘要",
+            canonical_key="b48-ck",
+            key_concepts=["要点A"],
+            now=self.t0,
+        )
+        enr = self.pilot.enroll_participant(self.acc, "STU-B48", arm=PILOT_ARMS[0], now=self.t0)
+        ph = enr["participant_hash"]
+
+        # 47.996h rounds to 48.00h display, yet MUST stay ineligible (< 48 * 3600s)
+        q_just_short = self.pilot.record_closed_book_quiz(
+            self.acc,
+            ph,
+            cap["memory_id"],
+            "要点A",
+            study_ts=self.t0,
+            quiz_ts=self.t0 + 47.996 * 3600.0,
+        )
+        self.assertEqual(q_just_short["elapsed_hours"], 48.0)
+        self.assertFalse(q_just_short["eligible_48h"])
+
+        q_exact = self.pilot.record_closed_book_quiz(
+            self.acc,
+            ph,
+            cap["memory_id"],
+            "要点A",
+            study_ts=self.t0,
+            quiz_ts=self.t0 + 48.0 * 3600.0,
+        )
+        self.assertTrue(q_exact["eligible_48h"])
+
 
 if __name__ == "__main__":
     unittest.main()

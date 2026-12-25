@@ -198,7 +198,15 @@
   <main class="main">
     <header class="topbar">
       <div class="topbar-meta">
-        <span class="pill" id="tb-course">课程：-</span>
+        <div style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">
+          <label for="sel-course" style="margin:0;font-size:12px;color:var(--muted);">课程：</label>
+          <select id="sel-course" style="width:auto;min-width:140px;padding:4px 8px;font-size:12px;font-weight:600;"></select>
+          <button type="button" class="btn secondary sm" id="btn-new-course">+ 新课程</button>
+          <span id="new-course-box" hidden style="display:none;align-items:center;gap:4px;">
+            <input type="text" id="input-new-course" placeholder="如 CS-NET-2026Fall" style="width:150px;padding:4px 8px;font-size:12px;">
+            <button type="button" class="btn sm" id="btn-confirm-course">切换</button>
+          </span>
+        </div>
         <span class="pill" id="tb-clock">模拟时钟：-</span>
         <span class="pill" id="tb-mode">部署模式：-</span>
         <span class="pill demo" id="tb-demo" hidden>含明确标注的演示数据</span>
@@ -310,6 +318,8 @@
     pilotSmokeResult: null,
     lastPilotEnroll: null,
     armedEraseId: null,
+    syncingOffline: false,
+    showNewCourse: false,
     listeners: [],
     subscribe(fn) { this.listeners.push(fn); },
     notify() { this.listeners.forEach((fn) => fn()); },
@@ -517,13 +527,43 @@
           `<tr><td class="mono">v${esc(l.old_version)}→v${esc(l.new_version)}</td><td class="mono">${esc(l.field_name)}</td><td>${esc(l.old_value)}</td><td>${esc(l.new_value)}</td><td>${esc(l.reason || "-")}</td><td>${l.observed_preserved ? "是" : "否"}</td></tr>`
         ).join("") + `</tbody></table></div>`;
 
-    const errataBox = StudyStore.lastErrataResult ? `
-      <div class="ticket-box" style="margin-top:12px;">
-        <strong>勘误裁决结果：</strong>
-        attested=<code>${esc(StudyStore.lastErrataResult.attested)}</code> ·
-        当前赢家 ID=<code class="mono">${esc(StudyStore.lastErrataResult.active_winner_id)}</code> ·
-        覆盖旧笔记=<strong>${StudyStore.lastErrataResult.overrode_previous ? "是（新证据胜出）" : "否"}</strong>
-      </div>` : "";
+    const errataBox = StudyStore.lastErrataResult ? (() => {
+      const er = StudyStore.lastErrataResult;
+      const prevs = er.previous_cards || [];
+      const prevHtml = prevs.length
+        ? prevs.map((pc) => `
+            <div class="note-item" style="margin:6px 0;padding:8px;">
+              <div class="note-sub">v${esc(pc.version)} · ${esc(pc.lecture_id)} · ${esc(pc.source_ref || pc.source_type)}</div>
+              <div>${esc(pc.summary || "[空]")}</div>
+            </div>`).join("")
+        : '<p class="muted">无历史同键旧笔记。</p>';
+      const nc = er.errata_card;
+      const ncLive = s.cards.find((c) => c.memory_id === nc.memory_id) || {};
+      const ncSummary = ncLive.summary || nc.summary || "[空]";
+      const ncSource = ncLive.source_ref || nc.source_ref || ncLive.source_type || nc.source_type || "errata";
+      return `
+        <div class="ticket-box" style="margin-top:12px;" id="errata-diff-box">
+          <div style="margin-bottom:8px;">
+            <strong>勘误裁决结果：</strong>
+            attested=<code>${esc(er.attested)}</code> ·
+            evidence=<code class="mono">${esc(er.evidence_key)}</code> ·
+            覆盖旧笔记=<strong>${er.overrode_previous ? "是（新证据胜出）" : "否"}</strong>
+          </div>
+          <div class="grid-2">
+            <div>
+              <h3>旧版本（历史记录 / 已退位）</h3>
+              ${prevHtml}
+            </div>
+            <div>
+              <h3>新勘误版本（当前赢家 ID: <code class="mono">${esc(String(er.active_winner_id || "").slice(0, 8))}</code>）</h3>
+              <div class="note-item" style="margin:6px 0;padding:8px;border-color:#10B981;background:#ECFDF5;">
+                <div class="note-sub">v${esc(nc.version)} · ${esc(nc.lecture_id)} · ${esc(ncSource)}</div>
+                <div><strong>${esc(ncSummary)}</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    })() : "";
 
     return `
       <div class="card">
@@ -795,10 +835,12 @@
       </div>
       <div class="card">
         <h2>多端课程接力包（全量 / 增量 Delta + SHA-256 / Markdown 导出）</h2>
+        <div class="note-sub" style="margin-bottom:8px;">上次增量导出游标：<strong>${s.last_export_until_ts > 0 ? fmtDay(s.last_export_until_ts) : "尚未导出（首次将导出全量 Delta）"}</strong></div>
         <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
           <button class="btn teal sm" id="btn-export-relay">导出课程全量包</button>
           <button class="btn secondary sm" id="btn-import-relay">导入全量包</button>
-          <button class="btn sm" id="btn-export-delta">导出增量接力包 (Delta + SHA-256)</button>
+          <button class="btn sm" id="btn-export-delta">自上次游标增量导出 Delta</button>
+          <button class="btn secondary sm" id="btn-export-delta-full">全量重新导出 Delta</button>
           <button class="btn secondary sm" id="btn-import-delta">导入增量接力包</button>
           <button class="btn secondary sm" id="btn-export-md">导出 Markdown 课程笔记（仅已永久）</button>
         </div>
@@ -871,9 +913,34 @@
                 </div>
                 <button type="submit" class="btn sm">均衡分组登记</button>
                 <button type="button" class="btn teal sm" id="btn-run-pilot-smoke">运行试点统计冒烟（合成数据）</button>
+                <button type="button" class="btn secondary sm" id="btn-export-pilot-md">导出试点 Markdown 报告</button>
               </div>
             </form>
             ${enrollNote}
+            <form id="form-pilot-quiz" style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line);">
+              <h3 style="margin:0 0 6px;">记录闭卷小测（不保存作答原文）</h3>
+              <div class="grid-3" style="gap:8px;">
+                <div>
+                  <label style="margin-top:0;">参与者 hash</label>
+                  <input type="text" name="participant_hash" value="${StudyStore.lastPilotEnroll ? esc(StudyStore.lastPilotEnroll.participant_hash) : ""}" placeholder="先登记获取 24 位 hash" required>
+                </div>
+                <div>
+                  <label style="margin-top:0;">考核知识卡</label>
+                  <select name="memory_id" required>
+                    ${s.cards.filter((c) => !c.forgotten).map((c) => `<option value="${esc(c.memory_id)}">${esc(c.canonical_key)} (${esc(c.lecture_id)})</option>`).join("")}
+                  </select>
+                </div>
+                <div>
+                  <label style="margin-top:0;">距学习间隔（小时，≥48 计入）</label>
+                  <input type="number" name="delay_hours" min="0" step="0.5" value="48" required>
+                </div>
+              </div>
+              <label>闭卷作答文本（仅用于内存即时打分，绝不入库）</label>
+              <input type="text" name="response_text" placeholder="如：磁盘调入 更新页表 恢复执行" required>
+              <div class="btn-row" style="margin-top:8px;">
+                <button type="submit" class="btn sm">打分并记录匿名成绩</button>
+              </div>
+            </form>
             ${smokeBox}`;
         })()}
       </div>`;
@@ -883,7 +950,21 @@
     const s = StudyStore.state;
     if (!s) return;
     document.getElementById("sb-ver").textContent = BOOT.version;
-    document.getElementById("tb-course").textContent = "课程：" + s.active_course;
+    const selCourse = document.getElementById("sel-course");
+    if (selCourse) {
+      const list = Array.isArray(s.available_courses) && s.available_courses.length
+        ? s.available_courses
+        : [StudyStore.course];
+      if (!list.includes(StudyStore.course)) list.push(StudyStore.course);
+      selCourse.innerHTML = list.map((c) =>
+        `<option value="${esc(c)}" ${c === StudyStore.course ? "selected" : ""}>${esc(c)}</option>`
+      ).join("");
+    }
+    const ncBox = document.getElementById("new-course-box");
+    if (ncBox) {
+      ncBox.hidden = !StudyStore.showNewCourse;
+      ncBox.style.display = StudyStore.showNewCourse ? "inline-flex" : "none";
+    }
     document.getElementById("tb-clock").textContent = "模拟时钟：" + fmtDay(s.server_clock_now);
     const modeEl = document.getElementById("tb-mode");
     if (modeEl) {
@@ -948,28 +1029,45 @@
         showToast("请先填写 canonical_key、提问线索与摘要草稿", "error");
         return;
       }
+      const hadReflection = Boolean(body.reflection && String(body.reflection).trim());
+      delete body.reflection;
       const n = OfflineQueue.add(StudyStore.course, body);
       render();
-      showToast(`已暂存至离线队列（共 ${n} 条）`);
+      showToast(
+        hadReflection
+          ? `已暂存至离线队列（共 ${n} 条）；敏感反思未写入 localStorage，请联网后补充`
+          : `已暂存至离线队列（共 ${n} 条）`
+      );
     };
 
     const btnSyncOffline = document.getElementById("btn-sync-offline");
     if (btnSyncOffline) btnSyncOffline.onclick = async () => {
+      if (StudyStore.syncingOffline) return;
       const items = OfflineQueue.list(StudyStore.course);
       if (!items.length) return;
-      let synced = 0;
-      const remaining = [];
-      for (const item of items) {
-        try {
-          await StudyApi.post("/api/study/capture", item);
-          synced += 1;
-        } catch (_e) {
-          remaining.push(item);
+      StudyStore.syncingOffline = true;
+      btnSyncOffline.disabled = true;
+      try {
+        let synced = 0;
+        const remaining = [];
+        for (const item of items) {
+          try {
+            const safeItem = Object.assign({}, item);
+            delete safeItem.reflection;
+            await StudyApi.post("/api/study/capture", safeItem);
+            synced += 1;
+          } catch (_e) {
+            remaining.push(item);
+          }
         }
+        OfflineQueue.save(StudyStore.course, remaining);
+        showToast(`已同步 ${synced} 条离线草稿` + (remaining.length ? `，失败保留 ${remaining.length} 条` : ""));
+        await StudyStore.refresh();
+      } finally {
+        StudyStore.syncingOffline = false;
+        const btnNow = document.getElementById("btn-sync-offline");
+        if (btnNow) btnNow.disabled = OfflineQueue.list(StudyStore.course).length === 0;
       }
-      OfflineQueue.save(StudyStore.course, remaining);
-      showToast(`已同步 ${synced} 条离线草稿` + (remaining.length ? `，失败保留 ${remaining.length} 条` : ""));
-      await StudyStore.refresh();
     };
 
     const btnClearOffline = document.getElementById("btn-clear-offline");
@@ -1088,10 +1186,20 @@
     const btnDeltaExp = document.getElementById("btn-export-delta");
     if (btnDeltaExp) btnDeltaExp.onclick = async () => {
       try {
-        const r = await StudyApi.post("/api/study/relay/delta-export", { source_device: "local-web" });
+        const r = await StudyApi.post("/api/study/relay/delta-export", { source_device: "local-web", use_cursor: true });
         StudyStore.relayExportText = JSON.stringify(r.result, null, 2);
         await StudyStore.refresh();
-        showToast("已导出增量接力包（含 SHA-256 完整性校验）");
+        showToast(`已自上次游标导出增量接力包（含 ${r.result.import_ops.length} 条笔记）`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnDeltaFull = document.getElementById("btn-export-delta-full");
+    if (btnDeltaFull) btnDeltaFull.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/relay/delta-export", { source_device: "local-web", since_ts: 0 });
+        StudyStore.relayExportText = JSON.stringify(r.result, null, 2);
+        await StudyStore.refresh();
+        showToast(`已全量导出 Delta 接力包（含 ${r.result.import_ops.length} 条笔记）`);
       } catch (e) { showToast(e.message, "error"); }
     };
 
@@ -1160,6 +1268,35 @@
         btnPilotSmoke.disabled = false;
         showToast(e.message, "error");
       }
+    };
+
+    const btnPilotMd = document.getElementById("btn-export-pilot-md");
+    if (btnPilotMd) btnPilotMd.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/pilot/report", {});
+        StudyStore.relayExportText = r.result.markdown;
+        render();
+        showToast("已导出实验三脱敏试点 Markdown 报告至上方文本框");
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const fPilotQuiz = document.getElementById("form-pilot-quiz");
+    if (fPilotQuiz) fPilotQuiz.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fPilotQuiz);
+        const delayHrs = Number(fd.get("delay_hours"));
+        const nowTs = StudyStore.state ? StudyStore.state.server_clock_now : Date.now() / 1000;
+        const r = await StudyApi.post("/api/study/pilot/quiz", {
+          participant_hash: fd.get("participant_hash"),
+          memory_id: fd.get("memory_id"),
+          response_text: fd.get("response_text"),
+          study_ts: nowTs - delayHrs * 3600,
+          quiz_ts: nowTs,
+        });
+        showToast(`匿名成绩已记录：得分 ${Math.round(r.result.score * 100)}%（满48h=${r.result.eligible_48h ? "是" : "否"}）`);
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
     };
 
     document.querySelectorAll("[data-action]").forEach((btn) => {
@@ -1280,6 +1417,45 @@
   }
 
   // Global bindings
+  function switchCourse(nextCourse) {
+    const clean = String(nextCourse || "").trim();
+    if (!clean) return;
+    StudyStore.course = clean;
+    StudyStore.selectedCardId = null;
+    StudyStore.activeQuiz = null;
+    StudyStore.lastQuizResult = null;
+    StudyStore.activeHints = [];
+    StudyStore.lastErrataResult = null;
+    StudyStore.lastSearchResult = null;
+    StudyStore.lastDraftResult = null;
+    StudyStore.lastPilotEnroll = null;
+    StudyStore.showNewCourse = false;
+    StudyStore.refresh().then(() => showToast("已切换课程作用域：" + clean)).catch((e) => showToast(e.message, "error"));
+  }
+  const selCourseGlobal = document.getElementById("sel-course");
+  if (selCourseGlobal) selCourseGlobal.addEventListener("change", () => switchCourse(selCourseGlobal.value));
+  const btnNewCourse = document.getElementById("btn-new-course");
+  if (btnNewCourse) btnNewCourse.addEventListener("click", () => {
+    StudyStore.showNewCourse = !StudyStore.showNewCourse;
+    const ncBox = document.getElementById("new-course-box");
+    if (ncBox) {
+      ncBox.hidden = !StudyStore.showNewCourse;
+      ncBox.style.display = StudyStore.showNewCourse ? "inline-flex" : "none";
+      if (StudyStore.showNewCourse) {
+        const inp = document.getElementById("input-new-course");
+        if (inp) inp.focus();
+      }
+    }
+  });
+  const btnConfirmCourse = document.getElementById("btn-confirm-course");
+  if (btnConfirmCourse) btnConfirmCourse.addEventListener("click", () => {
+    const inp = document.getElementById("input-new-course");
+    const val = inp ? inp.value.trim() : "";
+    if (!val) { showToast("请输入课程编号（如 CS-NET-2026Fall）", "error"); return; }
+    if (inp) inp.value = "";
+    switchCourse(val);
+  });
+
   document.querySelectorAll("[data-route]").forEach((btn) => {
     btn.addEventListener("click", () => StudyRouter.go(btn.getAttribute("data-route")));
   });

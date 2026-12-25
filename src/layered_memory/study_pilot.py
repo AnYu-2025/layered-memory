@@ -348,8 +348,9 @@ class StudyPilotService:
                 concepts = []
 
         score, matched_count, total_concepts = _score_concepts(response_text, concepts, fallback_summary)
-        elapsed_hours = round((eff_quiz_ts - eff_study_ts) / 3600.0, 2)
-        eligible_48h = elapsed_hours >= 48.0
+        elapsed_seconds = eff_quiz_ts - eff_study_ts
+        eligible_48h = elapsed_seconds >= 48.0 * 3600.0
+        elapsed_hours = round(elapsed_seconds / 3600.0, 2)
 
         conn = self._connect()
         try:

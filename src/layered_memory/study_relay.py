@@ -299,6 +299,23 @@ class StudyRelayService:
         finally:
             conn.close()
 
+    def get_last_export_cursor(self, access: Access) -> float:
+        """Return the latest exported delta ``until_ts`` cursor for this course (0.0 if none)."""
+        cid = _course_key(access.project)
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """SELECT MAX(until_ts) AS last_until
+                   FROM relay_history
+                   WHERE owner = ? AND course_id = ? AND direction = 'export'""",
+                (access.owner, cid),
+            ).fetchone()
+            if row is None or row["last_until"] is None:
+                return 0.0
+            return float(row["last_until"])
+        finally:
+            conn.close()
+
     def list_relay_history(self, access: Access, *, limit: int = 20) -> list[dict[str, Any]]:
         cid = _course_key(access.project)
         conn = self._connect()
@@ -360,7 +377,7 @@ class StudyRelayService:
             updated_at = float(meta["updated_at"]) if meta is not None else 0.0
             if since > 0.0:
                 if meta is not None:
-                    if updated_at < since:
+                    if updated_at <= since:
                         continue
                 else:
                     db = _audit_connect(self.svc.path)
@@ -371,7 +388,7 @@ class StudyRelayService:
                         ).fetchone()
                     finally:
                         db.close()
-                    if mrow is None or float(mrow["started"]) < since:
+                    if mrow is None or float(mrow["started"]) <= since:
                         continue
 
             perm_vals, soft_vals = self._read_unrestricted_fields(
@@ -397,7 +414,7 @@ class StudyRelayService:
                 access.project,
                 include_global=(access.project is None),
             )
-            if since <= 0.0 or e.updated_at >= since
+            if since <= 0.0 or e.updated_at > since
         ]
 
         packet: dict[str, Any] = {

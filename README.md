@@ -5,6 +5,7 @@
 Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字段、带票读详情、证据裁决、领养关系，以及按 owner 执行的分阶段衰减。
 
 - **原理说明（论文体）**：[docs/PRINCIPLES.md](docs/PRINCIPLES.md)
+- **StudyLedger（学迹）可选模块指南**：[docs/STUDYLEDGER.md](docs/STUDYLEDGER.md)
 - **设计细节**：[DESIGN.md](DESIGN.md) · **权限表**：[PERMISSIONS.md](PERMISSIONS.md) · **变更**：[CHANGELOG.md](CHANGELOG.md)
 - **许可**：MIT（Copyright 2026 ohGGBob）— 见 [LICENSE](LICENSE) · [NOTICE](NOTICE)
 - **贡献**：见 [CONTRIBUTING.md](CONTRIBUTING.md)
@@ -31,7 +32,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台与 StudyLedger 学迹模块/前端框架等表征测试。全量 **221** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台与 StudyLedger 学迹模块/前端框架等表征测试。全量 **225** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -147,15 +148,29 @@ examples/ scripts/
 
 ## 明确边界
 
-不内置 Web 或机器人集成（`layered_memory.web` / `layered-memory-web` 仅为独立可选的本地回环诊断与验收附加入口，默认仅绑 `127.0.0.1` 并严格校验 `Host`/`Origin`/`Sec-Fetch-Site` 与启动令牌，核心 `service.py` 零外部依赖且不引入 Web 耦合）。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+不内置 Web 或机器人集成（`layered_memory.web` / `layered-memory-web` 与 `layered_memory.study_web` / `layered-memory-study` 均为独立可选的本地回环附加入口，默认仅绑 `127.0.0.1` 并严格校验 `Host`/`Origin`/`Sec-Fetch-Site` 与启动令牌，核心 `service.py` 零外部依赖且不引入 Web 耦合）。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+
+### StudyLedger（学迹）可选学习模块（方案 B）
+
+在不改动 `upstream/`、`service.py` 及 Schema v4 主库的前提下，通过旁路 SQLite 文件（`<db_stem>.study.db`）提供面向专业课学习周期的可选扩展（完整说明见 [docs/STUDYLEDGER.md](docs/STUDYLEDGER.md)）：
+
+- `study_glossary.py`：课程作用域双语术语索引、可解释混合检索（保留 L1 摘要剥离）与 JSON 全量接力包；
+- `study_guardrail.py`：双栏纠错（保留 `observed`）、确定性勘误证据裁决、独立 `1d/3d/7d` 护栏回忆复习、5s 票据反思字段、30–90 天衰减预测与双库物理擦除；
+- `study_relay.py`：增量 Delta 接力包（SHA-256 覆盖元数据、严格 `course_id` 校验、部分失败可重试、导出游标）、防软链原子传输与 Markdown 导出；
+- `study_eval.py`（`layered-memory-eval`）：可控对照评测（内置语料显式标 `synthetic_smoke`）与 SQLite `delete` vs `WAL` 规模/冷启动微基准（支持 `--device-*` 机型元数据）；
+- `study_ingest.py`：无状态 OCR/ASR/LLM 协议层、隐私脱敏闸门、离线草稿抽取与 OCR 错字检测、HTTPS+SSRF 校验可选客户端及防泄密 L1–L3 苏格拉底提示；
+- `study_pilot.py`（`layered-memory-pilot`）：实验三随机盐 HMAC-SHA256 脱敏试点与 48h 闭卷 A/B 统计（`p_value=None` 仅描述统计）；
+- `study_web.py` + `study_ui.html`（`layered-memory-study`）：零 CDN/Node 移动端优先 PWA 工作台（`/manifest.webmanifest`、课程切换/新建、勘误并排对比、游标增量接力、纯草稿 `localStorage` 离线队列与显式部署模式徽章）。
 
 ```bash
 # 可选本地验收台（独立入口，默认回环）：
 layered-memory-web --ephemeral --seed-demo --open-browser
-# 可选 StudyLedger（学迹）移动端优先前端框架与模块入口（默认回环）：
+# 可选 StudyLedger（学迹）移动端优先 PWA 工作台（默认回环）：
 layered-memory-study --ephemeral --seed-demo --open-browser
 # 可选 StudyLedger 可控对照评测与 delete/WAL 规模基准：
 layered-memory-eval --format markdown --bench-counts 50,200
+# 可选 StudyLedger 实验三脱敏试点报告/冒烟：
+layered-memory-pilot --smoke --format json
 ```
 
 保留默认行为（勿随手改）：衰减时钟用 `started`；默认非 WAL；L1 `Hit.summary is None`；默认 `forget` 留文案；默认 `run_decay` 为 owner 全局。

@@ -354,6 +354,13 @@ class StudyRelayTest(unittest.TestCase):
         md = self.relay.export_course_markdown(self.acc, permanent_only=False, now=self.t0)["markdown"]
         self.assertIn(r"| `pipe\|key` | A\|B Line2 | alias\|1、alias 2 | hint\|with newline |", md)
 
+    def test_get_last_export_cursor_tracks_latest_until_ts(self) -> None:
+        self.assertEqual(self.relay.get_last_export_cursor(self.acc), 0.0)
+        self.relay.export_delta_packet(self.acc, packet_id="cur-1", now=self.t0 + 100)
+        self.assertEqual(self.relay.get_last_export_cursor(self.acc), self.t0 + 100)
+        self.relay.export_delta_packet(self.acc, packet_id="cur-2", now=self.t0 + 250)
+        self.assertEqual(self.relay.get_last_export_cursor(self.acc), self.t0 + 250)
+
 
 if __name__ == "__main__":
     unittest.main()

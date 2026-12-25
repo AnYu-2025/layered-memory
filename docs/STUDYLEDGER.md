@@ -1,0 +1,57 @@
+# 学迹（StudyLedger）可选模块与架构说明
+
+本文档说明基于团队自研 `layered-memory`（0.4.2，Schema v4）构建的 **学迹（StudyLedger，第二十届全国大学生软件创新大赛 · 赛题 1 · 方案 B）** 全部可选模块、命令行入口、安全边界与真实性声明。
+
+> **核心不变式**：`upstream/layered_memory.py` 与 `src/layered_memory/service.py` SHA-256 基线保持不变；`MemoryService` Schema v4 主库表结构零侵入；零第三方运行时依赖、零外部 CDN / Node.js 依赖。所有学习工作流扩展表均存放在独立的旁路 SQLite 文件 `<db_stem>.study.db` 中。
+
+---
+
+## 一、模块总览（全部已落仓实现）
+
+| 模块路径 | 对应方案 B 能力 | 主要职责与核心表（`<db_stem>.study.db`） |
+| --- | --- | --- |
+| `src/layered_memory/study_glossary.py` | 课程作用域术语索引与混合检索 | 维护双语/同义术语 `study_terms`；`hybrid_search` 在不破坏 `Access`、作用域与 L1 摘要剥离的前提下做术语扩展；提供课程作用域 JSON 全量接力包导出与 `record`-only 严格导入。 |
+| `src/layered_memory/study_guardrail.py` | 采集、双栏纠错、勘误裁决、教学护栏、预测与擦除 | 维护 `study_cards`、`correction_logs`、`review_schedule`（独立 `1d/3d/7d`）、`review_attempts`；支持双栏修订保留 `observed`、确定性勘误证据覆盖、无剧透主动回忆检验后才钉 `permanent`、5s 单调时钟票据展开敏感 `reflection`、30–90 天衰减预测以及双库物理擦除。 |
+| `src/layered_memory/study_relay.py` | 跨端增量接力、完整性校验与 Markdown 导出 | 维护 `relay_history`；提供 `studyledger.delta.v1` 增量包导出/导入（SHA-256 覆盖 `packet_id`/`source_device` 等元数据、`course_id` 严格匹配、部分失败跳过历史可重试、墓碑跳过计数）、`get_last_export_cursor()` 游标、`FileRelayTransport`（拒软链 + 原子 `os.replace`）与表格安全转义的 Markdown 导出。 |
+| `src/layered_memory/study_eval.py` | 实验一可控对照评测 & 实验二规模微基准 | 在隔离临时目录运行 `NaiveFlatRagBaseline` vs StudyLedger 对照（OCR 复发率、勘误命中率、跨课 Precision@5、90 天衰减前后 Prompt Token），以及 SQLite `delete` vs `WAL` 压测（含冷启动 `cold_start_ms`、写入、检索 P50/P95、衰减耗时与体积，支持 `--device-*` 机型元信息标注）。 |
+| `src/layered_memory/study_ingest.py` | 无状态 AI 边界、隐私脱敏、草稿抽取与苏格拉底提示 | `sanitize_for_stateless_api` 在抽取/外发前脱敏密钥、邮箱、手机号、身份证、学号与反思行且不回显原值；定义 `OcrProvider` / `AsrProvider` / `LlmDraftProvider` 协议；默认提供零依赖离线 `LocalHeuristicDraftProvider`（含常见中文 CS OCR 错字检测）；可选 `OpenAICompatibleStatelessProvider` 强制 HTTPS、SSRF IP/DNS/IPv4-mapped IPv6 拦截、禁用重定向、响应上限与密钥脱敏；L1–L3 苏格拉底提示强制走 `get_memory` 可见性检查、元数据脱敏与防泄密回退。 |
+| `src/layered_memory/study_pilot.py` | 实验三脱敏校园试点与 48h 闭卷 A/B 统计 | 维护 `study_pilot_meta`（每库随机盐）、`study_pilot_participants`、`study_pilot_events`、`study_pilot_quizzes`；参与者代号即时 HMAC-SHA256 匿名化，闭卷作答原文不落库；按未舍入秒差判定 `>= 48.0 * 3600.0` 资格；输出诚实描述统计与样本量 `n`（`p_value=None`，绝不伪造显著性）。 |
+| `src/layered_memory/study_web.py` + `src/layered_memory/study_ui.html` | 移动端优先零依赖 PWA 前端工作台 | 五大视图（课程与采集 / 双栏纠错与勘误并排对比 / 护栏复习台含原地 L1–L3 提示与 5s 票据倒计时 / 术语与混合检索 / 透明账本、游标增量接力、评测与试点面板）；提供顶栏课程切换/新建、`/manifest.webmanifest`（CSP `manifest-src 'self'` + `Host` 校验）、显式 `deployment_mode` 徽章、纯草稿 `localStorage` 离线队列（入队自动剥离 `reflection`，同步期间防重入）以及严格拒布尔值的数值参数校验。 |
+
+---
+
+## 二、命令行入口（零新增第三方依赖）
+
+```bash
+# 1. 启动 StudyLedger 移动端优先本地 PWA 工作台（默认仅绑 127.0.0.1）
+layered-memory-study --ephemeral --seed-demo --open-browser
+
+# 如初赛联调需局域网访问（UI 自动显式标注为「初赛局域网受控 Bridge，非纯离线端侧」）：
+layered-memory-study --db study.db --host 0.0.0.0 --allow-remote --allowed-host study.lan
+
+# 2. 运行可控对照评测与 SQLite delete vs WAL 基准（默认内置 synthetic_smoke 语料）
+layered-memory-eval --format markdown --bench-counts 50,200 \
+  --device-model "Pixel-Ref" --device-soc "Snapdragon" --device-ram "12GB" --device-os "Android 15"
+
+# 3. 运行实验三脱敏试点聚合报告或隔离合成冒烟
+layered-memory-pilot --smoke --format json
+layered-memory-pilot --db study.db --owner student --course CS-OS-2026Fall --format markdown
+```
+
+---
+
+## 三、数据诚实与待办真机/校园工作边界
+
+1. **软件侧能力**：方案 B 的全部可自动化软件模块、安全护栏、可复现实验协议脚本与本地 PWA 原型均已在仓库内实现并通过 `scripts/verify_all.py --require-types --packaging` 与跨平台 5/5 Cloud CI。
+2. **诚实标注**：内置的 `study_eval` 默认语料与 `study_pilot --smoke` 均显式标注 `synthetic_smoke`（非真实学生数据）；`study_pilot` 报告保持 `p_value=None`（仅输出描述统计与样本量 `n`）；`--allow-remote` 模式显式标注为 `lan_bridge_preliminary`（非纯离线端侧）。
+3. **非代码现实任务（按方案 B 规划线下推进）**：真实专业课脱敏 OCR/勘误语料采集、真实 Android 机型压测回填、10–15 名同学 5–7 天校园试点与 48h 闭卷小测、区域复赛阶段全离线 SQLite/OPPO 互联开放能力 SDK 封装与官方申报材料归档。
+
+---
+
+## 四、安全边界摘要
+
+详见仓库根目录 [SECURITY.md](../SECURITY.md)。核心防护包括：
+
+- `Host` / `Origin` / 单值 `Sec-Fetch-Site` 防 DNS rebinding 与 CSRF；常时间非 ASCII 安全的 `X-LM-Operator-Token`；严禁 `Transfer-Encoding`、负数/重复 `Content-Length`、超限请求体与 JSON 布尔值强转绕过。
+- 敏感 `reflection` 字段 fail-closed 权限校验、5 秒内存票据展示、全旁路表物理擦除、`localStorage` 离线队列拒绝持久化 `reflection`。
+- 外部无状态 HTTPS 提供方强制 SSRF 校验（含 IPv4-mapped IPv6）、禁用重定向、响应体上限与密钥脱敏；苏格拉底提示先脱敏元数据再经防泄密检查，违背则确定性回退至离线提示。

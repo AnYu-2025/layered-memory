@@ -670,6 +670,55 @@ class StudyWebServerTest(unittest.TestCase):
         assert isinstance(state, dict)
         self.assertEqual(state["deployment_mode"], "lan_bridge_preliminary")
 
+    def test_strict_boolean_rejection_and_courses_and_relay_cursor(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        _, _, state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(state, dict)
+        self.assertIn("CS-OS-2026Fall", state["available_courses"])
+        self.assertEqual(state["last_export_until_ts"], 0.0)
+        pf = [c for c in state["cards"] if c["canonical_key"] == "page-fault"][0]
+
+        # JSON booleans must be rejected with 400 (never coerced to 1/1.0)
+        for path, body_obj in (
+            ("/api/study/quiz/hint", {"memory_id": pf["memory_id"], "hint_level": True}),
+            ("/api/study/pilot/quiz", {"participant_hash": "deadbeef", "memory_id": pf["memory_id"], "response_text": "x", "study_ts": True}),
+            ("/api/study/correct", {"memory_id": pf["memory_id"], "version": True, "new_summary": "x"}),
+            ("/api/study/clock", {"advance_days": True}),
+        ):
+            st, _, _ = self._req(port, "POST", path, headers=h, body=json.dumps(body_obj).encode("utf-8"))
+            self.assertEqual(st, 400, msg=f"{path} should reject bool")
+
+        # Export delta advances cursor and use_cursor skips already-exported unchanged notes
+        st_e1, _, e1 = self._req(
+            port, "POST", "/api/study/relay/delta-export", headers=h, body=json.dumps({"use_cursor": True}).encode("utf-8")
+        )
+        self.assertEqual(st_e1, 200)
+        assert isinstance(e1, dict)
+        self.assertGreaterEqual(len(e1["result"]["import_ops"]), 1)
+
+        _, _, state_after = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(state_after, dict)
+        self.assertGreater(state_after["last_export_until_ts"], 0.0)
+
+        # Export immediately again at the exact same timestamp -> must skip items created at <= cursor
+        st_e_same, _, e_same = self._req(
+            port, "POST", "/api/study/relay/delta-export", headers=h, body=json.dumps({"use_cursor": True}).encode("utf-8")
+        )
+        self.assertEqual(st_e_same, 200)
+        assert isinstance(e_same, dict)
+        self.assertEqual(len(e_same["result"]["import_ops"]), 0)
+
+        self._req(port, "POST", "/api/study/clock", headers=h, body=json.dumps({"advance_days": 1}).encode("utf-8"))
+        st_e2, _, e2 = self._req(
+            port, "POST", "/api/study/relay/delta-export", headers=h, body=json.dumps({"use_cursor": True}).encode("utf-8")
+        )
+        self.assertEqual(st_e2, 200)
+        assert isinstance(e2, dict)
+        self.assertEqual(e2["result"]["since_ts"], state_after["last_export_until_ts"])
+        self.assertEqual(len(e2["result"]["import_ops"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
