@@ -361,6 +361,44 @@ class StudyRelayTest(unittest.TestCase):
         self.relay.export_delta_packet(self.acc, packet_id="cur-2", now=self.t0 + 250)
         self.assertEqual(self.relay.get_last_export_cursor(self.acc), self.t0 + 250)
 
+    def test_batched_delta_and_markdown_export_preserve_unrestricted_fields(self) -> None:
+        mids: list[str] = []
+        for i in range(4):
+            cap = self.study.capture_note(
+                self.acc,
+                question=f"Q{i}",
+                raw_transcript=f"R{i}",
+                source_key=f"bf-{i}",
+                summary=f"批量字段导出笔记 {i}",
+                canonical_key=f"bfk-{i}",
+                details=[
+                    Detail("pub_field", "公开字段", f"pub-val-{i}", depth=2),
+                    Detail("secret_field", "锁字段", f"sec-val-{i}", depth=3, permission="memory:confirm"),
+                ],
+                reflection=f"私有反思-{i}",
+                now=self.t0 + i,
+            )
+            mids.append(cap["memory_id"])
+            if i % 2 == 0:
+                self.svc.confirm_memory(
+                    self.acc, cap["memory_id"], cap["version"], include_summary=True, field_keys=("pub_field",), now=self.t0 + i
+                )
+
+        pkt = self.relay.export_delta_packet(self.acc, packet_id="batch-pkt-1", now=self.t0 + 10)
+        self.assertEqual(len(pkt["import_ops"]), 4)
+        blob = str(pkt)
+        for i in range(4):
+            self.assertIn(f"pub-val-{i}", blob)
+            self.assertNotIn(f"sec-val-{i}", blob)
+            self.assertNotIn(f"私有反思-{i}", blob)
+
+        md = self.relay.export_course_markdown(self.acc, permanent_only=True, now=self.t0 + 10)["markdown"]
+        self.assertIn("pub-val-0", md)
+        self.assertIn("pub-val-2", md)
+        self.assertNotIn("pub-val-1", md)
+        self.assertNotIn("sec-val-", md)
+        self.assertNotIn("私有反思-", md)
+
 
 if __name__ == "__main__":
     unittest.main()

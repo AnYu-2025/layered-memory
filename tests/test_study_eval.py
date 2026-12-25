@@ -79,6 +79,7 @@ class StudyEvalTest(unittest.TestCase):
             device_meta={"model": "TestPhone", "os": "Android 15"},
         )
         self.assertEqual(bench["device_meta"], {"model": "TestPhone", "os": "Android 15"})
+        self.assertIn("warm OS page cache", bench["cold_start_note"])
         modes = {r["journal_mode"] for r in bench["results"]}
         self.assertEqual(modes, {"delete", "wal"})
         for row in bench["results"]:
@@ -101,7 +102,8 @@ class StudyEvalTest(unittest.TestCase):
         self.assertIn("synthetic_smoke", md)
         self.assertIn("Naive Flat RAG", md)
         self.assertIn("delete", md)
-        self.assertIn("冷启动 ms", md)
+        self.assertIn("应用层重开初始化 ms", md)
+        self.assertIn("热页缓存", md)
         self.assertIn("RefDevice", md)
 
     def test_eval_cli_json_output_without_bench(self) -> None:
@@ -112,6 +114,23 @@ class StudyEvalTest(unittest.TestCase):
         parsed = json.loads(buf.getvalue())
         self.assertEqual(parsed["eval"]["corpus_origin"], "synthetic_smoke")
         self.assertIsNone(parsed["benchmark"])
+
+    def test_write_stdout_utf8_fallback_on_ascii_stream(self) -> None:
+        from unittest import mock
+        from layered_memory.study_eval import _write_stdout_utf8
+
+        raw_buf = io.BytesIO()
+
+        class _AsciiTextStream:
+            def __init__(self) -> None:
+                self.buffer = raw_buf
+
+            def write(self, s: str) -> int:
+                return len(s.encode("ascii"))
+
+        with mock.patch("sys.stdout", _AsciiTextStream()):
+            _write_stdout_utf8("中文输出 OK")
+        self.assertEqual(raw_buf.getvalue().decode("utf-8").strip(), "中文输出 OK")
 
 
 if __name__ == "__main__":

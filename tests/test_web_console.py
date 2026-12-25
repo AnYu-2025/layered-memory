@@ -15,7 +15,14 @@ from io import StringIO
 from pathlib import Path
 
 from layered_memory import DAY
-from layered_memory.web import MemoryWebApp, main as web_main, make_handler, resolve_allowed_hosts
+from layered_memory.web import (
+    MemoryWebApp,
+    format_listen_url,
+    main as web_main,
+    make_handler,
+    make_http_server,
+    resolve_allowed_hosts,
+)
 
 
 class WebConsoleSecurityAndApiTests(unittest.TestCase):
@@ -601,6 +608,24 @@ class WebConsoleSecurityAndApiTests(unittest.TestCase):
             resolve_allowed_hosts("0.0.0.0", ["ops.internal:8765"])
         with self.assertRaises(ValueError):
             resolve_allowed_hosts("0.0.0.0", ["bad host"])
+
+    def test_format_listen_url_and_ipv6_server_binding(self) -> None:
+        self.assertEqual(format_listen_url("127.0.0.1", 8765), "http://127.0.0.1:8765/")
+        self.assertEqual(format_listen_url("0.0.0.0", 8765), "http://127.0.0.1:8765/")
+        self.assertEqual(format_listen_url("::1", 8765), "http://[::1]:8765/")
+        self.assertEqual(format_listen_url("::", 8765), "http://[::1]:8765/")
+
+        app = MemoryWebApp(self.db_path)
+        try:
+            srv = make_http_server("::1", 0, make_handler(app))
+        except OSError as exc:
+            self.skipTest(f"IPv6 loopback unavailable in this environment: {exc}")
+        try:
+            self.assertEqual(srv.address_family, socket.AF_INET6)
+            port = int(srv.server_address[1])
+            self.assertEqual(format_listen_url("::1", port), f"http://[::1]:{port}/")
+        finally:
+            srv.server_close()
 
 
 if __name__ == "__main__":

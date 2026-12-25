@@ -542,6 +542,7 @@ def run_scale_benchmark(
     return {
         "platform": platform.platform(),
         "python_version": platform.python_version(),
+        "cold_start_note": "in-process reopen/init latency under warm OS page cache",
         "device_meta": clean_meta,
         "results": results,
     }
@@ -582,7 +583,7 @@ def format_eval_markdown(
             meta_desc = " / ".join(f"{k}={v}" for k, v in dev_meta.items())
             lines.extend([f"- 测试设备信息：`{meta_desc}`", ""])
         lines.extend([
-            "| 模式 | 条数 | 冷启动 ms | 写入 ms/条 | 检索 P50 ms | 检索 P95 ms | +30d 衰减 ms | 主库字节 | 旁路库字节 |",
+            "| 模式 | 条数 | 应用层重开初始化 ms | 写入 ms/条 | 检索 P50 ms | 检索 P95 ms | +30d 衰减 ms | 主库字节 | 旁路库字节 |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
         for row in bench_report["results"]:
@@ -592,7 +593,11 @@ def format_eval_markdown(
                 f"{row['search_p50_ms']} | {row['search_p95_ms']} | {row['decay_30d_ms']} | "
                 f"{row['primary_db_bytes']} | {row['sidecar_db_bytes']} |"
             )
-        lines.append("")
+        lines.extend([
+            "",
+            "> 注：`应用层重开初始化 ms`（`cold_start_ms`）为同进程热页缓存下的重新打开初始化耗时。",
+            "",
+        ])
     return "\n".join(lines)
 
 
@@ -611,6 +616,20 @@ def build_eval_parser() -> argparse.ArgumentParser:
     parser.add_argument("--format", choices=("json", "markdown"), default="markdown", help="Output format")
     parser.add_argument("--output", type=Path, default=None, help="Optional UTF-8 output file path")
     return parser
+
+
+def _write_stdout_utf8(text: str) -> None:
+    """Write UTF-8 safely even on non-UTF-8 Windows consoles without breaking StringIO mocks."""
+    stream = sys.stdout
+    try:
+        stream.write(text + "\n")
+    except UnicodeEncodeError:
+        buf = getattr(stream, "buffer", None)
+        if buf is not None:
+            buf.write((text + "\n").encode("utf-8", errors="replace"))
+            buf.flush()
+        else:
+            stream.write(text.encode("ascii", errors="replace").decode("ascii") + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -637,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output is not None:
         args.output.write_text(text, encoding="utf-8")
     else:
-        print(text)
+        _write_stdout_utf8(text)
     return 0
 
 

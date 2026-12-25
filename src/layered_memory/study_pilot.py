@@ -24,6 +24,7 @@ import math
 import secrets
 import sqlite3
 import statistics
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -136,10 +137,12 @@ class StudyPilotService:
         self.study = study
         self.svc = study.svc
         self.sidecar_path = study.sidecar_path
+        self._salt_cache: bytes | None = None
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.sidecar_path), timeout=10.0)
+        conn.execute("PRAGMA busy_timeout = 10000;")
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -149,21 +152,26 @@ class StudyPilotService:
             conn.executescript(_PILOT_SCHEMA)
             row = conn.execute("SELECT value FROM study_pilot_meta WHERE key = 'salt_hex'").fetchone()
             if row is None:
+                salt_hex = secrets.token_hex(32)
                 conn.execute(
                     "INSERT OR IGNORE INTO study_pilot_meta (key, value) VALUES ('salt_hex', ?)",
-                    (secrets.token_hex(32),),
+                    (salt_hex,),
                 )
             conn.commit()
         finally:
             conn.close()
 
     def _salt_bytes(self) -> bytes:
+        if self._salt_cache is not None:
+            return self._salt_cache
         conn = self._connect()
         try:
             row = conn.execute("SELECT value FROM study_pilot_meta WHERE key = 'salt_hex'").fetchone()
             if row is None:
                 raise RuntimeError("study_pilot_meta salt_hex missing")
-            return bytes.fromhex(str(row["value"]))
+            salt = bytes.fromhex(str(row["value"]))
+            self._salt_cache = salt
+            return salt
         finally:
             conn.close()
 
@@ -568,6 +576,20 @@ def build_pilot_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_stdout_utf8(text: str) -> None:
+    """Write UTF-8 safely even on non-UTF-8 Windows consoles without breaking StringIO mocks."""
+    stream = sys.stdout
+    try:
+        stream.write(text + "\n")
+    except UnicodeEncodeError:
+        buf = getattr(stream, "buffer", None)
+        if buf is not None:
+            buf.write((text + "\n").encode("utf-8", errors="replace"))
+            buf.flush()
+        else:
+            stream.write(text.encode("ascii", errors="replace").decode("ascii") + "\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_pilot_parser()
     args = parser.parse_args(argv)
@@ -586,7 +608,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output is not None:
         args.output.write_text(text, encoding="utf-8")
     else:
-        print(text)
+        _write_stdout_utf8(text)
     return 0
 
 

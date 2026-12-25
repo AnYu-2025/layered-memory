@@ -585,6 +585,7 @@ class StudyIngestService:
 
     def _connect_sidecar(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.study.sidecar_path), timeout=10.0)
+        conn.execute("PRAGMA busy_timeout = 10000;")
         conn.row_factory = sqlite3.Row
         return conn
 

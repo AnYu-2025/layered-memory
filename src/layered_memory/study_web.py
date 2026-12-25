@@ -37,8 +37,11 @@ from layered_memory.web import (
     DEFAULT_REQUEST_TIMEOUT_SEC,
     LOOPBACK_HOSTS,
     _DIGITS_RE,
+    _normalize_host_label,
     _parse_host_header,
     _verify_operator_token,
+    format_listen_url,
+    make_http_server,
     resolve_allowed_hosts,
 )
 
@@ -310,6 +313,7 @@ class StudyWebApp:
         if active_course and active_course.strip():
             courses.add(active_course.strip())
         conn = sqlite3.connect(str(self.study.sidecar_path), timeout=10.0)
+        conn.execute("PRAGMA busy_timeout = 10000;")
         try:
             for tbl in ("study_cards", "study_terms"):
                 for row in conn.execute(
@@ -743,7 +747,24 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                     return f"Disallowed Origin: {raw_origin}"
             return None
 
-        def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        def _drain_small_unread_body(self) -> None:
+            """Drain small unread POST bodies (<=4 KiB) before early rejection to prevent Winsock RST."""
+            if self.headers.get("Transfer-Encoding") is not None:
+                return
+            cl_headers = self.headers.get_all("Content-Length")
+            if not cl_headers or len(cl_headers) != 1:
+                return
+            raw_cl = cl_headers[0].strip()
+            if not _DIGITS_RE.fullmatch(raw_cl):
+                return
+            length = int(raw_cl)
+            if 0 < length <= 4096:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+
+        def _send_json(self, status: int, data: dict[str, Any], *, close_conn: bool = False) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -751,8 +772,16 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            if close_conn:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(raw)
+            if close_conn:
+                try:
+                    self.wfile.flush()
+                except OSError:
+                    pass
 
         def _send_html(self, status: int, html_text: str) -> None:
             raw = html_text.encode("utf-8")
@@ -881,25 +910,29 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:  # noqa: N802
             host_err = self._check_host_header()
             if host_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                self._drain_small_unread_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"}, close_conn=True)
                 return
 
             origin_err = self._check_origin_and_fetch_site()
             if origin_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                self._drain_small_unread_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"}, close_conn=True)
                 return
 
             if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                self._drain_small_unread_body()
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    close_conn=True,
                 )
                 return
 
             payload, body_err = self._read_post_body()
             if body_err is not None or payload is None:
                 status, err_type, err_msg = body_err or (HTTPStatus.BAD_REQUEST, "JSONError", "Invalid body")
-                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type})
+                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type}, close_conn=True)
                 return
 
             parsed = urlparse(self.path)
@@ -957,7 +990,8 @@ def build_study_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_study_parser()
     args = parser.parse_args(argv)
-    if args.host not in LOOPBACK_HOSTS and not args.allow_remote:
+    norm_host = _normalize_host_label(args.host)
+    if norm_host not in LOOPBACK_HOSTS and not args.allow_remote:
         parser.error(
             f"Refusing to bind non-loopback host '{args.host}' without --allow-remote (see SECURITY.md)."
         )
@@ -984,15 +1018,14 @@ def main(argv: list[str] | None = None) -> int:
             allowed_permissions=perms,
             initial_now=args.now,
             allowed_hosts=allowed_hosts,
-            deployment_mode=("loopback_local" if args.host in LOOPBACK_HOSTS else "lan_bridge_preliminary"),
+            deployment_mode=("loopback_local" if norm_host in LOOPBACK_HOSTS else "lan_bridge_preliminary"),
         )
         if args.seed_demo:
             app.seed_demo()
 
-        server = ThreadingHTTPServer((args.host, args.port), make_study_handler(app))
-        actual_host, actual_port = server.server_address[0], server.server_address[1]
-        display_host = "127.0.0.1" if actual_host in ("127.0.0.1", "0.0.0.0") else str(actual_host)
-        url = f"http://{display_host}:{actual_port}/"
+        server = make_http_server(norm_host, args.port, make_study_handler(app))
+        actual_host, actual_port = str(server.server_address[0]), int(server.server_address[1])
+        url = format_listen_url(actual_host, actual_port)
         print(f"StudyLedger Frontend Server v{__version__}")
         print(f"  URL     : {url}")
         print(f"  Database: {app.db_path} (sidecar: {app.study.sidecar_path})")

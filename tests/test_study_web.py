@@ -719,6 +719,18 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertEqual(e2["result"]["since_ts"], state_after["last_export_until_ts"])
         self.assertEqual(len(e2["result"]["import_ops"]), 0)
 
+    def test_study_ui_compat_guards_and_memo_fixes(self) -> None:
+        app, port = self._start_server()
+        st, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st, 200)
+        assert isinstance(html, str)
+        self.assertIn("s.available_courses.slice()", html)
+        self.assertIn('StudyStore.relayExportText = "";', html)
+        self.assertIn("StudyStore.pilotSmokeResult = null;", html)
+        self.assertIn("StudyStore.armedEraseId = null;", html)
+        self.assertIn("font-size: 16px;", html)
+        self.assertIn("AbortController", html)
+
 
 if __name__ == "__main__":
     unittest.main()
