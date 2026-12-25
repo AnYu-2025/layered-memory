@@ -32,7 +32,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台与 StudyLedger 学迹模块/前端框架等表征测试。全量 **295** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台与 StudyLedger 学迹模块/前端框架等表征测试。全量 **333** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -75,6 +75,20 @@ layered-memory -V
 ```
 
 退出码：**0** 成功；**1** 目标未命中或操作未生效；**2** 参数/权限错误或无法打开数据库。
+
+### 备份与衰减预演
+
+在已有的主库上，先暂停学迹写入，再创建并验证备份。归档是**所有用户的未加密原始数据**，请保存在受限目录。默认包含同目录下已有的 `memory.study.db`。
+
+```bash
+layered-memory-backup create --db memory.db -o before.lmb
+layered-memory-backup verify before.lmb
+layered-memory --db memory.db --owner u --session s decay --only-project p --dry-run
+```
+
+核对操作列表后，用返回的 `now` 和 `plan_id`，保持范围不变，执行 `--now "$at" decay --only-project p --expect-plan "$plan"`。计划发生变化时整次拒绝。两套本地 Web 界面也支持预演、取消和确认。
+
+使用 `layered-memory-backup restore before.lmb --to recovered` 恢复到新目录。原库保持原样。完整演练和适用边界见[备份、恢复与衰减操作手册](docs/OPERATIONS.md)。
 
 ### 批量导入与预演
 

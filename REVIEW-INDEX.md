@@ -2,7 +2,7 @@
 
 **Canonical tree:** this repository (historically `/workspace/layered-memory` on the authoring box).
 **Upstream baseline** `upstream/layered_memory.py` must remain intact (SHA-256 `9be6b577…`).
-**Live** `src/layered_memory/service.py` **intentionally diverges** after 0.4.1 footgun fixes (SHA-256 `6acebc1f…`).
+**Live** `src/layered_memory/service.py` **intentionally diverges** after 0.4.1 footgun fixes (SHA-256 `6a697e8e…`).
 
 原理说明（论文体）：[`docs/PRINCIPLES.md`](docs/PRINCIPLES.md)。
 
@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **295 tests**.
+Package **0.4.2** · **333 tests**.
 
 ## Where things live
 

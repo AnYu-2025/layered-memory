@@ -35,6 +35,9 @@ coverage-report/html/
 *.db-shm
 *.sqlite
 *.sqlite3
+*.lmb
+.lm-create-*/
+.lm-restore-*/
 
 # Secrets / local env
 .env

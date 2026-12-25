@@ -4,13 +4,15 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added local, unencrypted SQLite backups for all owners with optional StudyLedger data. The new `layered-memory-backup` command creates WAL-aware snapshots, verifies digests and integrity, and restores into a new directory. See the [operator guide](docs/OPERATIONS.md).
+- Added `preview_decay`, a read-only service mode, `decay --dry-run` and `--expect-plan`. Both local consoles now preview manual decay and check for changes before applying it. Direct execution remains available for existing callers.
 - Added scoped SQLite transactions through `MemoryService.atomic()`, nested savepoints and isolated transaction tickets. CLI, JSONL, console and StudyLedger capture now roll back the point when admission raises an exception.
 - Added `import --atomic`, `--dry-run` and matching console actions. Both modes treat service misses as errors. Row failure discards pending placeholders. Replay rejects ambiguous booleans and non-integer IDs and versions.
 - Export performs at most one full search, preserves L1 redaction, separates pinned and ticketed fields and reports failed detail reads. Standard output uses one JSON object per line. File output uses atomic replacement and rejects links and live SQLite paths.
 - Added `issue_detail_ticket` for callers that do not need search context. Issuance reclaims unused expired tickets. Decay rechecks empty memories after day 90 when the last pinned content expires.
 - StudyLedger tracks quiz versions, refreshes automatic concepts after edits, preserves custom concepts and serializes schedule updates. Existing sidecars upgrade on open. Historical unversioned passes require a new attempt before ordinary confirmation. See [migration details](docs/STUDYLEDGER.md#纠错复习与旧库升级).
 - Course transfer filters public fields independently per card and strips protected catalog entries. Expired fields no longer suppress other valid fields.
-- Added 46 regression tests, bringing the suite to 295. Primary schema v4, package version 0.4.2 and the original upstream file are unchanged.
+- Added 84 regression tests, bringing the suite to 333. Primary schema v4, package version 0.4.2 and the original upstream file are unchanged.
 
 ## Mobile-first UI upgrade, personalized Settings tab, deep audit fixes & PR #11 memos (0.4.2)
 

@@ -660,6 +660,16 @@
     const [onlyProject, setOnlyProject] = useState("");
     const [onlySession, setOnlySession] = useState("");
     const [decayResult, setDecayResult] = useState(null);
+    const decayContext = JSON.stringify([activeTab, project, session, activePerms, nowSec, onlyProject, onlySession]);
+    const plan = decayResult && decayResult.context === decayContext ? decayResult : null;
+    const filterError = (onlyProject && !onlyProject.trim()) || (onlySession && !onlySession.trim())
+      ? "筛选条件不能只包含空格，请填写名称或清空输入框"
+      : onlySession.trim() && !onlyProject.trim() ? "请先指定项目" : "";
+    const scopeLabel = !onlyProject.trim() ? "当前用户的全部项目、会话和个人记忆"
+      : onlySession.trim() ? "项目 " + onlyProject.trim() + " 下的会话 " + onlySession.trim()
+      : "项目 " + onlyProject.trim() + " 及其全部会话";
+
+    useEffect(() => { setDecayResult(null); }, [decayContext]);
 
     // Audit & Batch state
     const [auditData, setAuditData] = useState(null);
@@ -741,10 +751,11 @@
         const data = await resp.json();
         pushTrace(thoughtDesc, `POST ${endpoint}`, resp.status, data.ok ? "OK" : (data.error || "ERROR"));
         if (!resp.ok || !data.ok) {
-          setBanner({ type: "err", msg: `[${data.type || resp.status}] ${data.error || "操作未通过"}` });
+          const retry = endpoint === "/api/decay" ? " 请刷新状态并重新预演。" : "";
+          setBanner({ type: "err", msg: `[${data.type || resp.status}] ${data.error || "操作未通过"}` + retry });
           return null;
         }
-        await refreshState(data.now !== undefined ? data.now : null);
+        if (!data.dry_run) await refreshState(data.now !== undefined ? data.now : null);
         return data;
       } catch (err) {
         setBanner({ type: "err", msg: String(err) });
@@ -752,6 +763,31 @@
       } finally {
         setBusy(false);
       }
+    };
+
+    const previewDecay = async (days) => {
+      setDecayResult(null);
+      const res = await callPost("/api/decay", {
+        dry_run: true,
+        now: nowSec + days * BOOT.day_seconds,
+        expected_clock: nowSec,
+        only_project: onlyProject.trim() || null,
+        only_session: onlySession.trim() || null,
+      }, days ? "预演 " + days + " 天后的衰减" : "预演当前时钟的衰减");
+      if (res) setDecayResult({ ...res, context: decayContext });
+    };
+
+    const applyDecay = async () => {
+      if (!plan || !plan.plan_id || busy) return;
+      setDecayResult(null);
+      const res = await callPost("/api/decay", {
+        expected_plan_id: plan.plan_id,
+        expected_clock: nowSec,
+        now: plan.now,
+        only_project: plan.project,
+        only_session: plan.session,
+      }, "核对并执行预演的衰减计划");
+      if (res) setBanner({ type: "ok", msg: scopeLabel + "已执行衰减，共 " + res.count + " 项操作。" });
     };
 
     const shiftDays = async (days) => {
@@ -1251,56 +1287,52 @@
       /* TAB 4: Staged Decay Lab */
       activeTab === "decay"
         ? h("div", { className: "card" },
-            h("h3", {}, "30 / 45 / 60 / 75 / 90 天分阶段衰减实验室 (run_decay)"),
+            h("h3", {}, "预演分阶段衰减"),
             h("div", { className: "muted mb-3" },
-              "衰减时钟严格从摄入时刻 started 起算（非 valid_from）；绝对过期 expires 优先于 permanent。默认对当前 Owner 名下全部 Project/Session 执行（需 memory:decay_owner 权限）；0.4.2 支持可选作用域过滤（过滤时不含 user scope）。"
+              "衰减从摄入时刻起算，永久记忆仍受绝对到期时间限制。预演不会修改数据库或推进时钟。"
             ),
             h("div", { className: "form-grid" },
               h("div", {},
-                h("label", { className: "field-lbl" }, "0.4.2 可选过滤 --only-project（留空为 Owner 全局默认）"),
-                h("input", { value: onlyProject, placeholder: "例如 p-default", onInput: (e) => setOnlyProject(e.target.value) })
+                h("label", { className: "field-lbl", for: "decay-project" }, "项目筛选（留空时覆盖当前用户的全部记忆）"),
+                h("input", { id: "decay-project", value: onlyProject, placeholder: "例如 p-default", disabled: busy, onInput: (e) => setOnlyProject(e.target.value) })
               ),
               h("div", {},
-                h("label", { className: "field-lbl" }, "0.4.2 可选过滤 --only-session（须同时填 project）"),
-                h("input", { value: onlySession, placeholder: "例如 s-main", onInput: (e) => setOnlySession(e.target.value) })
+                h("label", { className: "field-lbl", for: "decay-session" }, "会话筛选（需指定项目）"),
+                h("input", { id: "decay-session", value: onlySession, placeholder: "例如 s-main", disabled: busy, onInput: (e) => setOnlySession(e.target.value) })
               )
+            ),
+            h("div", { className: "mb-2" },
+              h("strong", {}, "操作范围 · "),
+              filterError ? h("span", { className: "badge err" }, filterError) : scopeLabel
             ),
             h("div", { className: "row mb-3" },
-              h("button", {
-                className: "btn-primary",
-                disabled: busy,
-                onClick: async () => {
-                  const res = await callPost("/api/decay", {
-                    only_project: onlyProject || null,
-                    only_session: onlySession || null,
-                  }, `在 Day ${(nowSec / BOOT.day_seconds).toFixed(1)} 执行 run_decay`);
-                  if (res) setDecayResult(res);
-                },
-              }, `在当前时钟 (Day ${(nowSec / BOOT.day_seconds).toFixed(1)}) 执行 run_decay`),
-              [30, 45, 60, 75, 90].map((d) =>
+              [0, 30, 45, 60, 75, 90].map((days) =>
                 h("button", {
-                  key: d,
-                  className: "btn-sm",
-                  disabled: busy,
-                  onClick: async () => {
-                    const nextNow = nowSec + d * BOOT.day_seconds;
-                    setNowSec(nextNow);
-                    const res = await callPost("/api/decay", {
-                      now: nextNow,
-                      only_project: onlyProject || null,
-                      only_session: onlySession || null,
-                    }, `快进 +${d}d 并执行 run_decay`);
-                    if (res) setDecayResult(res);
-                  },
-                }, `快进 +${d}d 并衰减`)
+                  id: "decay-preview-" + days,
+                  className: days ? "btn-sm" : "btn-primary",
+                  disabled: busy || Boolean(filterError),
+                  onClick: () => previewDecay(days),
+                }, days ? "预演 +" + days + " 天" : "预演当前时钟")
               )
             ),
-            decayResult
-              ? h("div", {},
-                  h("strong", {}, `本次衰减产生动作数：${decayResult.count} 项（已幂等记入 retention_jobs）`),
-                  h("pre", { className: "json-view" }, JSON.stringify(decayResult.actions, null, 2))
-                )
-              : null
+            plan ? h("div", { className: "step-box", role: "status", id: "decay-plan" },
+              h("div", { className: "row" },
+                h("span", { className: "badge warn" }, "待确认 · Day " + (plan.now / BOOT.day_seconds).toFixed(1)),
+                h("strong", {}, plan.memory_count + " 条记忆 · " + plan.action_count + " 项操作 · 隐藏 " + plan.point_count + " 个观测点")
+              ),
+              h("p", { className: "muted" },
+                "确认后将处理 " + plan.stage_count + " 个到期阶段。删除的字段和摘要无法从此处恢复。" +
+                (plan.now !== nowSec ? "业务时钟也会推进至预演时间。" : "")
+              ),
+              plan.actions.length ? h("details", { className: "mb-2" },
+                h("summary", {}, "查看每项操作及字段名"),
+                h("pre", { className: "json-view" }, JSON.stringify(plan.actions, null, 2))
+              ) : null,
+              h("div", { className: "row" },
+                h("button", { id: "decay-apply", className: "btn-danger", disabled: busy, onClick: applyDecay }, "确认执行衰减"),
+                h("button", { disabled: busy, onClick: () => setDecayResult(null) }, "取消")
+              )
+            ) : null
           )
         : null,
 

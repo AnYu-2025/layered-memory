@@ -339,23 +339,28 @@ def cmd_forget(ns: argparse.Namespace) -> int:
 
 
 def cmd_decay(ns: argparse.Namespace) -> int:
-    actions = _service(ns).run_decay(
-        _access(ns),
-        now=ns.now,
-        project=getattr(ns, "only_project", None),
-        session=getattr(ns, "only_session", None),
-    )
-    _print({
-        "actions": [
-            {
-                "memory_id": memory_id,
-                "action": action,
-                "target": target,
-                "key": key,
-            }
-            for memory_id, action, target, key in actions
-        ]
-    })
+    if ns.expect_plan is not None and ns.now is None:
+        raise ValueError("--expect-plan requires the preview time (--now before decay)")
+    access = _access(ns)
+    if ns.dry_run or ns.expect_plan is not None:
+        # Guarded operations must never initialize or migrate an unrelated path.
+        reader = MemoryService(ns.db, read_only=True)
+    if ns.dry_run:
+        result = reader.preview_decay(
+            access, now=ns.now, project=ns.only_project, session=ns.only_session,
+        )
+        result["dry_run"] = True
+    else:
+        actions = _service(ns).run_decay(
+            access, now=ns.now, project=ns.only_project, session=ns.only_session,
+            expected_plan_id=ns.expect_plan,
+        )
+        result = {"actions": actions}
+    result["actions"] = [
+        {"memory_id": mid, "action": action, "target": target, "key": key}
+        for mid, action, target, key in result["actions"]
+    ]
+    _print(result)
     return 0
 
 
@@ -1120,6 +1125,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--only-session",
         default=None,
         help="Opt-in: only this session (requires --only-project)",
+    )
+    decay_mode = decay.add_mutually_exclusive_group()
+    decay_mode.add_argument(
+        "--dry-run", action="store_true",
+        help="Preview actions without writing, returning a plan_id and the time used",
+    )
+    decay_mode.add_argument(
+        "--expect-plan", metavar="PLAN_ID",
+        help="Apply only if the plan is unchanged. Repeat the preview's --now and scope filters.",
     )
     decay.set_defaults(func=cmd_decay)
 

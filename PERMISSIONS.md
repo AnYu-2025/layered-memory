@@ -21,7 +21,9 @@
 | `attest` / `attest` | `memory:evidence` **且** `memory:attest` + 摘要 `permission`（若有） | 无权读摘要则作证失败（返回 false） |
 | `record_adoption` / `adopt` | `memory:write` | |
 | `forget_memory` / `forget` | `memory:forget`（`--erase-text` 另需 `conversation:erase`） | 默认隐藏/tombstone、**保留**文案；`--erase-text` 同步清空 question/answer |
-| `run_decay` / `decay` | `memory:decay_owner` | 默认 owner 全局；可选 `--only-project` / `--only-session`（不含 user scope；session 需 project）；旧名 `memory:decay` 无效 |
+| `preview_decay` / `decay --dry-run` | `memory:decay_owner` | 范围与执行一致。可见记忆 ID、动作与字段键，不返回字段值或摘要 |
+| `run_decay` / `decay` | `memory:decay_owner` | 默认 owner 全局。可选 `--only-project` 和 `--only-session` 排除 user scope。会话筛选需要项目。计划 ID 不授予权限 |
+| `layered-memory-backup` | 受信任的本地文件操作者 | 原始 SQLite 文件级操作，包含所有 owner 及旁路库，忽略业务权限和可见性。仅 CLI / Python，未开放 Web 路由 |
 | `audit` | （只读打开 SQLite） | **owner 级 raw**：只按 `--owner` 过滤，绕过 `--perm`/scope；可见 hidden 文案与 forgotten 行；不写库、不发票 |
 | `get_memory` | （无专门读权限；靠作用域 + 摘要 permission） | 按 id 取 summary-live `Hit`（level=`ID`）；export 对 live 摘要走此路径 |
 | `export` | search / `get_memory` / `memory:read_pinned`；`--all-owner` raw-audit 只发现 id | 非 summary-live 且无永久字段 → `not_visible_via_public_api`；字段值仍走公开 API |

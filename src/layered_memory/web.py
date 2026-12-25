@@ -203,6 +203,40 @@ def _opt_str(val: Any) -> str | None:
     return s if s else None
 
 
+def _decay_request(
+    service: MemoryService,
+    access: Access,
+    payload: dict[str, Any],
+    *,
+    now: float,
+    current_clock: float,
+    project: str | None,
+    session: str | None = None,
+) -> dict[str, Any]:
+    """Preview or apply a plan with identical guards in both local consoles."""
+    dry_run = payload.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        raise ValueError("dry_run must be a boolean")
+    expected = payload.get("expected_plan_id")
+    if "expected_plan_id" in payload:
+        if not isinstance(expected, str) or not expected.strip():
+            raise ValueError("expected_plan_id must be a non-empty string")
+        if dry_run:
+            raise ValueError("expected_plan_id is only valid when applying a plan")
+    if "expected_clock" in payload and _opt_float(payload["expected_clock"]) != current_clock:
+        raise ValueError("The server clock has changed. Refresh and preview again.")
+
+    if dry_run:
+        result = service.preview_decay(access, now=now, project=project, session=session)
+    else:
+        actions = service.run_decay(
+            access, now=now, project=project, session=session, expected_plan_id=expected,
+        )
+        result = {"now": now, "project": project, "session": session,
+                  "actions": actions, "action_count": len(actions)}
+    return {**result, "dry_run": dry_run}
+
+
 class MemoryWebApp:
     """Thread-safe local application controller wrapping a single MemoryService."""
 
@@ -473,6 +507,31 @@ class MemoryWebApp:
                 return self.run_scenarios(scenario_id, target=target)
 
             access, dropped = self.resolve_access(payload)
+            if path == "/api/decay":
+                at = _opt_float(payload.get("now"))
+                decay = _decay_request(
+                    self.service, access, payload,
+                    now=self.current_now if at is None else at,
+                    current_clock=self.current_now,
+                    # Preserve blank or malformed filters so the service rejects
+                    # them instead of silently expanding the scope of a write.
+                    project=payload.get("only_project"),
+                    session=payload.get("only_session"),
+                )
+                # A future preview must not move the shared clock. Preserve the
+                # console's original clock semantics only on successful writes.
+                if not decay["dry_run"]:
+                    self.current_now = decay["now"]
+                return {
+                    "ok": True,
+                    **decay,
+                    "actions": [
+                        {"memory_id": m_id, "action": act, "target": tgt, "key": k}
+                        for m_id, act, tgt, k in decay["actions"]
+                    ],
+                    "count": decay["action_count"],
+                }
+
             now_val = self._resolve_now(payload)
 
             if path == "/api/record":
@@ -686,21 +745,6 @@ class MemoryWebApp:
             if path == "/api/erase-point":
                 ok = self.service.erase_point_text(access, int(payload["point_id"]), now=now_val)
                 return {"ok": True, "erased": ok}
-
-            if path == "/api/decay":
-                only_proj = _opt_str(payload.get("only_project"))
-                only_sess = _opt_str(payload.get("only_session"))
-                actions = self.service.run_decay(
-                    access, now=now_val, project=only_proj, session=only_sess
-                )
-                return {
-                    "ok": True,
-                    "actions": [
-                        {"memory_id": m_id, "action": act, "target": tgt, "key": k}
-                        for m_id, act, tgt, k in actions
-                    ],
-                    "count": len(actions),
-                }
 
             if path == "/api/audit":
                 mid_opt = _opt_str(payload.get("memory_id"))

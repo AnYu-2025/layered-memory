@@ -76,7 +76,7 @@
 | `memory:confirm` | 确认摘要或字段为永久；修正**已永久**的摘要或字段时也要此权限 |
 | `memory:read_pinned` | 发详情票、读永久字段目录/值；摘要已不活跃时修正永久字段还要再持有此权限 |
 | `memory:forget` | `forget_memory`（作用域匹配即可；`erase_text=True` 另需 `conversation:erase`） |
-| `memory:decay_owner` | `run_decay`。对**该 owner 名下全部记忆**执行衰减，不限当前 project/session。旧权限名 `memory:decay` **不能**代替 |
+| `memory:decay_owner` | `preview_decay` 和 `run_decay`。默认对**该 owner 名下全部记忆**预演或执行衰减，不限当前 project/session。旧权限名 `memory:decay` **不能**代替 |
 | `memory:evidence` **且** `memory:attest` | `attest`，两者缺一不可 |
 
 权限传播：
@@ -126,6 +126,16 @@
 ## 4. 衰减（decay）
 
 调用：`run_decay`，权限 `memory:decay_owner`；默认作用范围为该 owner 所有未遗忘记忆。0.4.2 可选 `project=` / `session=` 过滤（不含 user scope；session 须带 project）。
+
+### 预演与提交
+
+`preview_decay` 与 `run_decay` 共享同一个阶段计算器和权限检查。预演在读事务中按固定顺序读取版本、时钟、过期时间、字段键、深度及永久标志，不读取正文。用 `MemoryService(path, read_only=True)` 可阻止初始化、迁移和写事务。CLI 预演要求已有的 v4 数据库。
+
+计划 ID 绑定 owner、时间、筛选范围、待处理记忆的版本、动作和阶段，包括没有删除动作的到期阶段。对于将遗忘的记忆，计划同时记录关联和采纳的观测点 ID、隐藏状态及证据数量的摘要。仅修改其他范围的数据不影响计划。
+
+传入 `expected_plan_id` 时，执行器在 `BEGIN IMMEDIATE` 取得写锁后重算，匹配后应用同一批结果。若已在 `atomic()` 块内，则使用已有写事务。失配抛出 `ValueError`，不写入阶段或删除数据。未传计划时保持原先直接执行的语义。调用示例见[维护手册](docs/OPERATIONS.md)。
+
+### 执行顺序
 
 先处理绝对过期：
 

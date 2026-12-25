@@ -37,6 +37,7 @@ from layered_memory.web import (
     DEFAULT_REQUEST_TIMEOUT_SEC,
     LOOPBACK_HOSTS,
     _DIGITS_RE,
+    _decay_request,
     _normalize_host_label,
     _parse_host_header,
     _verify_operator_token,
@@ -617,14 +618,20 @@ class StudyWebApp:
                 }
 
             if path == "/api/study/decay":
-                only_proj = acc.project if payload.get("scoped", True) else None
-                acts = self.svc.run_decay(acc, now=eff_now, project=only_proj)
+                scoped = _req_bool(payload.get("scoped", True), "scoped")
+                # Never widen an empty course filter into owner-wide decay.
+                if scoped and (not acc.project or (course is not None and not isinstance(course, str))):
+                    raise ValueError("Scoped decay requires a non-empty course")
+                only_proj = acc.project if scoped else None
+                result = _decay_request(
+                    self.svc, acc, payload, now=eff_now, current_clock=self.current_now, project=only_proj,
+                )
                 return {
                     "ok": True,
                     "result": {
+                        **result,
                         "scoped_project": only_proj,
-                        "action_count": len(acts),
-                        "actions": [list(a) for a in acts],
+                        "actions": [list(a) for a in result["actions"]],
                     },
                 }
 

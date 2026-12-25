@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import secrets
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
+from typing import NamedTuple
 from uuid import uuid4
 
 
@@ -262,9 +264,17 @@ class Ticket:
     deadline: float
 
 
+class _DecayChange(NamedTuple):
+    memory_id: str
+    version: int
+    stages: tuple[int, ...]
+    actions: tuple[tuple[str, str, str, str | None], ...]
+    bumps: int
+
+
 class MemoryService:
     def __init__(
-        self, path, *, short_seconds=0.04, points_per_second=250, short_cap=24
+        self, path, *, short_seconds=0.04, points_per_second=250, short_cap=24, read_only: bool = False
     ) -> None:
         self.path = str(Path(path).resolve()) if str(path) not in ("", ":memory:") else ""
         if not self.path:
@@ -280,14 +290,18 @@ class MemoryService:
         self._bound_db: sqlite3.Connection | None = None
         self._closed = False
 
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._transaction(write=True) as db:
+        self._read_only = read_only
+        if not read_only:
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        with self._transaction(write=not read_only) as db:
             identity = tuple(
                 db.execute(f"PRAGMA {name}").fetchone()[0]
                 for name in ("application_id", "user_version")
             )
             if identity == (APP_ID, SCHEMA_VERSION):
                 return
+            if read_only:
+                raise ValueError(f"read-only mode requires an existing schema v{SCHEMA_VERSION} database")
             if identity == (APP_ID, 3):
                 db.execute(
                     """ALTER TABLE memories
@@ -349,7 +363,10 @@ class MemoryService:
                 db.execute("RELEASE memory_call")
             return
 
-        db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
+        if self._read_only and write:
+            raise PermissionError("read-only service cannot write to the database")
+        target = Path(self.path).as_uri() + "?mode=ro" if self._read_only else self.path
+        db = sqlite3.connect(target, uri=self._read_only, isolation_level=None, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA foreign_keys = ON")
@@ -1221,184 +1238,197 @@ class MemoryService:
             hits, constraints = self._search(db, access, query, at, limit)
             return Search(self._short_ids(db, access, query, at), hits, constraints)
 
-    def run_decay(self, access, *, now=None, project=None, session=None):
-        """Run retention for the owner.
-
-        Default (project=session=None) processes every non-forgotten memory
-        of ``access.owner``. Optional ``project`` / ``session`` filters are
-        opt-in and never include user-scoped memories:
-        - project only: project-scope with that ref, or session-scope with
-          ``session_project`` equal to project;
-        - project+session: only that session-scoped memory group.
-        ``session`` without ``project`` raises ValueError.
-        """
+    def _decay_scope(self, access, project, session):
         self._require(access, "memory:decay_owner")
         if session is not None and project is None:
             raise ValueError("session filter requires project")
-        if project is not None:
-            project = clean(project, "project", 256)
+        return optional_text(project, "project"), optional_text(session, "session")
+
+    def _decay_changes(self, db, owner, at, project, session) -> Iterator[_DecayChange]:
+        """Read just the retention metadata and simulate each stage in order."""
+        sql = """SELECT id, version, started, permanent, expires, summary IS NOT NULL AS has_summary
+                 FROM memories WHERE owner = ? AND forgotten = 0"""
+        args = [owner]
         if session is not None:
-            session = clean(session, "session", 256)
-        at = stamp(now)
-        actions = []
-        stages = (30, 45, 60, 75, 90)
-        with self._transaction(write=True) as db:
-            rows = db.execute(
-                "SELECT * FROM memories WHERE owner = ? AND forgotten = 0",
-                (access.owner,),
-            ).fetchall()
-            for m in rows:
-                if project is not None:
-                    if session is not None:
-                        if not (
-                            m["scope"] == "session"
-                            and m["scope_ref"] == session
-                            and m["session_project"] == project
-                        ):
-                            continue
-                    elif not (
-                        (m["scope"] == "project" and m["scope_ref"] == project)
-                        or (m["scope"] == "session" and m["session_project"] == project)
-                    ):
-                        continue
-                mid = m["id"]
-                if m["expires"] is not None and m["expires"] <= at:
-                    current_summary = db.execute(
-                        "SELECT summary FROM memories WHERE id = ?",
-                        (mid,),
-                    ).fetchone()
-                    if current_summary is not None and current_summary["summary"] is not None:
-                        db.execute(
-                            "UPDATE memories SET summary = NULL WHERE id = ?",
-                            (mid,),
-                        )
-                        db.execute(
-                            "UPDATE memories SET version = version + 1, revision = revision + 1 WHERE id = ?",
-                            (mid,),
-                        )
-                        actions.append((mid, "expire", "summary", None))
-                changed = False
-                expired_fields = db.execute(
-                    """SELECT key FROM fields
-                       WHERE memory_id = ? AND deleted IS NULL
-                         AND expires IS NOT NULL AND expires <= ?""",
-                    (mid, at),
-                ).fetchall()
-                for field in expired_fields:
-                    db.execute(
-                        """UPDATE fields SET value = NULL, deleted = ?
-                           WHERE memory_id = ? AND key = ? AND deleted IS NULL""",
-                        (at, mid, field["key"]),
-                    )
+            sql += " AND scope = 'session' AND scope_ref = ? AND session_project = ?"
+            args.extend((session, project))
+        elif project is not None:
+            sql += """ AND ((scope = 'project' AND scope_ref = ?)
+                         OR (scope = 'session' AND session_project = ?))"""
+            args.extend((project, project))
+        sql += " ORDER BY scope, scope_ref, session_project, rowid"
+
+        for memory in db.execute(sql, args):
+            mid = memory["id"]
+            start = self._retention_start(memory)
+            stages: tuple[int, ...] = ()
+            if at >= start + 30 * DAY:
+                done = {r[0] for r in db.execute(
+                    "SELECT stage FROM retention_jobs WHERE memory_id = ?", (mid,)
+                )}
+                stages = tuple(
+                    stage for stage in (30, 45, 60, 75, 90)
+                    if stage not in done and at >= start + stage * DAY
+                )
+
+            actions: list[tuple[str, str, str, str | None]] = []
+            bumps = 0
+            has_summary = memory["has_summary"]
+            if has_summary and memory["expires"] is not None and memory["expires"] <= at:
+                actions.append((mid, "expire", "summary", None))
+                has_summary = False
+                bumps += 1
+
+            # Expirations precede the age-based stages. The day-60 denominator
+            # includes all non-permanent fields, even ones already deleted.
+            total = 0
+            pinned = False
+            remaining = []
+            expired = False
+            for field in db.execute(
+                """SELECT key, depth, permanent, expires, deleted
+                   FROM fields WHERE memory_id = ? ORDER BY key""", (mid,)
+            ):
+                if not field["permanent"]:
+                    total += 1
+                if field["deleted"] is not None:
+                    continue
+                if field["expires"] is not None and field["expires"] <= at:
                     actions.append((mid, "expire", "field", field["key"]))
-                    changed = True
-                if changed:
-                    db.execute(
-                        "UPDATE memories SET version = version + 1, revision = revision + 1 WHERE id = ?",
-                        (mid,),
-                    )
+                    expired = True
+                elif field["permanent"]:
+                    pinned = True
+                else:
+                    remaining.append((-field["depth"], field["key"]))
+            if expired:
+                bumps += 1
 
-                for stage in stages:
-                    if at < self._retention_start(m) + stage * DAY:
-                        continue
-                    if db.execute(
-                        "SELECT 1 FROM retention_jobs WHERE memory_id = ? AND stage = ?",
-                        (mid, stage),
-                    ).fetchone():
-                        continue
-                    stage_changed = False
-                    if stage in (30, 45):
-                        field = db.execute(
-                            """SELECT key FROM fields
-                               WHERE memory_id = ? AND permanent = 0
-                                 AND deleted IS NULL
-                               ORDER BY depth DESC, key LIMIT 1""",
-                            (mid,),
-                        ).fetchone()
-                        if field is not None:
-                            db.execute(
-                                """UPDATE fields SET value = NULL, deleted = ?
-                                   WHERE memory_id = ? AND key = ? AND deleted IS NULL""",
-                                (at, mid, field["key"]),
-                            )
-                            actions.append((mid, "delete", "field", field["key"]))
-                            stage_changed = True
-                    elif stage == 60:
-                        initial = db.execute(
-                            "SELECT COUNT(*) FROM fields WHERE memory_id = ? AND permanent = 0",
-                            (mid,),
-                        ).fetchone()[0]
-                        deleted = db.execute(
-                            """SELECT COUNT(*) FROM fields
-                               WHERE memory_id = ? AND permanent = 0
-                                 AND deleted IS NOT NULL""",
-                            (mid,),
-                        ).fetchone()[0]
-                        target = math.ceil(initial * 0.75)
-                        while deleted < target:
-                            field = db.execute(
-                                """SELECT key FROM fields
-                                   WHERE memory_id = ? AND permanent = 0
-                                     AND deleted IS NULL
-                                   ORDER BY depth DESC, key LIMIT 1""",
-                                (mid,),
-                            ).fetchone()
-                            if field is None:
-                                break
-                            db.execute(
-                                """UPDATE fields SET value = NULL, deleted = ?
-                                   WHERE memory_id = ? AND key = ? AND deleted IS NULL""",
-                                (at, mid, field["key"]),
-                            )
-                            actions.append((mid, "partial", "field", field["key"]))
-                            deleted += 1
-                            stage_changed = True
-                    elif stage == 75:
-                        fields = db.execute(
-                            """SELECT key FROM fields
-                               WHERE memory_id = ? AND permanent = 0
-                                 AND deleted IS NULL""",
-                            (mid,),
-                        ).fetchall()
-                        for field in fields:
-                            db.execute(
-                                """UPDATE fields SET value = NULL, deleted = ?
-                                   WHERE memory_id = ? AND key = ? AND deleted IS NULL""",
-                                (at, mid, field["key"]),
-                            )
-                            actions.append((mid, "details", "field", field["key"]))
-                            stage_changed = True
-                    elif stage == 90 and not m["permanent"]:
-                        db.execute(
-                            "UPDATE memories SET summary = NULL WHERE id = ?",
-                            (mid,),
-                        )
+            # Stage 30/45/60 take deepest first with ties broken by key.
+            # Stage 75 historically returns all remaining keys in key order.
+            remaining.sort()
+            for stage in stages:
+                if stage == 90:
+                    if not memory["permanent"]:
                         actions.append((mid, "external", "summary", None))
-                        stage_changed = True
-                    if stage_changed:
-                        db.execute(
-                            "UPDATE memories SET version = version + 1, revision = revision + 1 WHERE id = ?",
-                            (mid,),
-                        )
-                    db.execute(
-                        """INSERT OR IGNORE INTO retention_jobs
-                           (memory_id, stage, executed) VALUES (?, ?, ?)""",
-                        (mid, stage, at),
-                    )
+                        has_summary = False
+                        bumps += 1
+                    continue
+                if stage in (30, 45):
+                    action, count = "delete", 1
+                elif stage == 60:
+                    # Keep at most floor(total / 4) non-permanent fields.
+                    action, count = "partial", max(0, len(remaining) - total // 4)
+                else:
+                    remaining.sort(key=lambda item: item[1])
+                    action, count = "details", len(remaining)
+                if count and remaining:
+                    actions.extend((mid, action, "field", key) for _, key in remaining[:count])
+                    del remaining[:count]
+                    bumps += 1
 
-                # A pinned summary or field can expire long after the last stage.
-                # Recheck even when a previous run already completed all jobs.
-                if at >= self._retention_start(m) + 90 * DAY:
-                    empty = db.execute(
-                        """SELECT 1 FROM memories m
-                           WHERE m.id = ? AND m.summary IS NULL
-                             AND NOT EXISTS (
-                                 SELECT 1 FROM fields f
-                                 WHERE f.memory_id = m.id AND f.deleted IS NULL
-                             )""",
-                        (mid,),
-                    ).fetchone()
-                    if empty is not None:
-                        self._forget(db, mid, at)
-                        actions.append((mid, "forget", "memory", None))
-        return tuple(actions)
+            # Final pinned content can expire after the day-90 job is complete.
+            if at >= start + 90 * DAY and not has_summary and not pinned and not remaining:
+                actions.append((mid, "forget", "memory", None))
+            if stages or actions:
+                yield _DecayChange(mid, memory["version"], stages, tuple(actions), bumps)
+
+    @staticmethod
+    def _decay_report(db, owner, at, project, session, changes):
+        # Include silent jobs and the original version in the fingerprint.
+        # An edit can change what will be deleted without changing any key.
+        digest = hashlib.sha256()
+
+        def include(row):
+            digest.update(json.dumps(row, separators=(",", ":")).encode("ascii"))
+            digest.update(b"\n")
+
+        include(("decay-v1", owner, at, project, session))
+        visible_points = set()
+        actions = []
+        memory_count = 0
+        stage_count = 0
+        for change in changes:
+            include(change)
+            stage_count += len(change.stages)
+            if not change.actions:
+                continue
+            memory_count += 1
+            actions.extend(change.actions)
+            if change.actions[-1][1] != "forget":
+                continue
+            # Linking or adopting a point does not bump the memory version.
+            # The same point can be affected by more than one forgotten memory.
+            mid = change.memory_id
+            for point_id, hidden in db.execute(
+                """SELECT id, hidden FROM points WHERE id IN (
+                       SELECT point_id FROM membership WHERE memory_id = ?
+                       UNION SELECT point_id FROM adopted WHERE memory_id = ?
+                   ) ORDER BY id""", (mid, mid)
+            ):
+                include(("point", point_id, hidden))
+                if not hidden:
+                    visible_points.add(point_id)
+            # Evidence is append-only until forgotten, also without a version bump.
+            count = db.execute(
+                "SELECT COUNT(*) FROM attestations WHERE memory_id = ?", (mid,)
+            ).fetchone()[0]
+            include(("evidence", count))
+        return {
+            "now": at, "project": project, "session": session,
+            "actions": tuple(actions), "action_count": len(actions),
+            "memory_count": memory_count, "point_count": len(visible_points),
+            "stage_count": stage_count,
+            "plan_id": digest.hexdigest(),
+        }
+
+    def preview_decay(self, access, *, now=None, project=None, session=None) -> dict:
+        """Preview the exact retention actions in a read-only snapshot.
+
+        Use the returned now, project, session and plan_id to guard run_decay.
+        Only stage_count includes silent stages. point_count excludes hidden points.
+        """
+        project, session = self._decay_scope(access, project, session)
+        at = stamp(now)
+        with self._transaction() as db:
+            changes = self._decay_changes(db, access.owner, at, project, session)
+            return self._decay_report(db, access.owner, at, project, session, changes)
+
+    def run_decay(
+        self, access, *, now=None, project=None, session=None, expected_plan_id=None
+    ):
+        """Apply retention to an owner, optionally checking a preview under the write lock.
+
+        Without filters all scopes are eligible. A project filter includes its
+        project and session memories. Adding session restricts the operation
+        to just that session in the specified project.
+        """
+        project, session = self._decay_scope(access, project, session)
+        at = stamp(now)
+        with self._transaction(write=True) as db:
+            changes = tuple(self._decay_changes(db, access.owner, at, project, session))
+            if expected_plan_id is not None:
+                report = self._decay_report(db, access.owner, at, project, session, changes)
+                if report["plan_id"] != expected_plan_id:
+                    raise ValueError("decay plan changed or invalid; preview again before applying")
+            for mid, _, stages, actions, bumps in changes:
+                db.executemany(
+                    "INSERT INTO retention_jobs(memory_id, stage, executed) VALUES (?, ?, ?)",
+                    ((mid, stage, at) for stage in stages),
+                )
+                if not actions:
+                    continue
+                db.executemany(
+                    """UPDATE fields SET value = NULL, deleted = ?
+                       WHERE memory_id = ? AND key = ? AND deleted IS NULL""",
+                    ((at, mid, key) for _, _, target, key in actions if target == "field"),
+                )
+                if any(target == "summary" for _, _, target, _ in actions):
+                    db.execute("UPDATE memories SET summary = NULL WHERE id = ?", (mid,))
+                if bumps:
+                    db.execute(
+                        "UPDATE memories SET version = version + ?, revision = revision + ? WHERE id = ?",
+                        (bumps, bumps, mid),
+                    )
+                if actions[-1][1] == "forget":
+                    self._forget(db, mid, at)
+        return tuple(action for change in changes for action in change.actions)

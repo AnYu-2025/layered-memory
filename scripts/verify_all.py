@@ -86,6 +86,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
     required = [
         root / "src" / "layered_memory" / "__init__.py",
         root / "src" / "layered_memory" / "__main__.py",
+        root / "src" / "layered_memory" / "backup.py",
         root / "src" / "layered_memory" / "batch.py",
         root / "src" / "layered_memory" / "cli.py",
         root / "examples" / "api_optin_042.py",
@@ -189,7 +190,7 @@ def check_secret_hygiene(root: Path = ROOT) -> None:
                 (fname.startswith("qwen") and fname.endswith(("-out.txt", "-err.txt")))
             ):
                 continue
-            if fname in {".env", "credentials.json"} or fname.endswith((".db", ".pem", ".key")):
+            if fname in {".env", "credentials.json"} or fname.lower().endswith((".db", ".lmb", ".pem", ".key")):
                 raise RuntimeError(f"Unexpected sensitive or database file in tree: {rel_dir / fname}")
             fpath = Path(dirpath) / fname
             if fpath.suffix.lower() in {".zip", ".whl", ".gz", ".png", ".jpg", ".pyc"}:
@@ -393,6 +394,43 @@ def assert_safe_scratch_dir(
     return resolved
 
 
+def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
+    """Exercise the two installed console scripts outside the checkout."""
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["PYTHONUTF8"] = "1"
+    cli = _venv_bin(venv_dir, "layered-memory")
+    backup = _venv_bin(venv_dir, "layered-memory-backup")
+
+    def run(executable: Path, *args: str) -> dict:
+        output = subprocess.check_output(
+            [str(executable), *args], cwd=scratch, env=env, text=True, encoding="utf-8",
+        )
+        return json.loads(output)
+
+    base = ["--owner", "u", "--session", "s"]
+    seeded = run(
+        cli, *base, "--db", "source.db", "--now", "0", "record",
+        "--question", "q", "--answer", "a", "--source-key", "example", "--summary", "snapshot",
+    )
+    mid = seeded["admission"]["memory_id"]
+    created = run(backup, "create", "--db", "source.db", "-o", "backup.lmb")
+    checked = run(backup, "verify", "backup.lmb")
+    restored = run(backup, "restore", "backup.lmb", "--to", "restored")
+    if created["files"] != checked["files"] or restored["files"] != checked["files"]:
+        raise RuntimeError("Installed backup commands returned inconsistent manifests")
+
+    base.extend(["--db", str(Path("restored") / "memory.db")])
+    decay = [*base, "--now", str(90 * 86400), "decay"]
+    preview = run(cli, *decay, "--dry-run")
+    hits = run(cli, *base, "--now", "1", "search", "snapshot")["hits"]
+    if len(hits) != 1 or hits[0]["memory_id"] != mid or hits[0]["summary"] != "snapshot":
+        raise RuntimeError("Restored memory missing or changed after decay preview")
+    applied = run(cli, *decay, "--expect-plan", preview["plan_id"])
+    if not preview["actions"] or applied["actions"] != preview["actions"]:
+        raise RuntimeError("Installed guarded decay did not apply the previewed actions")
+
+
 def check_packaging(
     root: Path = ROOT,
     *,
@@ -457,8 +495,10 @@ def check_packaging(
                 ".github/workflows/ci.yml",
                 "scripts/baseline_hashes.sh",
                 "scripts/verify_all.py",
+                "docs/OPERATIONS.md",
                 "examples/api_optin_042.py",
                 "src/layered_memory/py.typed",
+                "src/layered_memory/backup.py",
             ):
                 if not any(m.endswith(f"/{required_item}") for m in members):
                     raise RuntimeError(f"sdist missing {required_item}")
@@ -528,7 +568,8 @@ def check_packaging(
         if smoke_out != "PACKAGING SMOKE OK":
             raise RuntimeError(f"Unexpected smoke output: {smoke_out}")
 
-        print(f"  wheel={wheel_path.name} + sdist + isolated CLI/API smoke OK")
+        _check_installed_backup(venv_dir, wheel_dir)
+        print(f"  wheel={wheel_path.name} + sdist + isolated CLI/API, backup & guarded decay smoke OK")
     finally:
         shutil.rmtree(wheel_dir, ignore_errors=True)
         shutil.rmtree(venv_dir, ignore_errors=True)

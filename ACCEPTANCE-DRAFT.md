@@ -8,7 +8,7 @@
 | --- | --- |
 | 本地树（**验收真源**） | `/workspace/layered-memory` |
 | 用户原件 | `upstream/`（勿删） |
-| 实现 | `src/layered_memory/service.py` — **已相对 upstream 分歧**（0.4.1 脚枪修复 + 0.4.2 可选 API）；upstream SHA `9be6b577…`，service SHA `6acebc1f…` |
+| 实现 | `src/layered_memory/service.py` — **已相对 upstream 分歧**（0.4.1 脚枪修复 + 0.4.2 可选 API）；upstream SHA `9be6b577…`，service SHA `6a697e8e…` |
 | 包装 | `pyproject.toml`、`src/layered_memory/`（`cli.py`、`batch.py`、`py.typed`） |
 | 设计 / 审查 / 权限 / 索引 / 原理 | `DESIGN.md`、`REVIEW-QWEN.md`、`PERMISSIONS.md`、`REVIEW-INDEX.md`、`docs/PRINCIPLES.md` |
 | 变更摘要 | `CHANGELOG.md` |
@@ -26,7 +26,7 @@
 sha256sum upstream/layered_memory.py src/layered_memory/service.py
 # 期望：
 # 9be6b577160eea93c81e575ce1316dbec7a9be92204cb9890b40a9eb8ac306bb  upstream/...
-# 6acebc1f58161e192c2653f089f18963a6d6b27a00ef5a541126660d7924c3c4  src/.../service.py
+# 6a697e8eaefd74a4b5f65fd12d635cff7ea938aba82da097b5e4965d6d6644b8  src/.../service.py
 bash scripts/check_morning.sh
 ```
 
@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**295 tests, 0 failures, 0 errors**（本轮新增 46 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**333 tests, 0 failures, 0 errors**（本轮新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -76,6 +76,10 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 7 | `tests/test_retention_tickets.py`（末阶段后到期、票据回收、并发签发与权限） |
 | 10 | `tests/test_study_revision.py`（版本化自测、要点更新、并发计数、旧旁路库迁移与录入失败回滚） |
 | 3 | `tests/test_study_transfer.py`（逐卡筛选、过期字段和接力导出的读取范围） |
+| 17 | `tests/test_backup.py`（双库备份、并发快照、校验、隔离恢复与路径保护） |
+| 10 | `tests/test_decay_preview.py`（衰减计划、影响计数、范围、事务和只读打开） |
+| 6 | `tests/test_decay_web.py`（双控制台预演、权限、时钟和过期计划） |
+| 5 | `tests/test_maintenance_cli.py`（备份恢复与按计划执行的 CLI 验收） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -155,7 +159,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **295 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **333 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

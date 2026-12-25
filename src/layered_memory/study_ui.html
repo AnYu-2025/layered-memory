@@ -1399,8 +1399,10 @@
           <button class="btn secondary sm" data-action="clock-adv" data-days="1">推进 +1 天</button>
           <button class="btn secondary sm" data-action="clock-adv" data-days="30">推进 +30 天</button>
           <button class="btn secondary sm" data-action="clock-adv" data-days="90">推进 +90 天</button>
-          <button class="btn warn sm" data-action="run-decay">执行当前课程衰减（run_decay）</button>
+          <button class="btn sm" id="study-decay-preview">预演当前课程衰减</button>
         </div>
+        <p class="note-sub">仅检查课程 <strong>${esc(s.active_course)}</strong> 及其课次。预演不会写入更改。</p>
+        <div id="study-decay-plan" role="status" hidden></div>
         <div class="table-wrap" style="margin-top:12px;">
           <table>
             <thead><tr><th>键</th><th>作用域</th><th>摄入年龄</th><th>下一节点（预测）</th><th>非永久字段</th><th>状态</th></tr></thead>
@@ -1742,8 +1744,69 @@
     bindViewEvents();
   }
 
+  // Tie confirmation to the current view. Navigating away or refreshing
+  // destroys its DOM and pending plan, without rebuilding other ledger forms.
+  function bindDecayPreview(s) {
+    const preview = document.getElementById("study-decay-preview");
+    const box = document.getElementById("study-decay-plan");
+    if (!preview || !box) return;
+    const course = s.active_course;
+    const current = () => box.isConnected && StudyStore.course === course && StudyStore.state === s;
+    const params = { scoped: true, course, now: s.server_clock_now, expected_clock: s.server_clock_now };
+    const dismiss = () => { box.hidden = true; box.replaceChildren(); };
+    const fail = (e) => {
+      dismiss();
+      showToast(e.message + " 请刷新状态并重新预演。", "error");
+    };
+
+    preview.onclick = async () => {
+      if (!current() || preview.disabled) return;
+      preview.disabled = true;
+      dismiss();
+      try {
+        const { result: plan } = await StudyApi.post("/api/study/decay", { ...params, dry_run: true });
+        if (!current() || plan.scoped_project !== course || !plan.plan_id) return;
+        const names = new Map(s.cards.map((c) => [c.memory_id, c.canonical_key]));
+        const rows = plan.actions.map(([mid, action, target, key]) => {
+          const label = target === "memory" ? "遗忘整条记忆" : target === "summary" ? "清空摘要" : "移除字段";
+          return `<li>${esc(names.get(mid) || mid)} · ${label}${key ? " " + esc(key) : ""}${action === "expire" ? "（到期）" : ""}</li>`;
+        }).join("");
+        box.className = "ticket-box";
+        box.innerHTML = `
+          <strong>${esc(course)} · ${fmtDay(plan.now)} · 待确认</strong>
+          <p>${plan.memory_count} 条记忆 · ${plan.action_count} 项操作 · 隐藏 ${plan.point_count} 个观测点</p>
+          ${rows ? `<details><summary>查看影响范围</summary>
+            <ul style="max-height:220px;overflow:auto;overflow-wrap:anywhere;padding-left:20px;">${rows}</ul></details>` : ""}
+          <p class="note-sub">确认后将处理 ${plan.stage_count} 个到期阶段。删除的字段和摘要无法从此处恢复。</p>
+          <div class="btn-row">
+            <button class="btn danger sm" id="study-decay-apply">确认执行衰减</button>
+            <button class="btn secondary sm" id="study-decay-cancel">取消</button>
+          </div>`;
+        box.hidden = false;
+        box.querySelector("#study-decay-cancel").onclick = dismiss;
+        box.querySelector("#study-decay-apply").onclick = async () => {
+          if (!current() || preview.disabled) return;
+          dismiss();
+          preview.disabled = true;
+          try {
+            const { result } = await StudyApi.post("/api/study/decay", {
+              ...params, now: plan.now, expected_plan_id: plan.plan_id,
+            });
+            if (current()) {
+              showToast(`当前课程衰减执行完成，共 ${result.action_count} 项操作`);
+              await StudyStore.refresh();
+            }
+          } catch (e) { if (current()) fail(e); }
+          finally { preview.disabled = false; }
+        };
+      } catch (e) { if (current()) fail(e); }
+      finally { preview.disabled = false; }
+    };
+  }
+
   function bindViewEvents() {
     const s = StudyStore.state;
+    bindDecayPreview(s);
 
     // View 1 partial search & filter (never wipes #ingest-raw-text or #form-capture)
     const cardSearchEl = document.getElementById("input-card-search");
@@ -2404,10 +2467,6 @@
           } else if (act === "clock-adv") {
             await StudyApi.post("/api/study/clock", { advance_days: Number(btn.getAttribute("data-days")) });
             showToast("模拟时钟已推进");
-            await StudyStore.refresh();
-          } else if (act === "run-decay") {
-            const r = await StudyApi.post("/api/study/decay", { scoped: true });
-            showToast(`当前课程衰减执行完成，共 ${r.result.action_count} 项动作`);
             await StudyStore.refresh();
           } else if (act === "forget-soft") {
             const r = await StudyApi.post("/api/study/forget", { memory_id: id, erase_text: false });

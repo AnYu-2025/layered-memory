@@ -74,7 +74,7 @@ flowchart LR
 | `memory:confirm` | 钉永久；改已永久摘要/字段 |
 | `memory:read_pinned` | 发详情票、读永久字段 |
 | `memory:forget` | 逻辑遗忘 |
-| `memory:decay_owner` | 对该 owner 执行衰减（旧名 `memory:decay` **无效**） |
+| `memory:decay_owner` | 对该 owner 预演或执行衰减（旧名 `memory:decay` **无效**） |
 | `memory:evidence` ∧ `memory:attest` | 作证（二者缺一不可） |
 
 赋权规则：给摘要或字段设置 `permission` 时，调用方必须**已持有**该字符串（不能下放自己没有的锁）。检索与持票打开详情**不**依赖单独的“read”权限：可见性由作用域 + `_summary_live`（含摘要 permission 与过期）决定；票是能力凭证。
@@ -110,7 +110,7 @@ flowchart LR
 
 ### 2.6 衰减与保留时钟
 
-`run_decay` 需要 `memory:decay_owner`。默认对该 owner **全部**未遗忘记忆执行；0.4.2 可选 `--only-project` / `--only-session`（过滤时不含 user scope；session 必须带 project）。
+`preview_decay` 和 `run_decay` 都需要 `memory:decay_owner`。默认对该 owner **全部**未遗忘记忆执行；0.4.2 可选 `--only-project` / `--only-session`（过滤时不含 user scope；session 必须带 project）。
 
 保留时钟从 **`started`（摄入）** 起算，**不是** `valid_from`。阶段边界（天）：
 
@@ -225,6 +225,7 @@ else:
 | --- | --- |
 | `upstream/layered_memory.py` | 用户交付基线（勿删） |
 | `src/layered_memory/service.py` | 现行实现（0.4.1 起相对基线分歧） |
+| `backup.py` | [受信操作者的双库备份、校验与隔离恢复](OPERATIONS.md) |
 | `cli.py` / `batch.py` | 操作者 CLI 与 JSONL 导入导出（只走公开 API） |
 | `tests/` | 原 9 项回归 + 表征 / CLI / 并发 / 压力 |
 
@@ -243,7 +244,7 @@ else:
 
 本库不以在线基准为主，而以**可复现表征测试**锁定语义。当前验证范围如下。
 
-- 单元测试 **295** 项全部通过（`unittest discover -s tests`）；
+- 单元测试 **333** 项全部通过（`unittest discover -s tests`）；
 - `bash scripts/check_morning.sh` → **MORNING CHECKS OK**（含 examples、packaging 冒烟）；
 - 公开 CI：`.github/workflows/ci.yml` → `scripts/ci.sh`（Python 3.10–3.13；不依赖 morning snapshot）；
 - 覆盖率（历史报告）：`service.py` ≈ 99%（残留主要为 decay stage-60 单线程不可达 `break`），`batch.py` / `cli.py` ≈ 100%。

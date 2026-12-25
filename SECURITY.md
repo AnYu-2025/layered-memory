@@ -15,6 +15,23 @@
 - Do not commit secrets, API keys, or production database files. `.gitignore`
   already drops `.env`, keys, and `*.db`.
 
+## Operator backups and retention
+
+`layered-memory-backup` reads complete SQLite files outside the `Access` model.
+Archives are **unencrypted** and can contain every owner's private fields, hidden
+point text, study notes, answers, logs and residual data in unused SQLite pages.
+Keep the archive and staging directories on trusted storage with restricted access.
+Backups survive later erasure. Include old copies in retention and deletion policies.
+
+Restore only trusted archives into a fresh directory. SHA-256 and integrity checks
+detect damage but cannot authenticate the sender. Pause StudyLedger writes and let
+outstanding operations finish before backup. Each database can commit separately.
+See the [operator guide](docs/OPERATIONS.md) for a recovery drill.
+
+Decay previews expose memory IDs and field keys to holders of `memory:decay_owner`.
+Protect the plan as sensitive metadata. Confirmation rechecks this permission, then
+validates the planned changes within the write transaction.
+
 ## Optional local Web console (`layered_memory.web`)
 
 The core library (`service.py`) has no built-in web or bot integration. The
