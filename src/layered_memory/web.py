@@ -52,6 +52,7 @@ from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
 from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
+from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.snapshots import (
     SnapshotError,
@@ -939,6 +940,55 @@ class MemoryWebApp:
                 return self.create_snapshot_bundle(payload)
             if path == "/api/snapshots/verify":
                 return self.verify_snapshot_bundle(payload)
+
+            if path == "/api/policy/check":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {
+                        "owner", "permissions", "db", "access", "path",
+                        "file", "input", "filename", "filepath", "policy_file",
+                    }
+                )
+                if blocked:
+                    raise ValueError(
+                        "policy check cannot override server Access or accept file paths: "
+                        + ", ".join(blocked)
+                    )
+                raw_policy = payload.get("policy")
+                if raw_policy is not None and not isinstance(raw_policy, dict):
+                    raise ValueError("policy must be a JSON object")
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                report = evaluate_policy(
+                    self.service,
+                    access,
+                    policy=raw_policy,
+                    now=at,
+                )
+                payload_out = report.to_dict()
+                json.dumps(payload_out, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **payload_out}
+
+            if path == "/api/policy/scan":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {
+                        "owner", "permissions", "db", "access", "path",
+                        "file", "input", "filename", "filepath",
+                    }
+                )
+                if blocked:
+                    raise ValueError(
+                        "policy scan cannot override server Access or accept file paths: "
+                        + ", ".join(blocked)
+                    )
+                text = payload.get("text")
+                if not isinstance(text, str):
+                    raise ValueError("text must be a string")
+                custom_rules = payload.get("custom_rules")
+                scanned = scan_payload(text, custom_rules)
+                json.dumps(scanned, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **scanned}
 
             if path == "/api/ingest":
                 blocked = sorted(

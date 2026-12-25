@@ -51,6 +51,11 @@ from layered_memory.snapshots import (
     restore_snapshot,
     verify_snapshot,
 )
+from layered_memory.policy import (
+    evaluate_policy,
+    load_policy_file,
+    scan_payload,
+)
 from layered_memory.timeline import build_digest, build_timeline
 
 
@@ -531,6 +536,94 @@ def cmd_timeline(ns: argparse.Namespace) -> int:
         if markdown and not markdown.endswith("\n"):
             sys.stdout.write("\n")
     return 0
+
+
+def _policy_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "policy_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    return ns.now
+
+
+def cmd_policy_check(ns: argparse.Namespace) -> int:
+    db_path = Path(ns.db)
+    if not db_path.is_file():
+        raise ValueError("database does not exist")
+    policy = None
+    policy_file = getattr(ns, "policy_file", None)
+    if policy_file:
+        policy = load_policy_file(policy_file)
+    fail_on = getattr(ns, "fail_on", "error") or "error"
+    if fail_on not in {"error", "warning"}:
+        raise ValueError("fail_on must be error or warning")
+    report = evaluate_policy(
+        MemoryService(db_path, read_only=True),
+        _access(ns),
+        policy=policy,
+        now=_policy_now(ns),
+    )
+    payload = report.to_dict()
+    if ns.json:
+        _print(payload)
+    else:
+        sys.stdout.write(report.summary + "\n")
+        sys.stdout.write(f"passed: {str(report.passed).lower()}\n")
+        for item in report.violations:
+            target = item.memory_id or "-"
+            scope = item.scope or "-"
+            sys.stdout.write(
+                f"{item.severity} {item.rule} memory={target} scope={scope}: {item.message}\n"
+            )
+    if fail_on == "warning":
+        return 0 if report.error_count == 0 and report.warning_count == 0 else 1
+    return 0 if report.error_count == 0 else 1
+
+
+def _read_policy_scan_input(ns: argparse.Namespace) -> str:
+    text = getattr(ns, "text", None)
+    raw_input = getattr(ns, "input", None)
+    if text is not None and raw_input is not None:
+        raise ValueError("pass --text or --input, not both")
+    if text is not None:
+        if not isinstance(text, str):
+            raise ValueError("text must be a string")
+        return text
+    if raw_input is None:
+        raise ValueError("policy scan requires --text or --input")
+    if raw_input == "-":
+        payload = sys.stdin.buffer.read(1_048_576 + 1)
+    else:
+        payload = Path(raw_input).read_bytes()
+    if len(payload) > 1_048_576:
+        raise ValueError("scan input exceeds 1048576 UTF-8 bytes")
+    if b"\x00" in payload:
+        raise ValueError("scan input contains NUL bytes")
+    try:
+        return payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("scan input is not valid UTF-8") from exc
+
+
+def cmd_policy_scan(ns: argparse.Namespace) -> int:
+    payload = scan_payload(_read_policy_scan_input(ns))
+    if ns.json:
+        _print(payload)
+    elif getattr(ns, "redact", False):
+        sys.stdout.write(payload["redacted_text"])
+        if payload["redacted_text"] and not str(payload["redacted_text"]).endswith("\n"):
+            sys.stdout.write("\n")
+    else:
+        _print({"findings": payload["findings"], "match_count": payload["match_count"]})
+    return 0
+
+
+def cmd_policy_dispatch(ns: argparse.Namespace) -> int:
+    command = getattr(ns, "policy_cmd", None)
+    if command == "check":
+        return cmd_policy_check(ns)
+    if command == "scan":
+        return cmd_policy_scan(ns)
+    raise ValueError("policy requires a subcommand: check or scan")
 
 
 def cmd_digest(ns: argparse.Namespace) -> int:
@@ -1689,6 +1782,43 @@ def build_parser() -> argparse.ArgumentParser:
     digest.add_argument("--now", dest="timeline_now", type=float, default=None)
     digest.add_argument("--json", action="store_true", help="Print DigestResult JSON")
     digest.set_defaults(func=cmd_digest)
+
+    policy = sub.add_parser(
+        "policy",
+        help=(
+            "Evaluate declarative retention quotas and scan text for leaked secrets. "
+            "Read-only; findings never echo raw secret values."
+        ),
+    )
+    policy_sub = policy.add_subparsers(dest="policy_cmd", required=True)
+    policy_check = policy_sub.add_parser(
+        "check",
+        help=(
+            "Evaluate Access-visible memories against a declarative policy. "
+            "Read-only; never prints L2 field values or raw secrets."
+        ),
+    )
+    policy_check.add_argument("--policy-file", default=None, help="JSON policy file path")
+    policy_check.add_argument(
+        "--fail-on",
+        default="error",
+        choices=("error", "warning"),
+        help="Exit non-zero when violations match this severity (default: error)",
+    )
+    policy_check.add_argument("--now", dest="policy_now", type=float, default=None)
+    policy_check.add_argument("--json", action="store_true", help="Print PolicyReport JSON")
+    policy_check.set_defaults(func=cmd_policy_dispatch)
+
+    policy_scan = policy_sub.add_parser(
+        "scan",
+        help="Pre-flight secret scanner and redactor. Findings never include raw secrets.",
+    )
+    policy_scan.add_argument("--text", default=None, help="Inline text to scan")
+    policy_scan.add_argument("--input", default=None, help="Input file path, or - for stdin")
+    policy_scan.add_argument("--redact", action="store_true", help="Print redacted text")
+    policy_scan.add_argument("--json", action="store_true", help="Print findings and redacted_text JSON")
+    policy_scan.set_defaults(func=cmd_policy_dispatch)
+    policy.set_defaults(func=cmd_policy_dispatch, policy_cmd=None)
 
     confirm = sub.add_parser(
         "confirm",

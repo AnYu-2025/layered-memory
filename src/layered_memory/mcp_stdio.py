@@ -44,6 +44,8 @@ from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.graph import MemoryGraph
 from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
+from layered_memory.policy import DEFAULT_MAX_BYTES as POLICY_MAX_BYTES
+from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.snapshots import snapshot_readiness
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.mcp_study import (
@@ -729,6 +731,28 @@ def tool_definitions() -> list[JsonDict]:
             read_only=True,
         ),
         _tool(
+            "memory_policy_check",
+            "Evaluate a declarative retention and hygiene policy over Access-visible "
+            "memories. Read-only; never returns field values or raw secrets. "
+            "Access and now are server-bound.",
+            {
+                "policy": {"type": "object"},
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_policy_scan",
+            "Scan inline text for leaked secret patterns and return findings plus "
+            "redacted_text. Read-only; findings never echo raw secret values.",
+            {
+                "text": str_prop,
+                "custom_rules": {"type": "object"},
+            },
+            ["text"],
+            read_only=True,
+        ),
+        _tool(
             "memory_pack_context",
             "Pack visible summaries into a token-budgeted prompt. Read-only; "
             "never returns field values. Access and now are server-bound.",
@@ -999,6 +1023,8 @@ class McpMemoryServer:
             "memory_export_markdown": McpMemoryServer._tool_export_markdown,
             "memory_timeline": McpMemoryServer._tool_timeline,
             "memory_digest": McpMemoryServer._tool_digest,
+            "memory_policy_check": McpMemoryServer._tool_policy_check,
+            "memory_policy_scan": McpMemoryServer._tool_policy_scan,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -2002,6 +2028,44 @@ class McpMemoryServer:
             now=self._now(),
         )
         return result.to_dict()
+
+    def _tool_policy_check(self, args: Mapping[str, Any]) -> JsonDict:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "input", "filename", "filepath", "policy_file"}
+        )
+        if blocked:
+            raise ValueError(
+                "memory_policy_check accepts an inline policy object only: "
+                + ", ".join(blocked)
+            )
+        _reject_unknown(args, frozenset({"policy"}))
+        raw_policy = args.get("policy")
+        if raw_policy is not None and not isinstance(raw_policy, dict):
+            raise ValueError("policy must be an object")
+        report = evaluate_policy(
+            self.service,
+            self.access,
+            policy=raw_policy,
+            now=self._now(),
+        )
+        return report.to_dict()
+
+    def _tool_policy_scan(self, args: Mapping[str, Any]) -> JsonDict:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "input", "filename", "filepath"}
+        )
+        if blocked:
+            raise ValueError(
+                "memory_policy_scan accepts inline text only: " + ", ".join(blocked)
+            )
+        _reject_unknown(args, frozenset({"text", "custom_rules"}))
+        text = _as_raw_str(args, "text", required=True, max_bytes=POLICY_MAX_BYTES)
+        custom_rules = args.get("custom_rules")
+        if custom_rules is not None and not isinstance(custom_rules, dict):
+            raise ValueError("custom_rules must be an object")
+        return scan_payload("" if text is None else text, custom_rules)
 
     def _tool_digest(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(
