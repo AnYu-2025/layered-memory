@@ -37,6 +37,15 @@ from layered_memory import (
     key_list,
 )
 from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.mcp_study import (
+    STUDY_WRITE_TOOLS,
+    StudyMcpBridge,
+    bind_study_access,
+    normalize_course_flag,
+    sanitize_study_payload,
+    study_resource_definitions,
+    study_tool_definitions,
+)
 
 
 SERVER_NAME = "layered-memory"
@@ -82,7 +91,19 @@ FORBIDDEN_ARG_KEYS = frozenset({
     "now",
     "perm",
     "allowed_permissions",
+    "course",
+    "course_id",
+    "reflection",
+    "reflection_permission",
 })
+
+CLIENT_CONFIG_CHOICES = (
+    "cursor",
+    "claude-desktop",
+    "qwen-code",
+    "codex",
+    "generic",
+)
 
 JsonDict = dict[str, Any]
 ToolHandler = Callable[["McpMemoryServer", Mapping[str, Any]], Any]
@@ -603,6 +624,8 @@ class ServerConfig:
     read_only: bool
     max_message_bytes: int
     now: float | None = None
+    enable_study: bool = False
+    course: str | None = None
 
 
 class StdioFramer:
@@ -747,6 +770,14 @@ class McpMemoryServer:
         self.initialized = False
         self.handshake_complete = False
         self.protocol_version = LATEST_PROTOCOL_VERSION
+        self.study_bridge: StudyMcpBridge | None = None
+        if config.enable_study:
+            self.study_bridge = StudyMcpBridge(
+                self.service,
+                config.access,
+                now=config.now,
+                course=config.course,
+            )
         self._handlers: dict[str, ToolHandler] = {
             "memory_record": McpMemoryServer._tool_record,
             "memory_search": McpMemoryServer._tool_search,
@@ -766,6 +797,9 @@ class McpMemoryServer:
             "memory_decay_preview": McpMemoryServer._tool_decay_preview,
             "memory_stats": McpMemoryServer._tool_stats,
         }
+        if self.study_bridge is not None:
+            for name, handler in self.study_bridge.handlers().items():
+                self._handlers[name] = _bind_study_handler(handler)
 
     @property
     def access(self) -> Access:
@@ -873,7 +907,7 @@ class McpMemoryServer:
         if method == "tools/list":
             if params not in ({}, None) and not isinstance(params, dict):
                 raise ProtocolError(INVALID_PARAMS, "params must be an object")
-            return {"tools": tool_definitions()}
+            return {"tools": self._tool_list()}
         if method == "tools/call":
             return self._tools_call(params)
         if method == "resources/list":
@@ -940,11 +974,13 @@ class McpMemoryServer:
         handler = self._handlers.get(name)
         if handler is None:
             raise ProtocolError(INVALID_PARAMS, f"unknown tool: {name}")
-        if self.config.read_only and name in WRITE_TOOLS:
+        if self.config.read_only and (name in WRITE_TOOLS or name in STUDY_WRITE_TOOLS):
             return _tool_error("PermissionError", "server is read-only")
         try:
             _reject_forbidden(arguments)
             result = handler(self, arguments)
+            if self.study_bridge is not None and name.startswith("study_"):
+                result = sanitize_study_payload(result)
         except PermissionError as exc:
             return _tool_error("PermissionError", str(exc))
         except KeyError as exc:
@@ -1254,6 +1290,8 @@ class McpMemoryServer:
                 "description": "Summary-live memory visible to the bound Access.",
                 "mimeType": "application/json",
             })
+        if self.study_bridge is not None:
+            resources.extend(study_resource_definitions())
         return resources
 
     def _resources_read(self, params: Any) -> JsonDict:
@@ -1294,6 +1332,13 @@ class McpMemoryServer:
                 raise ProtocolError(INVALID_PARAMS, "resource not found")
             return {"found": True, "hit": _hit_dict(hit)}
         parsed = urlparse(uri)
+        if parsed.scheme == "study":
+            if self.study_bridge is None:
+                raise ProtocolError(INVALID_PARAMS, "resource not found")
+            try:
+                return sanitize_study_payload(self.study_bridge.read_resource(uri))
+            except ValueError as exc:
+                raise ProtocolError(INVALID_PARAMS, str(exc)) from exc
         if parsed.scheme != "memory":
             raise ProtocolError(INVALID_PARAMS, "unsupported resource uri")
         raise ProtocolError(INVALID_PARAMS, "resource not found")
@@ -1379,9 +1424,15 @@ class McpMemoryServer:
             ],
         }
 
+    def _tool_list(self) -> list[JsonDict]:
+        tools = tool_definitions()
+        if self.study_bridge is not None:
+            tools = tools + study_tool_definitions()
+        return tools
+
     def _tool_stats(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(args, frozenset())
-        return {
+        payload: JsonDict = {
             "server": SERVER_NAME,
             "version": __version__,
             "protocolVersion": self.protocol_version,
@@ -1394,6 +1445,10 @@ class McpMemoryServer:
             "day_seconds": DAY,
             "tools": sorted(self._handlers),
         }
+        if self.config.enable_study:
+            payload["enable_study"] = True
+            payload["course"] = self.config.course
+        return payload
 
     @staticmethod
     def _error(msg_id: Any, code: int, message: str, data: Any = None) -> JsonDict:
@@ -1421,6 +1476,13 @@ def _require_mapping_protocol(value: Any, name: str) -> Mapping[str, Any]:
     if not isinstance(value, dict):
         raise ProtocolError(INVALID_PARAMS, f"{name} must be an object")
     return value
+
+
+def _bind_study_handler(handler: Callable[[Mapping[str, Any]], Any]) -> ToolHandler:
+    def _wrapped(_server: McpMemoryServer, args: Mapping[str, Any]) -> Any:
+        return handler(args)
+
+    return _wrapped
 
 
 def _tool_error(kind: str, message: str) -> JsonDict:
@@ -1484,6 +1546,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional fixed business clock; clients cannot override this",
     )
     parser.add_argument(
+        "--enable-study",
+        action="store_true",
+        help="Expose opt-in StudyLedger tools and read-only study:// resources",
+    )
+    parser.add_argument(
+        "--course",
+        default=None,
+        help="StudyLedger course scope (requires --enable-study; binds Access.project)",
+    )
+    parser.add_argument(
+        "--print-client-config",
+        choices=CLIENT_CONFIG_CHOICES,
+        default=None,
+        metavar="CLIENT",
+        help="Print ready-to-paste MCP client config and exit "
+        "(cursor, claude-desktop, qwen-code, codex, generic)",
+    )
+    parser.add_argument(
         "-V",
         "--package-version",
         action="store_true",
@@ -1502,6 +1582,14 @@ def config_from_args(ns: argparse.Namespace) -> ServerConfig:
     project = ns.project
     if project == "":
         project = None
+    enable_study = bool(getattr(ns, "enable_study", False))
+    course = normalize_course_flag(getattr(ns, "course", None))
+    if course is not None and not enable_study:
+        raise ValueError("--course requires --enable-study")
+    if enable_study and course is not None:
+        if project is not None and project != course:
+            raise ValueError("--course and --project must match when both are set")
+        project = course
     permissions = parse_permission_flags(ns.permissions, ns.perm)
     access = bind_access(
         owner=ns.owner,
@@ -1510,6 +1598,8 @@ def config_from_args(ns: argparse.Namespace) -> ServerConfig:
         permissions=permissions,
         read_only=bool(ns.read_only),
     )
+    if enable_study:
+        access = bind_study_access(access, course)
     now = None if ns.now is None else float(ns.now)
     return ServerConfig(
         db=str(ns.db),
@@ -1517,7 +1607,82 @@ def config_from_args(ns: argparse.Namespace) -> ServerConfig:
         read_only=bool(ns.read_only),
         max_message_bytes=max_bytes,
         now=now,
+        enable_study=enable_study,
+        course=course,
     )
+
+
+def portable_db_path(db: str) -> str:
+    """Return an absolute database path that pastes cleanly on POSIX and Windows."""
+    expanded = os.path.expanduser(str(db))
+    try:
+        resolved = str(Path(expanded).resolve())
+    except OSError:
+        resolved = os.path.abspath(expanded)
+    return resolved
+
+
+def client_server_args(ns: argparse.Namespace) -> list[str]:
+    """Rebuild layered-memory-mcp flags for a generated client config."""
+    args = [
+        "--db",
+        portable_db_path(ns.db),
+        "--owner",
+        str(ns.owner),
+        "--session",
+        str(ns.session),
+    ]
+    if ns.project:
+        args.extend(["--project", str(ns.project)])
+    if ns.permissions:
+        args.extend(["--permissions", str(ns.permissions)])
+    for perm in ns.perm:
+        if str(perm).strip():
+            args.extend(["--perm", str(perm).strip()])
+    if ns.read_only:
+        args.append("--read-only")
+    if ns.max_message_bytes != DEFAULT_MAX_MESSAGE_BYTES:
+        args.extend(["--max-message-bytes", str(ns.max_message_bytes)])
+    if ns.now is not None:
+        args.extend(["--now", str(ns.now)])
+    if getattr(ns, "enable_study", False):
+        args.append("--enable-study")
+    course = getattr(ns, "course", None)
+    if course:
+        args.extend(["--course", str(course)])
+    return args
+
+
+def _toml_string(value: str) -> str:
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    return f'"{escaped}"'
+
+
+def render_client_config(client: str, ns: argparse.Namespace) -> str:
+    if client not in CLIENT_CONFIG_CHOICES:
+        raise ValueError(f"unsupported client: {client}")
+    command = "layered-memory-mcp"
+    args = client_server_args(ns)
+    server_name = "layered-memory"
+    if client == "codex":
+        arg_lines = ",\n".join(f"  {_toml_string(item)}" for item in args)
+        return (
+            f"[mcp_servers.{server_name}]\n"
+            f"command = {_toml_string(command)}\n"
+            f"args = [\n{arg_lines},\n]\n"
+        )
+    entry = {"command": command, "args": args}
+    if client == "generic":
+        payload: JsonDict = {"name": server_name, **entry}
+    else:
+        payload = {"mcpServers": {server_name: entry}}
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1531,6 +1696,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     ns = parser.parse_args(argv_list)
     try:
+        if ns.print_client_config:
+            # Validate study/course flags without opening the database or stdio loop.
+            config_from_args(ns)
+            sys.stdout.write(render_client_config(ns.print_client_config, ns))
+            return 0
         config = config_from_args(ns)
         server = McpMemoryServer(config)
     except (ValueError, PermissionError, sqlite3.Error) as exc:

@@ -179,6 +179,17 @@ wraps the public `MemoryService` API with these boundaries:
   Resource params cannot override `owner`, permissions, or `now`.
 - **Prompts**: `memory_recall` and `memory_capture` are guidance text only;
   they do not execute writes or change Access.
+- **`--enable-study` / `--course`**: StudyLedger tools and `study://`
+  resources stay hidden unless `--enable-study` is set. Course scope is
+  bound at process start. Tool arguments named `course`, `course_id`,
+  `project`, `reflection`, `owner`, permissions, or `now` are rejected.
+- **Study privacy**: StudyLedger MCP payloads are sanitized centrally.
+  `reflection` and permission-locked field values are never returned.
+  Markdown export reuses the public StudyLedger exporter, which already
+  omits those fields.
+- **`--print-client-config`**: prints a client snippet and exits without
+  starting the stdio loop. Generated paths are absolute; JSON/TOML
+  escaping covers POSIX and Windows.
 
 Do not expose this process to untrusted local users who should not hold the
 bound `--owner` database. MCP clients (Cursor, Claude Desktop, and similar)

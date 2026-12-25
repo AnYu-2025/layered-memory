@@ -56,6 +56,9 @@ layered-memory-eval --format markdown --bench-counts 50,200 \
 # 3. 运行实验三脱敏试点聚合报告或隔离合成冒烟
 layered-memory-pilot --smoke --format json
 layered-memory-pilot --db study.db --owner student --course CS-OS-2026Fall --format markdown
+
+# 4. 可选 StudyLedger MCP 桥（默认关闭；详见 docs/MCP.md）
+layered-memory-mcp --db study.db --owner student --session Lec08 --enable-study --course CS-OS-2026Fall
 ```
 
 ---

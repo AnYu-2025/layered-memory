@@ -1,0 +1,113 @@
+# MCP stdio server
+
+`layered-memory-mcp` (`python -m layered_memory.mcp_stdio`) is an optional, zero-dependency JSON-RPC 2.0 server. It speaks newline-delimited JSON and Content-Length framing on stdio. `Access` is built only from trusted startup flags. Tool and resource arguments cannot change `owner`, permissions, course scope, or `now`.
+
+Default mode wraps `MemoryService` only. StudyLedger stays off unless `--enable-study` is set, so existing memory tools, resources, and prompts remain unchanged.
+
+## Start the server
+
+```bash
+layered-memory-mcp --db memory.db --owner u --session s --project p
+layered-memory-mcp --db memory.db --owner u --session s --project p --read-only
+layered-memory-mcp --db memory.db --owner student --session Lec08 --enable-study --course CS-OS
+```
+
+| Flag | Role |
+| --- | --- |
+| `--db` / `--owner` / `--session` | Required trusted database and identity |
+| `--project` | Optional MemoryService project scope |
+| `--permissions` / `--perm` | Bound permission set |
+| `--read-only` | Strip write permissions and reject mutating tools |
+| `--now` | Optional fixed business clock |
+| `--enable-study` | Expose StudyLedger tools and `study://` resources |
+| `--course` | StudyLedger course scope; requires `--enable-study` and binds `Access.project` |
+| `--print-client-config CLIENT` | Print ready-to-paste client config and exit 0 |
+
+`--course` without `--enable-study` is rejected. If both `--course` and `--project` are set, they must match.
+
+## MemoryService surface (always on)
+
+Tools include `memory_record`, `memory_search`, `memory_get`, `memory_confirm`, `memory_forget`, field/ticket helpers, decay preview, and `memory_stats`.
+
+Read-only resources: `memory://stats`, `memory://recent`, `memory://item/<id>`.
+
+Prompts: `memory_recall`, `memory_capture`.
+
+## StudyLedger bridge (`--enable-study`)
+
+Implemented in `layered_memory.mcp_study` and wired into the stdio server only when the flag is on.
+
+Tools:
+
+| Tool | Maps to |
+| --- | --- |
+| `study_record` | `StudyLedgerService.capture_note` |
+| `study_due` | due reviews for the bound course |
+| `study_quiz` | `get_recall_quiz` (spoiler-free, versioned) |
+| `study_hint` | `StudyIngestService.generate_socratic_hint` |
+| `study_review` | version-aware `submit_recall_attempt` |
+| `study_export_markdown` | `StudyRelayService.export_course_markdown` |
+| `study_glossary` | course glossary terms |
+| `study_courses` | course ids for the bound owner |
+
+Read-only resources: `study://courses`, `study://due`, `study://glossary`.
+
+Privacy: every StudyLedger tool and resource payload is sanitized. `reflection`, reflection permissions, and permission-locked field values are never returned. MCP cannot write `reflection`. `--read-only` also blocks `study_record` and `study_review`.
+
+## Client config generator
+
+`--print-client-config` prints configuration for the flags you passed, then exits without opening the stdio loop.
+
+Supported clients: `cursor`, `claude-desktop`, `qwen-code`, `codex`, `generic`.
+
+Cursor / Claude Desktop / Qwen Code emit JSON with `mcpServers.layered-memory`. Generic emits `{name, command, args}`. Codex emits a TOML `[mcp_servers.layered-memory]` table.
+
+`--db` is rewritten to an absolute path. JSON uses standard string escaping; Codex TOML escapes Windows backslashes.
+
+```bash
+layered-memory-mcp --db memory.db --owner student --session Lec08 \
+  --enable-study --course CS-OS --print-client-config cursor
+```
+
+Example Cursor / Claude Desktop / Qwen Code snippet:
+
+```json
+{
+  "mcpServers": {
+    "layered-memory": {
+      "command": "layered-memory-mcp",
+      "args": [
+        "--db",
+        "/absolute/path/memory.db",
+        "--owner",
+        "student",
+        "--session",
+        "Lec08",
+        "--enable-study",
+        "--course",
+        "CS-OS"
+      ]
+    }
+  }
+}
+```
+
+Example Codex snippet:
+
+```toml
+[mcp_servers.layered-memory]
+command = "layered-memory-mcp"
+args = [
+  "--db",
+  "/absolute/path/memory.db",
+  "--owner",
+  "student",
+  "--session",
+  "Lec08",
+  "--enable-study",
+  "--course",
+  "CS-OS",
+]
+```
+
+See also [SECURITY.md](../SECURITY.md) and [STUDYLEDGER.md](STUDYLEDGER.md).

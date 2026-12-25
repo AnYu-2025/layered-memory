@@ -6,6 +6,7 @@ Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字�
 
 - **原理说明（论文体）**：[docs/PRINCIPLES.md](docs/PRINCIPLES.md)
 - **StudyLedger（学迹）可选模块指南**：[docs/STUDYLEDGER.md](docs/STUDYLEDGER.md)
+- **MCP stdio 服务**：[docs/MCP.md](docs/MCP.md)
 - **设计细节**：[DESIGN.md](DESIGN.md) · **权限表**：[PERMISSIONS.md](PERMISSIONS.md) · **变更**：[CHANGELOG.md](CHANGELOG.md)
 - **许可**：MIT（Copyright 2026 ohGGBob）— 见 [LICENSE](LICENSE) · [NOTICE](NOTICE)
 - **贡献**：见 [CONTRIBUTING.md](CONTRIBUTING.md)
@@ -32,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架，以及可选 MCP stdio 服务等表征测试。全量 **368** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架，以及可选 MCP stdio 服务等表征测试。全量 **381** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -178,7 +179,7 @@ bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042 + api_opt
 
 ```
 upstream/                 # 基线原件（保留）
-src/layered_memory/       # service / cli / batch / web / study_* / mcp_stdio (可选本地控制台、学迹模块与 MCP)
+src/layered_memory/       # service / cli / batch / web / study_* / mcp_stdio / mcp_study (可选本地控制台、学迹模块与 MCP)
 tests/                    # 回归 + 表征
 docs/PRINCIPLES.md        # 原理说明（本文）
 DESIGN.md PERMISSIONS.md
@@ -214,6 +215,10 @@ layered-memory-pilot --smoke --format json
 layered-memory-mcp --db memory.db --owner u --session s --project p
 # 只读：
 layered-memory-mcp --db memory.db --owner u --session s --project p --read-only
+# 可选 StudyLedger MCP 桥（默认关闭）：
+layered-memory-mcp --db memory.db --owner student --session Lec08 --enable-study --course CS-OS
+# 打印客户端配置后退出：
+layered-memory-mcp --db memory.db --owner student --session Lec08 --enable-study --course CS-OS --print-client-config cursor
 ```
 
 保留默认行为（勿随手改）：衰减时钟用 `started`；默认非 WAL；L1 `Hit.summary is None`；默认 `forget` 留文案；默认 `run_decay` 为 owner 全局。

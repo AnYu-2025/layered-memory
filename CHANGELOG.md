@@ -4,6 +4,7 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added opt-in StudyLedger MCP bridge (`--enable-study`, optional `--course`) and `--print-client-config` for Cursor, Claude Desktop, Qwen Code, Codex, and generic clients. Study tools/resources stay hidden unless enabled; payloads strip `reflection` and locked fields; client args cannot escalate owner, permissions, course, or `now`. See [docs/MCP.md](docs/MCP.md). Added 13 regression tests, bringing the suite to 381.
 - Added optional zero-dependency MCP JSON-RPC 2.0 stdio server `layered_memory.mcp_stdio` (`layered-memory-mcp`) with server-bound `Access`, `--read-only`, tools, read-only resources (`memory://stats`, `memory://recent`, `memory://item/<id>`), and recall/capture prompts. Resources hydrate through `get_memory` and never return field values. `memory_decay_preview` now uses public `preview_decay`. Added 35 MCP regression tests, bringing the suite to 368.
 - Fixed StudyGlossary term-cache invalidation for same-length WAL/in-place updates by hashing sidecar bytes instead of relying on mtime/size/header counters that can stay unchanged after a fast checkpoint.
 - Added local, unencrypted SQLite backups for all owners with optional StudyLedger data. The new `layered-memory-backup` command creates WAL-aware snapshots, verifies digests and integrity, and restores into a new directory. See the [operator guide](docs/OPERATIONS.md).

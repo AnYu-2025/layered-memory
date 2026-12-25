@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **368 tests**.
+Package **0.4.2** · **381 tests**.
 
 ## Where things live
 
@@ -36,6 +36,7 @@ Package **0.4.2** · **368 tests**.
 | `tests/` | Original 9 + characterization suite |
 | `docs/PRINCIPLES.md` | Paper-like principles (Chinese) |
 | `docs/STUDYLEDGER.md` | StudyLedger (Plan B) modules, CLIs & honesty boundaries |
+| `docs/MCP.md` | Optional MCP stdio server, StudyLedger bridge & client configs |
 | `docs/MIGRATION.md` | Upstream single-file → package |
 | `DESIGN.md` | Schema-v4 / ticket / decay design notes |
 | `REVIEW-QWEN.md` | Numbered findings (**do not renumber**) |
