@@ -332,3 +332,18 @@ class DoctorTests(unittest.TestCase):
         run_doctor(missing)
         self.assertFalse(missing.exists())
         self.assertFalse(Path(str(missing) + "-wal").exists())
+
+    def test_nonfinite_now_is_rejected_and_json_stays_strict(self) -> None:
+        self._seed()
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                run_doctor(self.db, now=bad)
+        code, out, err = self._cli(["doctor", "--db", str(self.db), "--json", "--now", "nan"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("NaN", out)
+        self.assertNotIn("Traceback", out + err)
+        self.assertIn("finite", err)
+        code, out, err = self._cli(["doctor", "--db", str(self.db), "--json", "--now", "inf"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Infinity", out)
+        self.assertNotIn("Traceback", out + err)

@@ -13,5 +13,6 @@
 | `check_spdx.sh` | Require SPDX MIT headers on packaging modules (not pinned service.py) |
 | `refresh_morning_snapshot.sh` | Retar authoring-box morning snapshot (excludes `.venv`/build caches) |
 | `baseline_hashes.sh` | Shared `UPSTREAM_SHA` / `SERVICE_SHA` pins (sourced by the gates above) |
+| `eval_retrieval.py` | Deterministic CJK + English retrieval-quality benchmark (`--json`, `--k`, `--assert-thresholds`) |
 
 GitHub Actions: `../.github/workflows/ci.yml` calls `ci.sh` on 3.10–3.13; on 3.12 also runs types, shellcheck, examples, packaging. No morning snapshot path.

@@ -17,7 +17,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from layered_memory import APP_ID, DAY, SCHEMA, SCHEMA_VERSION, Access, MemoryService, __version__
+from layered_memory import (
+    APP_ID,
+    DAY,
+    SCHEMA,
+    SCHEMA_VERSION,
+    Access,
+    MemoryService,
+    __version__,
+    stamp,
+)
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
 
@@ -393,7 +402,7 @@ def run_doctor(
     service: MemoryService | None = None,
 ) -> DoctorReport:
     """Return a privacy-safe, read-only health report for ``db_path``."""
-    at = time.time() if now is None else float(now)
+    at = stamp(now)
     path = Path(db_path)
     db_name = path.name
     checks: list[CheckResult] = []
@@ -982,4 +991,4 @@ def doctor_exit_code(report: DoctorReport | Mapping[str, Any], *, strict: bool =
 
 
 def report_json(report: DoctorReport) -> str:
-    return json.dumps(report.to_dict(), ensure_ascii=False, indent=2)
+    return json.dumps(report.to_dict(), ensure_ascii=False, indent=2, allow_nan=False)

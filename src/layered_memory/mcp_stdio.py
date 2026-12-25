@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -1624,6 +1625,8 @@ def config_from_args(ns: argparse.Namespace) -> ServerConfig:
     if enable_study:
         access = bind_study_access(access, course)
     now = None if ns.now is None else float(ns.now)
+    if now is not None and not math.isfinite(now):
+        raise ValueError("--now must be a finite number")
     return ServerConfig(
         db=str(ns.db),
         access=access,

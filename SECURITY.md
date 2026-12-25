@@ -39,6 +39,8 @@ an existing database without writing memory rows. Reports contain structural
 metadata, file sizes, and aggregate counts only. They must not include memory text,
 field values, StudyLedger `reflection`, locked fields, or credentials. The Web
 endpoint requires the operator token; MCP binds the server DB path and `Access`.
+Doctor timestamps must be finite; `nan`/`inf` are rejected so `--json` cannot emit
+non-standard `NaN`/`Infinity`. Adversarial coverage lives in `tests/test_security_fuzz.py`.
 
 ## Optional local Web console (`layered_memory.web`)
 

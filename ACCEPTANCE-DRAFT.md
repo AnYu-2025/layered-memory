@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**388 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**405 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -82,7 +82,10 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 5 | `tests/test_maintenance_cli.py`（备份恢复与按计划执行的 CLI 验收） |
 | 35 | `tests/test_mcp_stdio.py`（可选 MCP JSON-RPC stdio：initialize/ping/tools/resources/prompts、NDJSON 与 CRLF Content-Length 帧、record/search/get、L1 摘要剥离、`--read-only`、工具/资源参数不得改 owner/permissions/now、作用域/过期/权限隔离、forget/`erase_text`、畸形/超大报文、通知无响应、干净 EOF、真实子进程生命周期） |
 | 13 | `tests/test_mcp_study.py`（可选 StudyLedger MCP 桥：`--enable-study` 关闭时工具/资源不可见、record→due→hint→version-aware review→Markdown 导出与只读资源、`reflection`/锁定字段脱敏、owner/permissions/now/course 提权拒绝、`--print-client-config` 覆盖 cursor/claude-desktop/qwen-code/codex/generic） |
-| 7 | `tests/test_doctor.py`（只读 doctor：健康库、`--deep`/`--json`/`--strict`、缺失/损坏库、缺索引与过大 WAL、CLI/Web/MCP 隐私金丝雀） |
+| 8 | `tests/test_doctor.py`（只读 doctor：健康库、`--deep`/`--json`/`--strict`、缺失/损坏库、缺索引与过大 WAL、CLI/Web/MCP 隐私金丝雀、非有限 `--now` 拒绝） |
+| 5 | `tests/test_retrieval_bench.py`（CJK+English 检索质量基准：指标数学、夹具覆盖、确定性与回归门禁、CLI `--json`/`--assert-thresholds`） |
+| 4 | `tests/test_stress_concurrency.py`（多进程 SQLite 混合读写/预演/doctor、WAL 快照与崩溃恢复、截断 JSONL 原子回滚与增量保留完整行） |
+| 7 | `tests/test_security_fuzz.py`（确定性对抗 fuzz：检索查询、MCP 帧/提权/学迹金丝雀、doctor 坏路径与非有限时钟、Web 路径穿越与畸形参数） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -162,7 +165,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **388 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **405 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

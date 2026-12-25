@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务，以及只读 doctor 诊断等表征测试。全量 **388** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力与对抗 fuzz 等表征测试。全量 **405** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -176,6 +176,17 @@ VERIFY_SERVICE_SHA=1 ./scripts/ci.sh
 
 作者机一门闸（含 snapshot 卫生）仍是 `bash scripts/check_morning.sh`。
 
+## 检索质量基准
+
+零第三方依赖的可复现 CJK + English 检索评测在 `scripts/eval_retrieval.py`。语料覆盖英文技术记忆、中文笔记、中英混合查询、代码标识符、分阶段衰减/确认排序，以及多 owner / 多 project 作用域隔离。默认报告 `nDCG@k`、`MRR`、`Recall@k`、`Precision@k` 与 `scope_leakage_rate`（必须为 `0.0`）。当前确定性夹具在 `--k 10` 下的回归门禁结果为：nDCG@10 **1.000000**，MRR **1.000000**，Recall@10 **1.000000**，Precision@10 **0.105556**，scope_leakage_rate **0.000000**。`Precision@k` 使用经典定义（top-k 中相关条数 / k）；多数查询只有一条相关记忆，因此 P@10 接近 0.10。该夹具是合成语料，不是线上流量分数。
+
+```bash
+PYTHONPATH=src python3 scripts/eval_retrieval.py
+PYTHONPATH=src python3 scripts/eval_retrieval.py --json --k 10 --assert-thresholds
+```
+
+多进程 SQLite 压力默认保持数秒级；加重本地压力可设 `LAYERED_MEMORY_STRESS_SCALE`（上限 32）。
+
 ## 示例与覆盖率
 
 ```bash
@@ -194,7 +205,7 @@ src/layered_memory/       # service / cli / batch / doctor / web / study_* / mcp
 tests/                    # 回归 + 表征
 docs/PRINCIPLES.md        # 原理说明（本文）
 DESIGN.md PERMISSIONS.md
-examples/ scripts/
+examples/ scripts/          # 含 scripts/eval_retrieval.py 检索质量基准
 ```
 
 ## 明确边界
