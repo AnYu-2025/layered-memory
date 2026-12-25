@@ -2,6 +2,16 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
+## StudyLedger stateless ingest, Experiment 3 pilot & mobile PWA (0.4.2)
+
+Additive sidecar modules, CLI, and UI/PWA integration only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Added
+- `src/layered_memory/study_ingest.py`: privacy desensitization gate (`sanitize_for_stateless_api` scrubbing secrets, emails, phones, ID cards, student IDs, and reflection lines), pluggable `OcrProvider` / `AsrProvider` / `LlmDraftProvider` protocols, offline `LocalHeuristicDraftProvider` with OCR typo detection, hardened opt-in `OpenAICompatibleStatelessProvider` (HTTPS-only, SSRF IP checks, disabled redirects, bounded responses, secret scrubbing), and progressive L1–L3 spoiler-free Socratic hints with deterministic fallback.
+- `src/layered_memory/study_pilot.py` (`layered-memory-pilot`): Experiment 3 de-identified campus pilot telemetry and 48h closed-book A/B harness storing random-salt HMAC-SHA256 participant hashes only (zero raw codes or free-text answers persisted, `p_value=None` descriptive statistics only), plus isolated `synthetic_smoke` mode.
+- Integrated `/manifest.webmanifest` (with `manifest-src 'self'` CSP & `Host` validation), explicit `deployment_mode` badge (`loopback_local` vs `lan_bridge_preliminary`), mobile draft-only `localStorage` offline queue, AI draft extraction card, in-place L1–L3 Socratic hints, and Experiment 3 pilot panel into `study_web.py` and `study_ui.html`.
+- `tests/test_study_ingest.py` (5 tests), `tests/test_study_pilot.py` (4 tests), and +4 `tests/test_study_web.py` tests (**221** tests total); updated `SECURITY.md`, `scripts/verify_all.py`, and `scripts/check_spdx.sh`.
+
 ## StudyLedger delta relay & reproducible eval harness (0.4.2)
 
 Additive sidecar modules, CLI, and UI integration only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.

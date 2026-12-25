@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: MIT
+"""Unit, privacy, and CLI tests for StudyLedger Experiment 3 pilot telemetry harness."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from io import StringIO
+from pathlib import Path
+from unittest import mock
+
+from layered_memory import DAY, Access, MemoryService
+from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.study_guardrail import StudyLedgerService
+from layered_memory.study_pilot import (
+    PILOT_ARMS,
+    StudyPilotService,
+    format_pilot_markdown,
+    main as pilot_main,
+    run_pilot_smoke,
+)
+
+
+def _acc(owner: str = "stu", session: str = "Lec08", project: str | None = "CS-OS") -> Access:
+    return Access(owner, session, project, frozenset(DEFAULT_PERMS))
+
+
+class StudyPilotTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="lm-study-pilot-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "pilot.db"
+        self.svc = MemoryService(str(self.db_path))
+        self.study = StudyLedgerService(self.svc)
+        self.pilot = StudyPilotService(self.study)
+        self.t0 = 100.0 * DAY
+        self.acc = _acc()
+
+    def test_pseudonymization_balances_arms_and_never_persists_raw_code(self) -> None:
+        raw_codes = ["202311001-ZhangSan", "202311002-LiSi", "202311003-WangWu", "202311004-ZhaoLiu"]
+        assigned = []
+        for i, code in enumerate(raw_codes):
+            enr = self.pilot.enroll_participant(self.acc, code, now=self.t0 + i)
+            self.assertFalse(enr["already_enrolled"])
+            self.assertEqual(len(enr["participant_hash"]), 24)
+            assigned.append(enr["arm"])
+
+        # Balanced 2 vs 2 across both arms
+        self.assertEqual(assigned.count(PILOT_ARMS[0]), 2)
+        self.assertEqual(assigned.count(PILOT_ARMS[1]), 2)
+
+        # Re-enrolling returns existing arm without flipping
+        dup = self.pilot.enroll_participant(self.acc, raw_codes[0], arm=PILOT_ARMS[1], now=self.t0 + 10)
+        self.assertTrue(dup["already_enrolled"])
+        self.assertEqual(dup["arm"], assigned[0])
+
+        # Verify zero raw codes exist anywhere in sidecar SQLite tables
+        conn = sqlite3.connect(str(self.study.sidecar_path))
+        try:
+            dump = "\n".join(conn.iterdump())
+        finally:
+            conn.close()
+        for code in raw_codes:
+            self.assertNotIn(code, dump)
+
+    def test_events_validation_and_48h_closed_book_quiz_eligibility(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="缺页中断",
+            raw_transcript="缺页中断调页流程",
+            source_key="p-pf",
+            summary="从磁盘调入页面并更新页表恢复执行",
+            canonical_key="page-fault",
+            key_concepts=["磁盘调入", "更新页表", "恢复执行"],
+            now=self.t0,
+        )
+        enr = self.pilot.enroll_participant(self.acc, "STU-A", arm=PILOT_ARMS[1], now=self.t0)
+        ph = enr["participant_hash"]
+
+        with self.assertRaises(ValueError):
+            self.pilot.record_event(self.acc, ph, "invalid_event", now=self.t0)
+        with self.assertRaises(ValueError):
+            self.pilot.record_event(self.acc, ph, "correction_completed", duration_sec=-1.0, now=self.t0)
+
+        self.pilot.record_event(self.acc, ph, "correction_completed", duration_sec=18.5, now=self.t0 + 30)
+        self.pilot.record_event(self.acc, ph, "quiz_confirmed", now=self.t0 + 60)
+
+        # Quiz before study_ts rejected
+        with self.assertRaises(ValueError):
+            self.pilot.record_closed_book_quiz(
+                self.acc, ph, cap["memory_id"], "text", study_ts=self.t0 + 100, quiz_ts=self.t0
+            )
+
+        # <48h quiz excluded from 48h eligible stats
+        q_early = self.pilot.record_closed_book_quiz(
+            self.acc,
+            ph,
+            cap["memory_id"],
+            "磁盘调入 更新页表 恢复执行",
+            study_ts=self.t0,
+            quiz_ts=self.t0 + 24 * 3600.0,
+        )
+        self.assertFalse(q_early["eligible_48h"])
+        self.assertEqual(q_early["score"], 1.0)
+
+        # >=48h quiz included; raw response text must NOT be persisted in SQLite
+        secret_resp = "唯一答卷原文-磁盘调入-更新页表"
+        q_48 = self.pilot.record_closed_book_quiz(
+            self.acc,
+            ph,
+            cap["memory_id"],
+            secret_resp,
+            study_ts=self.t0,
+            quiz_ts=self.t0 + 50 * 3600.0,
+        )
+        self.assertTrue(q_48["eligible_48h"])
+        self.assertEqual(q_48["matched_count"], 2)
+        self.assertEqual(q_48["total_concepts"], 3)
+
+        conn = sqlite3.connect(str(self.study.sidecar_path))
+        try:
+            dump = "\n".join(conn.iterdump())
+        finally:
+            conn.close()
+        self.assertNotIn("唯一答卷原文", dump)
+
+        rpt = self.pilot.generate_pilot_report(self.acc)
+        self.assertEqual(rpt["data_origin"], "pilot_recorded")
+        self.assertIsNone(rpt["p_value"])
+        trt = rpt["arms"][PILOT_ARMS[1]]
+        self.assertEqual(trt["n_quizzes_total"], 2)
+        self.assertEqual(trt["n_quizzes_48h_eligible"], 1)
+        self.assertEqual(trt["mean_score_48h"], round(2 / 3, 4))
+        self.assertEqual(trt["mean_correction_sec"], 18.5)
+        self.assertEqual(trt["quiz_confirmed_count"], 1)
+
+    def test_empty_report_and_markdown_show_pending_placeholders(self) -> None:
+        rpt = self.pilot.generate_pilot_report(self.acc)
+        self.assertEqual(rpt["data_origin"], "empty")
+        self.assertIsNone(rpt["p_value"])
+        md = format_pilot_markdown(rpt)
+        self.assertIn("待实测", md)
+        self.assertIn("not_computed_honest_descriptive_only", md)
+
+    def test_smoke_and_cli_json_output_are_isolated_and_labeled(self) -> None:
+        smoke = run_pilot_smoke()
+        self.assertEqual(smoke["data_origin"], "synthetic_smoke")
+        self.assertIn("SYNTHETIC SMOKE", smoke["honesty_notice"])
+        self.assertIsNone(smoke["p_value"])
+        self.assertEqual(smoke["total_participants"], 4)
+
+        buf = StringIO()
+        with mock.patch("sys.stdout", buf):
+            rc = pilot_main(["--smoke", "--format", "json"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["data_origin"], "synthetic_smoke")
+
+
+if __name__ == "__main__":
+    unittest.main()

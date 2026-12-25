@@ -96,6 +96,21 @@ security controls as `layered_memory.web`:
   directories (temp-only WAL for faster Windows NTFS smoke runs) and labels
   built-in smoke runs as `synthetic_smoke` (never presented as real user study
   data).
+- `layered_memory.study_ingest` redacts secrets, emails, phone numbers, ID
+  cards, student IDs, and explicit personal reflection lines before any text
+  enters draft extraction or an optional stateless provider. The opt-in
+  `OpenAICompatibleStatelessProvider` enforces `https://`, SSRF IP checks
+  (blocking loopback/private/link-local/metadata addresses on both literals and
+  resolved DNS), disabled HTTP redirects, bounded response size, and secret
+  scrubbing in errors/`repr()`. Progressive Socratic hints check `get_memory`
+  visibility first and fall back to deterministic offline hints whenever a
+  provider response could leak the card summary.
+- `layered_memory.study_pilot` (`layered-memory-pilot` and lock-free
+  `/api/study/pilot/smoke`) pseudonymizes participant identifiers immediately
+  with a per-DB random-salt HMAC-SHA256, never persists raw participant codes
+  or closed-book free-text answers, omits fabricated `p_value` claims
+  (`None`), and keeps `/manifest.webmanifest` protected by the same `Host`
+  header validation as all other StudyLedger HTTP routes.
 
 ## Reporting
 
