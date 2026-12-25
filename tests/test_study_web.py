@@ -702,6 +702,14 @@ class StudyWebServerTest(unittest.TestCase):
         assert isinstance(state_after, dict)
         self.assertGreater(state_after["last_export_until_ts"], 0.0)
 
+        # Export immediately again at the exact same timestamp -> must skip items created at <= cursor
+        st_e_same, _, e_same = self._req(
+            port, "POST", "/api/study/relay/delta-export", headers=h, body=json.dumps({"use_cursor": True}).encode("utf-8")
+        )
+        self.assertEqual(st_e_same, 200)
+        assert isinstance(e_same, dict)
+        self.assertEqual(len(e_same["result"]["import_ops"]), 0)
+
         self._req(port, "POST", "/api/study/clock", headers=h, body=json.dumps({"advance_days": 1}).encode("utf-8"))
         st_e2, _, e2 = self._req(
             port, "POST", "/api/study/relay/delta-export", headers=h, body=json.dumps({"use_cursor": True}).encode("utf-8")

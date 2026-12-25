@@ -377,7 +377,7 @@ class StudyRelayService:
             updated_at = float(meta["updated_at"]) if meta is not None else 0.0
             if since > 0.0:
                 if meta is not None:
-                    if updated_at < since:
+                    if updated_at <= since:
                         continue
                 else:
                     db = _audit_connect(self.svc.path)
@@ -388,7 +388,7 @@ class StudyRelayService:
                         ).fetchone()
                     finally:
                         db.close()
-                    if mrow is None or float(mrow["started"]) < since:
+                    if mrow is None or float(mrow["started"]) <= since:
                         continue
 
             perm_vals, soft_vals = self._read_unrestricted_fields(
@@ -414,7 +414,7 @@ class StudyRelayService:
                 access.project,
                 include_global=(access.project is None),
             )
-            if since <= 0.0 or e.updated_at >= since
+            if since <= 0.0 or e.updated_at > since
         ]
 
         packet: dict[str, Any] = {

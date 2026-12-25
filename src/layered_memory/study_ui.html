@@ -538,6 +538,9 @@
             </div>`).join("")
         : '<p class="muted">无历史同键旧笔记。</p>';
       const nc = er.errata_card;
+      const ncLive = s.cards.find((c) => c.memory_id === nc.memory_id) || {};
+      const ncSummary = ncLive.summary || nc.summary || "[空]";
+      const ncSource = ncLive.source_ref || nc.source_ref || ncLive.source_type || nc.source_type || "errata";
       return `
         <div class="ticket-box" style="margin-top:12px;" id="errata-diff-box">
           <div style="margin-bottom:8px;">
@@ -554,8 +557,8 @@
             <div>
               <h3>新勘误版本（当前赢家 ID: <code class="mono">${esc(String(er.active_winner_id || "").slice(0, 8))}</code>）</h3>
               <div class="note-item" style="margin:6px 0;padding:8px;border-color:#10B981;background:#ECFDF5;">
-                <div class="note-sub">v${esc(nc.version)} · ${esc(nc.lecture_id)} · ${esc(nc.source_ref || nc.source_type)}</div>
-                <div><strong>${esc(nc.summary || "[空]")}</strong></div>
+                <div class="note-sub">v${esc(nc.version)} · ${esc(nc.lecture_id)} · ${esc(ncSource)}</div>
+                <div><strong>${esc(ncSummary)}</strong></div>
               </div>
             </div>
           </div>
