@@ -45,6 +45,7 @@ from urllib.parse import parse_qs, urlparse
 from layered_memory import DAY, Access, Detail, Draft, Hit, MemoryService, Ticket, __version__
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report
 from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
+from layered_memory.doctor import run_doctor
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -279,6 +280,20 @@ class MemoryWebApp:
         self.request_timeout_sec = float(request_timeout_sec)
         self._lock = threading.RLock()
         self.service = MemoryService(self.db_path)
+
+    def doctor_report(self, *, deep: bool = False) -> dict[str, Any]:
+        """Return a privacy-safe read-only health report for the bound database."""
+        with self._lock:
+            report = run_doctor(
+                self.db_path,
+                deep=deep,
+                now=self.current_now,
+                owner=self.owner,
+                session=self.default_session,
+                project=self.default_project,
+                service=self.service,
+            )
+            return report.to_dict()
 
     def bootstrap_payload(self) -> dict[str, Any]:
         return {
@@ -1293,6 +1308,47 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 return
             if parsed.path == "/api/health":
                 self._send_json(HTTPStatus.OK, {"ok": True, "version": __version__})
+                return
+            if parsed.path == "/api/health/doctor":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                deep_raw = qs.get("deep", ["0"])[0]
+                if deep_raw not in {"", "0", "1", "true", "false"}:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "query parameter 'deep' must be 0 or 1", "type": "ValueError"},
+                    )
+                    return
+                extra = sorted(key for key in qs if key != "deep")
+                if extra:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "ok": False,
+                            "error": "doctor does not accept client-supplied path, owner, or now",
+                            "type": "ValueError",
+                        },
+                    )
+                    return
+                try:
+                    report = app.doctor_report(deep=deep_raw in {"1", "true"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"ok": False, "error": type(exc).__name__, "type": "DoctorError"},
+                    )
+                    return
+                status = HTTPStatus.OK if report.get("status") != "error" else HTTPStatus.SERVICE_UNAVAILABLE
+                self._send_json(status, {"ok": report.get("status") != "error", "report": report})
                 return
             if parsed.path == "/api/state":
                 origin_err = self._check_origin_and_fetch_site()

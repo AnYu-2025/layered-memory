@@ -29,7 +29,9 @@ layered-memory-mcp --db memory.db --owner student --session Lec08 --enable-study
 
 Tools include `memory_record`, `memory_search`, `memory_get`, `memory_confirm`, `memory_forget`, field/ticket helpers, decay preview, and `memory_stats`.
 
-Read-only resources: `memory://stats`, `memory://recent`, `memory://item/<id>`.
+Read-only resources: `memory://stats`, `memory://recent`, `memory://item/<id>`, `memory://health`.
+
+`memory://health` returns the same privacy-safe doctor report as `layered-memory doctor --json`, bound to the server DB path and `Access`. Clients cannot supply a path, owner, or `now`. The payload contains structural metadata, sizes, and counts only.
 
 Prompts: `memory_recall`, `memory_capture`.
 

@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **381 tests**.
+Package **0.4.2** · **388 tests**.
 
 ## Where things live
 
@@ -30,6 +30,7 @@ Package **0.4.2** · **381 tests**.
 | `upstream/layered_memory.py` | User original baseline (do not delete) |
 | `src/layered_memory/service.py` | Live implementation (0.4.1+ divergence) |
 | `src/layered_memory/cli.py` | Operator CLI + `session` REPL |
+| `src/layered_memory/doctor.py` | Read-only DB health diagnostics (`layered-memory doctor`) |
 | `src/layered_memory/batch.py` | Public-API JSONL import/export |
 | `src/layered_memory/web.py` / `web_ui.html` | Optional loopback local acceptance console |
 | `src/layered_memory/study_*.py` / `study_ui.html` | Optional StudyLedger sidecar modules & mobile PWA (`docs/STUDYLEDGER.md`) |

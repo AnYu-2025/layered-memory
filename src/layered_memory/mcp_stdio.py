@@ -37,6 +37,7 @@ from layered_memory import (
     key_list,
 )
 from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.doctor import run_doctor
 from layered_memory.mcp_study import (
     STUDY_WRITE_TOOLS,
     StudyMcpBridge,
@@ -957,7 +958,8 @@ class McpMemoryServer:
             "instructions": (
                 "layered-memory MCP server. Access is bound at process start; "
                 "tool arguments cannot change owner, session, project, or permissions. "
-                "Search L1 hits redact summary text. Default forget leaves point text."
+                "Search L1 hits redact summary text. Default forget leaves point text. "
+                "memory://health is a privacy-safe read-only diagnostics report."
             ),
         }
 
@@ -1282,6 +1284,16 @@ class McpMemoryServer:
                 ),
                 "mimeType": "application/json",
             },
+            {
+                "uri": "memory://health",
+                "name": "health",
+                "description": (
+                    "Privacy-safe read-only database health report for the "
+                    "server-bound DB path and Access. Never includes memory text, "
+                    "field values, or StudyLedger reflection."
+                ),
+                "mimeType": "application/json",
+            },
         ]
         for hit in self._recent_hits():
             resources.append({
@@ -1320,6 +1332,17 @@ class McpMemoryServer:
     def _read_resource(self, uri: str) -> JsonDict:
         if uri == "memory://stats":
             return self._tool_stats({})
+        if uri == "memory://health":
+            report = run_doctor(
+                self.service.path,
+                deep=False,
+                now=self._now(),
+                owner=self.access.owner,
+                session=self.access.session,
+                project=self.access.project,
+                service=self.service,
+            )
+            return report.to_dict()
         if uri == "memory://recent":
             hits = [_hit_dict(hit) for hit in self._recent_hits()]
             return {"hits": hits, "count": len(hits)}

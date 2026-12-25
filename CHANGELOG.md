@@ -4,6 +4,7 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added a zero-dependency read-only doctor suite: `layered-memory doctor`, `GET /api/health/doctor`, and MCP `memory://health`. Reports cover SQLite integrity, schema/indexes, WAL/sidecar hygiene, and privacy-safe backlog counts. Memory text, field values, and StudyLedger `reflection` never appear in the report. Added 7 regression tests, bringing the suite to 388.
 - Added opt-in StudyLedger MCP bridge (`--enable-study`, optional `--course`) and `--print-client-config` for Cursor, Claude Desktop, Qwen Code, Codex, and generic clients. Study tools/resources stay hidden unless enabled; payloads strip `reflection` and locked fields; client args cannot escalate owner, permissions, course, or `now`. See [docs/MCP.md](docs/MCP.md). Added 13 regression tests, bringing the suite to 381.
 - Added optional zero-dependency MCP JSON-RPC 2.0 stdio server `layered_memory.mcp_stdio` (`layered-memory-mcp`) with server-bound `Access`, `--read-only`, tools, read-only resources (`memory://stats`, `memory://recent`, `memory://item/<id>`), and recall/capture prompts. Resources hydrate through `get_memory` and never return field values. `memory_decay_preview` now uses public `preview_decay`. Added 35 MCP regression tests, bringing the suite to 368.
 - Fixed StudyGlossary term-cache invalidation for same-length WAL/in-place updates by hashing sidecar bytes instead of relying on mtime/size/header counters that can stay unchanged after a fast checkpoint.

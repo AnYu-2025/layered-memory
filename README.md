@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架，以及可选 MCP stdio 服务等表征测试。全量 **381** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务，以及只读 doctor 诊断等表征测试。全量 **388** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`record`、`search`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`record`、`search`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -76,6 +76,17 @@ layered-memory -V
 ```
 
 退出码：**0** 成功；**1** 目标未命中或操作未生效；**2** 参数/权限错误或无法打开数据库。
+
+### 数据库健康检查（doctor）
+
+`layered-memory doctor` 对现有 SQLite 库做只读诊断：完整性、schema/索引、WAL 与旁路文件、以及不含正文的积压计数。默认人类可读输出；`--json` 输出机器可读报告。`--deep` 使用 `PRAGMA integrity_check`。`--strict` 把 `warn` 视为失败。报告不含记忆正文、字段值、StudyLedger `reflection` 或凭据。
+
+```bash
+layered-memory doctor --db memory.db
+layered-memory doctor --db memory.db --owner u --deep --json
+```
+
+退出码：`ok` 为 0；`warn` 默认为 0，`--strict` 时为 1；`error`（库缺失、无法打开或损坏）为 2。本地控制台提供 `GET /api/health/doctor`（需操作者令牌，可选 `?deep=1`）。MCP 只读资源为 `memory://health`。
 
 ### 备份与衰减预演
 
@@ -179,7 +190,7 @@ bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042 + api_opt
 
 ```
 upstream/                 # 基线原件（保留）
-src/layered_memory/       # service / cli / batch / web / study_* / mcp_stdio / mcp_study (可选本地控制台、学迹模块与 MCP)
+src/layered_memory/       # service / cli / batch / doctor / web / study_* / mcp_stdio / mcp_study (可选本地控制台、学迹模块与 MCP)
 tests/                    # 回归 + 表征
 docs/PRINCIPLES.md        # 原理说明（本文）
 DESIGN.md PERMISSIONS.md

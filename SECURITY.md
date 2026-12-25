@@ -32,6 +32,14 @@ Decay previews expose memory IDs and field keys to holders of `memory:decay_owne
 Protect the plan as sensitive metadata. Confirmation rechecks this permission, then
 validates the planned changes within the write transaction.
 
+## Read-only doctor diagnostics
+
+`layered-memory doctor`, `GET /api/health/doctor`, and MCP `memory://health` inspect
+an existing database without writing memory rows. Reports contain structural
+metadata, file sizes, and aggregate counts only. They must not include memory text,
+field values, StudyLedger `reflection`, locked fields, or credentials. The Web
+endpoint requires the operator token; MCP binds the server DB path and `Access`.
+
 ## Optional local Web console (`layered_memory.web`)
 
 The core library (`service.py`) has no built-in web or bot integration. The

@@ -31,6 +31,7 @@ from layered_memory.service import (
     MemoryService,
 )
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report, write_jsonl
+from layered_memory.doctor import doctor_exit_code, format_doctor_text, report_json, run_doctor
 
 
 DEFAULT_PERMS = (
@@ -1046,6 +1047,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     version_cmd.set_defaults(func=cmd_version)
 
+    doctor_cmd = sub.add_parser(
+        "doctor",
+        help=(
+            "Read-only database health report. Does not require --owner/--session. "
+            "Never prints memory text, field values, or StudyLedger reflection."
+        ),
+    )
+    doctor_cmd.add_argument("--deep", action="store_true", help="Run PRAGMA integrity_check instead of quick_check")
+    doctor_cmd.add_argument("--json", action="store_true", help="Print the machine-readable report")
+    doctor_cmd.add_argument(
+        "--strict",
+        action="store_true",
+        help="Treat warnings as failure (non-zero exit)",
+    )
+    doctor_cmd.set_defaults(func=cmd_doctor)
+
     record = sub.add_parser("record", help="Record a point and optionally consolidate")
     record.add_argument("--question", required=True)
     record.add_argument("--answer", required=True)
@@ -1344,10 +1361,131 @@ def cmd_version(_ns: argparse.Namespace | None = None) -> int:
     return 0
 
 
+def cmd_doctor(ns: argparse.Namespace) -> int:
+    report = run_doctor(
+        ns.db,
+        deep=bool(getattr(ns, "deep", False)),
+        now=ns.now,
+        owner=getattr(ns, "owner", None) or None,
+        session=getattr(ns, "session", None) or None,
+        project=getattr(ns, "project", None),
+    )
+    if getattr(ns, "json", False):
+        sys.stdout.write(report_json(report) + "\n")
+    else:
+        sys.stdout.write(format_doctor_text(report))
+    return doctor_exit_code(report, strict=bool(getattr(ns, "strict", False)))
+
+
+def build_doctor_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="layered-memory doctor",
+        description=(
+            "Read-only SQLite health diagnostics. Reports structural metadata, "
+            "sizes, and privacy-safe counts only."
+        ),
+    )
+    parser.add_argument("--db", required=True, type=Path, help="SQLite file path")
+    parser.add_argument("--owner", default=None, help="Optional owner scope for backlog counts")
+    parser.add_argument("--session", default=None, help="Optional session used only for decay preview Access")
+    parser.add_argument("--project", default=None, help="Optional project used only for decay preview Access")
+    parser.add_argument("--now", type=float, default=None, help="Optional business timestamp")
+    parser.add_argument("--deep", action="store_true", help="Run PRAGMA integrity_check instead of quick_check")
+    parser.add_argument("--json", action="store_true", help="Print the machine-readable report")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Treat warnings as failure (non-zero exit)",
+    )
+    return parser
+
+
+def _split_doctor_argv(argv: list[str]) -> tuple[list[str], list[str]] | None:
+    """Return (parent_prefix, doctor_args) when the subcommand is doctor."""
+    i = 0
+    n = len(argv)
+    prefix: list[str] = []
+    while i < n:
+        token = argv[i]
+        if token == "--":
+            if i + 1 < n and argv[i + 1] == "doctor":
+                return prefix, argv[i + 2 :]
+            return None
+        if token == "doctor":
+            return prefix, argv[i + 1 :]
+        if token.startswith("-"):
+            name, eq, _val = token.partition("=")
+            if name in {"-h", "--help", "-V", "--package-version"}:
+                return None
+            if name in _PARENT_VALUE_FLAGS:
+                prefix.append(token)
+                if not eq:
+                    if i + 1 >= n:
+                        return None
+                    prefix.append(argv[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                continue
+            return None
+        return None
+    return None
+
+
+def _doctor_argv_from_cli(argv: list[str]) -> list[str] | None:
+    split = _split_doctor_argv(argv)
+    if split is None:
+        return None
+    prefix, rest = split
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument("--db", type=Path, default=None)
+    parent.add_argument("--owner", default=None)
+    parent.add_argument("--session", default=None)
+    parent.add_argument("--project", default=None)
+    parent.add_argument("--perm", action="append", default=[])
+    parent.add_argument("--now", type=float, default=None)
+    try:
+        known, unknown = parent.parse_known_args(prefix)
+    except SystemExit:
+        return None
+    if unknown:
+        return None
+    merged: list[str] = []
+    rest_has_db = any(item == "--db" or item.startswith("--db=") for item in rest)
+    rest_has_owner = any(item == "--owner" or item.startswith("--owner=") for item in rest)
+    rest_has_session = any(item == "--session" or item.startswith("--session=") for item in rest)
+    rest_has_project = any(item == "--project" or item.startswith("--project=") for item in rest)
+    rest_has_now = any(item == "--now" or item.startswith("--now=") for item in rest)
+    if known.db is not None and not rest_has_db:
+        merged.extend(["--db", str(known.db)])
+    if known.owner is not None and not rest_has_owner:
+        merged.extend(["--owner", known.owner])
+    if known.session is not None and not rest_has_session:
+        merged.extend(["--session", known.session])
+    if known.project is not None and not rest_has_project:
+        merged.extend(["--project", known.project])
+    if known.now is not None and not rest_has_now:
+        merged.extend(["--now", str(known.now)])
+    merged.extend(rest)
+    return merged
+
+
 def main(argv: list[str] | None = None) -> int:
     argv_list = sys.argv[1:] if argv is None else list(argv)
     if _argv_requests_package_version(argv_list):
         return cmd_version()
+    doctor_argv = _doctor_argv_from_cli(argv_list)
+    if doctor_argv is not None:
+        parser = build_doctor_parser()
+        try:
+            ns = parser.parse_args(doctor_argv)
+            return cmd_doctor(ns)
+        except SystemExit as exc:
+            code = exc.code
+            return 0 if code in (0, None) else 2
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     parser = build_parser()
     ns = parser.parse_args(argv_list)
     try:
