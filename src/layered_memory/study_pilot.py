@@ -24,7 +24,6 @@ import math
 import secrets
 import sqlite3
 import statistics
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -32,6 +31,7 @@ from typing import Any, Iterable
 
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.service import DAY, Access, MemoryService, tokens
+from layered_memory.study_glossary import write_stdout_utf8 as _write_stdout_utf8
 from layered_memory.study_guardrail import StudyLedgerService, _course_key
 
 
@@ -574,20 +574,6 @@ def build_pilot_parser() -> argparse.ArgumentParser:
     parser.add_argument("--format", choices=("json", "markdown"), default="markdown", help="Output format")
     parser.add_argument("--output", type=Path, default=None, help="Optional UTF-8 output file path")
     return parser
-
-
-def _write_stdout_utf8(text: str) -> None:
-    """Write UTF-8 safely even on non-UTF-8 Windows consoles without breaking StringIO mocks."""
-    stream = sys.stdout
-    try:
-        stream.write(text + "\n")
-    except UnicodeEncodeError:
-        buf = getattr(stream, "buffer", None)
-        if buf is not None:
-            buf.write((text + "\n").encode("utf-8", errors="replace"))
-            buf.flush()
-        else:
-            stream.write(text.encode("ascii", errors="replace").decode("ascii") + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:

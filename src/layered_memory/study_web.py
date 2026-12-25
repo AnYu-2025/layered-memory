@@ -898,6 +898,8 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 now_q = qs.get("now", [None])[0]
                 try:
                     now_val = float(now_q) if now_q not in (None, "") else None
+                    if now_val is not None and not math.isfinite(now_val):
+                        raise ValueError("query parameter 'now' must be a finite number")
                     self._send_json(HTTPStatus.OK, app.get_state(course=course, lecture=lecture, now=now_val))
                 except Exception as exc:
                     self._send_json(

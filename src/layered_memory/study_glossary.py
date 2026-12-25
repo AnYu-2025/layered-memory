@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import sqlite3
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,44 @@ from typing import Any, Iterable
 
 from layered_memory.batch import _audit_connect, export_memories, import_jsonl
 from layered_memory.service import Access, Hit, MemoryService
+
+
+def write_stdout_utf8(text: str) -> None:
+    """Write UTF-8 safely even on non-UTF-8 Windows consoles without breaking StringIO mocks."""
+    stream = sys.stdout
+    try:
+        stream.write(text + "\n")
+    except UnicodeEncodeError:
+        buf = getattr(stream, "buffer", None)
+        if buf is not None:
+            buf.write((text + "\n").encode("utf-8", errors="replace"))
+            buf.flush()
+        else:
+            stream.write(text.encode("ascii", errors="replace").decode("ascii") + "\n")
+
+
+def _protected_field_keys_batch(db_path: Path | str, memory_ids: Iterable[str]) -> dict[str, set[str]]:
+    """Batch-load field keys that have a permission lock or are ``reflection``."""
+    ids = list(dict.fromkeys(str(m) for m in memory_ids if m))
+    out: dict[str, set[str]] = {}
+    if not ids:
+        return out
+    db = _audit_connect(db_path)
+    try:
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = db.execute(
+                f"""SELECT memory_id, key FROM fields
+                    WHERE memory_id IN ({placeholders}) AND deleted IS NULL
+                      AND (permission IS NOT NULL OR key = 'reflection')""",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                out.setdefault(str(r["memory_id"]), set()).add(str(r["key"]))
+        return out
+    finally:
+        db.close()
 
 
 def _list_course_memory_ids(db_path: Path | str, owner: str, course_id: str | None) -> list[str]:
@@ -214,7 +253,10 @@ class StudyGlossary:
     def __init__(self, sidecar_path: Path | str) -> None:
         self.path = Path(sidecar_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._terms_cache: dict[tuple[str, str | None, bool], tuple[tuple[int, int], list[GlossaryEntry]]] = {}
+        self._terms_cache: dict[
+            tuple[str, str | None, bool],
+            tuple[tuple[int, int, bytes, int, int], list[GlossaryEntry]],
+        ] = {}
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -223,10 +265,21 @@ class StudyGlossary:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _stat_sig(self) -> tuple[int, int] | None:
+    def _stat_sig(self) -> tuple[int, int, bytes, int, int] | None:
         try:
             st = self.path.stat()
-            return (st.st_mtime_ns, st.st_size)
+            change_counter = b""
+            if st.st_size >= 28:
+                with self.path.open("rb") as fh:
+                    fh.seek(24)
+                    change_counter = fh.read(4)
+            wal_path = self.path.with_name(f"{self.path.name}-wal")
+            try:
+                wal_st = wal_path.stat()
+                wal_mtime, wal_size = wal_st.st_mtime_ns, wal_st.st_size
+            except OSError:
+                wal_mtime, wal_size = 0, 0
+            return (st.st_mtime_ns, st.st_size, change_counter, wal_mtime, wal_size)
         except OSError:
             return None
 
@@ -563,6 +616,7 @@ class StudyGlossary:
             if course_ids
             else []
         )
+        protected_map = _protected_field_keys_batch(svc.path, course_ids)
         visible_rows: list[dict[str, Any]] = []
         skipped = 0
         import_ops: list[dict[str, Any]] = []
@@ -571,19 +625,32 @@ class StudyGlossary:
             if "error" in row:
                 skipped += 1
                 continue
-            visible_rows.append(row)
-            summary = row.get("summary")
+            mid = str(row["memory_id"])
+            blocked = protected_map.get(mid, set())
+            clean_row = dict(row)
+            clean_fields = {
+                str(k): str(v)
+                for k, v in (row.get("fields") or {}).items()
+                if str(k) not in blocked and str(k) != "reflection"
+            }
+            clean_perm_fields = {
+                str(k): str(v)
+                for k, v in (row.get("permanent_fields") or {}).items()
+                if str(k) not in blocked and str(k) != "reflection"
+            }
+            if "fields" in clean_row:
+                clean_row["fields"] = clean_fields
+            if "permanent_fields" in clean_row:
+                clean_row["permanent_fields"] = clean_perm_fields
+            visible_rows.append(clean_row)
+            summary = clean_row.get("summary")
             if summary:
-                merged_fields: dict[str, str] = {}
-                for k, v in (row.get("fields") or {}).items():
-                    merged_fields[str(k)] = str(v)
-                for k, v in (row.get("permanent_fields") or {}).items():
-                    merged_fields[str(k)] = str(v)
+                merged_fields: dict[str, str] = {**clean_fields, **clean_perm_fields}
                 op: dict[str, Any] = {
                     "op": "record",
-                    "question": f"relay:{row['memory_id']}",
+                    "question": f"relay:{clean_row['memory_id']}",
                     "answer": str(summary),
-                    "source_key": f"relay-{row['memory_id']}-v{row['version']}",
+                    "source_key": f"relay-{clean_row['memory_id']}-v{clean_row['version']}",
                     "summary": str(summary),
                     "scope": scope,
                 }
@@ -623,6 +690,14 @@ class StudyGlossary:
         fmt = bundle.get("format")
         if fmt != COURSE_BUNDLE_FORMAT:
             raise ValueError(f"Unsupported bundle format {fmt!r}; expected {COURSE_BUNDLE_FORMAT!r}")
+        if "course_id" in bundle:
+            bundle_course = bundle.get("course_id")
+            if bundle_course is not None and not isinstance(bundle_course, str):
+                raise ValueError("course bundle course_id must be a string or null")
+            if _normalize_course_id(bundle_course) != _normalize_course_id(access.project):
+                raise ValueError(
+                    f"course bundle course_id mismatch: bundle={bundle_course!r}, target={access.project!r}"
+                )
 
         raw_terms = bundle.get("glossary_terms")
         if raw_terms is None:

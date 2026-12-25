@@ -17,6 +17,7 @@ Design grounding (documented in the Plan B StudyLedger proposal):
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import time
@@ -343,38 +344,50 @@ class StudyLedgerService:
         concepts = _clean_concepts(key_concepts) or _fallback_concepts_from_summary(summary)
         cid = _course_key(access.project)
         next_due = eff_now + REVIEW_INTERVAL_DAYS[0] * DAY
+        deduplicated = False
         conn = self._connect()
         try:
+            existing = conn.execute(
+                "SELECT memory_id FROM study_cards WHERE owner = ? AND memory_id = ?",
+                (access.owner, adm.memory_id),
+            ).fetchone()
+            if existing is not None:
+                deduplicated = True
+                conn.execute(
+                    "UPDATE study_cards SET updated_at = ? WHERE owner = ? AND memory_id = ?",
+                    (eff_now, access.owner, adm.memory_id),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO study_cards (
+                           memory_id, owner, session, project, course_id, lecture_id,
+                           canonical_key, point_id, source_key, source_type, source_ref,
+                           raw_question, raw_answer, key_concepts_json,
+                           has_sensitive_reflection, is_demo, created_at, updated_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        adm.memory_id,
+                        access.owner,
+                        access.session,
+                        access.project,
+                        cid,
+                        access.session,
+                        canonical_key,
+                        point_id,
+                        source_key,
+                        source_type,
+                        source_ref,
+                        question,
+                        raw_transcript,
+                        json.dumps(concepts, ensure_ascii=False),
+                        1 if has_reflection else 0,
+                        1 if is_demo else 0,
+                        eff_now,
+                        eff_now,
+                    ),
+                )
             conn.execute(
-                """INSERT INTO study_cards (
-                       memory_id, owner, session, project, course_id, lecture_id,
-                       canonical_key, point_id, source_key, source_type, source_ref,
-                       raw_question, raw_answer, key_concepts_json,
-                       has_sensitive_reflection, is_demo, created_at, updated_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    adm.memory_id,
-                    access.owner,
-                    access.session,
-                    access.project,
-                    cid,
-                    access.session,
-                    canonical_key,
-                    point_id,
-                    source_key,
-                    source_type,
-                    source_ref,
-                    question,
-                    raw_transcript,
-                    json.dumps(concepts, ensure_ascii=False),
-                    1 if has_reflection else 0,
-                    1 if is_demo else 0,
-                    eff_now,
-                    eff_now,
-                ),
-            )
-            conn.execute(
-                """INSERT INTO review_schedule (
+                """INSERT OR IGNORE INTO review_schedule (
                        memory_id, owner, course_id, stage_index, next_review_at
                    ) VALUES (?, ?, ?, 0, ?)""",
                 (adm.memory_id, access.owner, cid, next_due),
@@ -388,6 +401,7 @@ class StudyLedgerService:
             "version": adm.version,
             "point_id": point_id,
             "status": adm.status,
+            "deduplicated": deduplicated,
             "course_id": cid,
             "lecture_id": access.session,
             "canonical_key": canonical_key,
@@ -453,6 +467,7 @@ class StudyLedgerService:
                 ))
             cur_ver = int(new_v)
 
+        partial_error: str | None = None
         if detail_updates:
             for key, value in detail_updates.items():
                 old_raw, field_perm = self._read_field_meta(access.owner, memory_id, str(key))
@@ -466,12 +481,8 @@ class StudyLedgerService:
                     now=eff_now,
                 )
                 if new_v is None:
-                    return {
-                        "updated": False,
-                        "memory_id": memory_id,
-                        "version": cur_ver,
-                        "reason": f"correct_detail_rejected:{key}",
-                    }
+                    partial_error = f"correct_detail_rejected:{key}"
+                    break
                 updated_any = True
                 redact_field = bool(field_perm) or str(key) == "reflection"
                 logs_to_write.append((
@@ -508,7 +519,7 @@ class StudyLedgerService:
         finally:
             conn.close()
 
-        return {
+        result_dict: dict[str, Any] = {
             "updated": updated_any,
             "memory_id": memory_id,
             "version": cur_ver,
@@ -517,6 +528,10 @@ class StudyLedgerService:
             "summary_revision": int(after_mem["summary_revision"]) if after_mem else None,
             "logged_changes": len(logs_to_write),
         }
+        if partial_error is not None:
+            result_dict["partial_error"] = partial_error
+            result_dict["reason"] = partial_error
+        return result_dict
 
     def submit_errata(
         self,
@@ -680,6 +695,11 @@ class StudyLedgerService:
         pass_threshold: float = DEFAULT_PASS_THRESHOLD,
     ) -> dict[str, Any]:
         """Grade a recall attempt deterministically, update 1d/3d/7d schedule, then reveal."""
+        if isinstance(pass_threshold, bool):
+            raise ValueError("pass_threshold must be a finite number between 0.0 and 1.0")
+        thr = float(pass_threshold)
+        if not math.isfinite(thr) or thr < 0.0 or thr > 1.0:
+            raise ValueError(f"pass_threshold must be within [0.0, 1.0]; got {pass_threshold!r}")
         eff_now = float(now if now is not None else time.time())
         live = self.svc.get_memory(access, memory_id, now=eff_now)
         if live is None:
