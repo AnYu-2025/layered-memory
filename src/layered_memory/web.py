@@ -17,6 +17,10 @@ Security boundary (per SECURITY.md):
   and enforce a per-connection socket read timeout (default 10s, 408).
 - Holds a single ``MemoryService`` instance in-process so 5-second monotonic
   detail tickets can be issued and redeemed interactively.
+- The offline workbench UI calls authenticated Doctor, packer, timeline,
+  policy, graph, consolidate, handoff, and Markdown export APIs. Dynamic
+  content is rendered without ``innerHTML``. ``GET /api/workbench/capabilities``
+  is authenticated, read-only, and never opens the database.
 """
 
 # SPDX-License-Identifier: MIT
@@ -59,6 +63,7 @@ from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_tex
 from layered_memory.packer import pack_context
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.timeline import build_digest, build_timeline
+from layered_memory.web_ui import workbench_capabilities
 from layered_memory.snapshots import (
     SnapshotError,
     create_snapshot,
@@ -2168,6 +2173,31 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 return
             if parsed.path == "/api/health":
                 self._send_json(HTTPStatus.OK, {"ok": True, "version": __version__})
+                return
+            if parsed.path == "/api/workbench/capabilities":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "Unauthorized"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                extra = sorted(qs)
+                if extra:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "ok": False,
+                            "error": "workbench capabilities does not accept client-supplied path, owner, or now",
+                            "type": "ValueError",
+                        },
+                    )
+                    return
+                self._send_json(HTTPStatus.OK, workbench_capabilities())
                 return
             if parsed.path == "/api/health/doctor":
                 origin_err = self._check_origin_and_fetch_site()

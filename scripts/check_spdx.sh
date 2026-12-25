@@ -8,7 +8,8 @@ cd "$ROOT"
 fail=0
 for f in src/layered_memory/__init__.py src/layered_memory/__main__.py \
          src/layered_memory/backup.py src/layered_memory/batch.py src/layered_memory/cli.py \
-         src/layered_memory/web.py src/layered_memory/study_glossary.py \
+         src/layered_memory/web.py src/layered_memory/web_ui.py \
+         src/layered_memory/study_glossary.py \
          src/layered_memory/study_guardrail.py src/layered_memory/study_web.py \
          src/layered_memory/study_relay.py src/layered_memory/study_eval.py \
          src/layered_memory/study_ingest.py src/layered_memory/study_pilot.py \

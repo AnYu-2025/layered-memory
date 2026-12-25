@@ -94,6 +94,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
     ]
     for opt_name in (
         "web.py",
+        "web_ui.py",
         "study_glossary.py",
         "study_guardrail.py",
         "study_web.py",
@@ -516,6 +517,7 @@ def check_packaging(
                 "src/layered_memory/timeline.py",
                 "src/layered_memory/policy.py",
                 "src/layered_memory/handoff.py",
+                "src/layered_memory/web_ui.py",
             ):
                 if not any(m.endswith(f"/{required_item}") for m in members):
                     raise RuntimeError(f"sdist missing {required_item}")

@@ -244,10 +244,35 @@
     }
     .toast.err { border-color: var(--danger); background: rgba(242, 95, 107, 0.13); color: var(--danger); }
     .toast.ok { border-color: var(--success); background: rgba(33, 197, 139, 0.12); color: var(--success); }
+
+    .workbench-shell { margin-top: 18px; }
+    .workbench-shell h2 { margin: 0 0 8px; font-size: 16px; }
+    .wb-pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 12px;
+      overflow: auto;
+      max-height: 280px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 8px 0 0;
+    }
+    .wb-list { margin: 8px 0 0; padding-left: 18px; }
+    .wb-list li { margin: 4px 0; }
   </style>
 </head>
 <body>
   <div id="root"></div>
+  <div id="lm-workbench-markers" hidden data-workbench="local-workbench">
+    <span data-workbench-tab="overview">Overview &amp; Health</span>
+    <span data-workbench-tab="packer">Context Packer</span>
+    <span data-workbench-tab="timeline">Timeline &amp; Digest</span>
+    <span data-workbench-tab="policy">Policy &amp; Secret Scan</span>
+    <span data-workbench-tab="graph">Graph &amp; Consolidate</span>
+    <span data-workbench-tab="handoff">Handoff &amp; Export</span>
+  </div>
   <script id="lm-bootstrap" type="application/json">__LM_BOOTSTRAP_JSON__</script>
   <script>
   /* =========================================================================
@@ -622,6 +647,608 @@
     );
   }
 
+  /* ======================= Local Web UI Workbench ======================= */
+
+  function wbText(value) {
+    if (value === null || value === undefined) return "";
+    if (typeof value === "string") return value;
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch (_err) {
+      return String(value);
+    }
+  }
+
+  function wbCopy(text) {
+    const value = String(text || "");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(value);
+    }
+    const area = document.createElement("textarea");
+    area.value = value;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+    return Promise.resolve();
+  }
+
+  function wbSkipJsonWs(text, index) {
+    let i = index;
+    while (i < text.length && (text[i] === " " || text[i] === "\n" || text[i] === "\r" || text[i] === "\t")) i += 1;
+    return i;
+  }
+
+  function wbReadJsonString(text, index) {
+    let i = index + 1;
+    while (i < text.length) {
+      if (text[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (text[i] === '"') return i + 1;
+      i += 1;
+    }
+    throw new Error("unterminated JSON string");
+  }
+
+  function wbReadJsonValue(text, index) {
+    let i = wbSkipJsonWs(text, index);
+    const start = i;
+    const ch = text[i];
+    if (ch === '"') return wbReadJsonString(text, i);
+    if (ch === "{" || ch === "[") {
+      const stack = [ch];
+      let inStr = false;
+      i += 1;
+      while (i < text.length) {
+        const cur = text[i];
+        if (inStr) {
+          if (cur === "\\") {
+            i += 2;
+            continue;
+          }
+          if (cur === '"') inStr = false;
+          i += 1;
+          continue;
+        }
+        if (cur === '"') {
+          inStr = true;
+          i += 1;
+          continue;
+        }
+        if (cur === "{" || cur === "[") stack.push(cur);
+        if (cur === "}" || cur === "]") {
+          const open = stack.pop();
+          if ((cur === "}" && open !== "{") || (cur === "]" && open !== "[")) {
+            throw new Error("mismatched JSON value");
+          }
+          if (stack.length === 0) return i + 1;
+        }
+        i += 1;
+      }
+      throw new Error("unterminated JSON value");
+    }
+    while (i < text.length && text[i] !== "," && text[i] !== "}" && text[i] !== "]" && text[i] !== " " && text[i] !== "\n" && text[i] !== "\r" && text[i] !== "\t") {
+      i += 1;
+    }
+    if (i === start) throw new Error("invalid JSON value");
+    return i;
+  }
+
+  function wbExtractHandoffPacketJson(raw) {
+    const text = String(raw || "");
+    let i = wbSkipJsonWs(text, 0);
+    if (text[i] !== "{") throw new Error("handoff export must be a JSON object");
+    i += 1;
+    const kept = [];
+    while (i < text.length) {
+      i = wbSkipJsonWs(text, i);
+      if (text[i] === "}") break;
+      if (text[i] !== '"') throw new Error("invalid JSON object key");
+      const keyEnd = wbReadJsonString(text, i);
+      const key = JSON.parse(text.slice(i, keyEnd));
+      i = wbSkipJsonWs(text, keyEnd);
+      if (text[i] !== ":") throw new Error("invalid JSON object");
+      i += 1;
+      const valueStart = wbSkipJsonWs(text, i);
+      const valueEnd = wbReadJsonValue(text, valueStart);
+      if (key !== "ok" && key !== "dropped_permissions") {
+        kept.push(JSON.stringify(key) + ":" + text.slice(valueStart, valueEnd));
+      }
+      i = wbSkipJsonWs(text, valueEnd);
+      if (text[i] === ",") i += 1;
+    }
+    return "{" + kept.join(",") + "}";
+  }
+
+  function wbDownload(filename, text, mime) {
+    const blob = new Blob([String(text || "")], { type: mime || "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function WorkbenchPanel({ session, project, nowSec, activePerms, busy, callGet, callPost, callPostRaw, callPostRawBody }) {
+    const [wbTab, setWbTab] = useState("overview");
+    const [caps, setCaps] = useState(null);
+    const [doctor, setDoctor] = useState(null);
+    const [audit, setAudit] = useState(null);
+    const [packQuery, setPackQuery] = useState("猪脚饭");
+    const [packBudget, setPackBudget] = useState(800);
+    const [packFormat, setPackFormat] = useState("markdown");
+    const [packResult, setPackResult] = useState(null);
+    const [tlBucket, setTlBucket] = useState("day");
+    const [tlLookback, setTlLookback] = useState(30);
+    const [timeline, setTimeline] = useState(null);
+    const [digest, setDigest] = useState(null);
+    const [policyReport, setPolicyReport] = useState(null);
+    const [scanText, setScanText] = useState("token example");
+    const [scanResult, setScanResult] = useState(null);
+    const [graphQuery, setGraphQuery] = useState("猪脚饭");
+    const [graphHops, setGraphHops] = useState(1);
+    const [graphRecall, setGraphRecall] = useState(null);
+    const [neighborId, setNeighborId] = useState("");
+    const [neighbors, setNeighbors] = useState(null);
+    const [planThreshold, setPlanThreshold] = useState("0.75");
+    const [planResult, setPlanResult] = useState(null);
+    const [handoffQuery, setHandoffQuery] = useState("");
+    const [handoffBudget, setHandoffBudget] = useState(4000);
+    const [handoffPacket, setHandoffPacket] = useState(null);
+    const [handoffPacketJson, setHandoffPacketJson] = useState("");
+    const [handoffVerify, setHandoffVerify] = useState(null);
+    const [mdExport, setMdExport] = useState(null);
+
+    const qsBase = () => {
+      const qs = new URLSearchParams();
+      qs.set("session", session);
+      qs.set("project", project);
+      qs.set("now", String(nowSec));
+      return qs;
+    };
+
+    const loadOverview = async () => {
+      const cap = await callGet("/api/workbench/capabilities", "读取工作台能力清单");
+      if (cap) setCaps(cap);
+      const health = await callGet("/api/health/doctor", "运行只读 doctor 诊断");
+      if (health) setDoctor(health);
+      const chain = await callGet("/api/audit/verify", "校验审计哈希链");
+      if (chain) setAudit(chain);
+    };
+
+    const runPack = async () => {
+      const budget = parseInt(String(packBudget), 10);
+      const res = await callPost("/api/pack", {
+        query: packQuery,
+        budget_tokens: Number.isFinite(budget) ? budget : 800,
+        format: packFormat,
+      }, "按 token 预算打包上下文");
+      if (res) setPackResult(res);
+    };
+
+    const runTimeline = async () => {
+      const lookback = parseInt(String(tlLookback), 10);
+      const days = Number.isFinite(lookback) && lookback > 0 ? lookback : 30;
+      const since = nowSec - days * BOOT.day_seconds;
+      const qs = qsBase();
+      qs.set("bucket", tlBucket);
+      qs.set("since", String(since));
+      qs.set("limit", "200");
+      const tl = await callGet("/api/timeline?" + qs.toString(), "加载情景时间线");
+      if (tl) setTimeline(tl);
+      const dqs = qsBase();
+      dqs.set("since", String(since));
+      dqs.set("expiring_days", "7");
+      dqs.set("top_terms", "10");
+      const dg = await callGet("/api/digest?" + dqs.toString(), "加载会话摘要与衰减预测");
+      if (dg) setDigest(dg);
+    };
+
+    const runPolicyCheck = async () => {
+      const res = await callPost("/api/policy/check", { policy: {} }, "评估声明式策略");
+      if (res) setPolicyReport(res);
+    };
+
+    const runPolicyScan = async () => {
+      const res = await callPost("/api/policy/scan", { text: scanText }, "预检并脱敏凭据");
+      if (res) setScanResult(res);
+    };
+
+    const runGraphRecall = async () => {
+      const qs = qsBase();
+      qs.set("query", graphQuery);
+      qs.set("hops", String(graphHops));
+      qs.set("limit", "10");
+      const res = await callGet("/api/graph/recall?" + qs.toString(), "图谱多跳召回");
+      if (res) setGraphRecall(res);
+    };
+
+    const runNeighbors = async () => {
+      const qs = qsBase();
+      qs.set("memory_id", neighborId);
+      qs.set("limit", "20");
+      const res = await callGet("/api/graph/neighbors?" + qs.toString(), "查询图谱邻居");
+      if (res) setNeighbors(res);
+    };
+
+    const runPlan = async () => {
+      const qs = qsBase();
+      qs.set("threshold", String(planThreshold || "0.75"));
+      qs.set("limit", "50");
+      const res = await callGet("/api/consolidate/plan?" + qs.toString(), "只读整合计划");
+      if (res) setPlanResult(res);
+    };
+
+    const runHandoffExport = async () => {
+      const budget = parseInt(String(handoffBudget), 10);
+      const packed = await callPostRaw("/api/handoff/export", {
+        query: handoffQuery,
+        budget_tokens: Number.isFinite(budget) ? budget : 4000,
+        title: "workbench",
+      }, "导出可验证交接包");
+      if (packed && packed.data) {
+        const packet = {};
+        Object.keys(packed.data).forEach((key) => {
+          if (key !== "ok" && key !== "dropped_permissions") packet[key] = packed.data[key];
+        });
+        setHandoffPacket(packet);
+        setHandoffPacketJson(wbExtractHandoffPacketJson(packed.raw));
+        setHandoffVerify(null);
+      }
+    };
+
+    const runHandoffVerify = async () => {
+      if (!handoffPacketJson) return;
+      const res = await callPostRawBody(
+        "/api/handoff/verify",
+        { packetJson: handoffPacketJson },
+        "校验交接包完整性"
+      );
+      if (res) setHandoffVerify(res);
+    };
+
+    const runMarkdownExport = async () => {
+      const qs = qsBase();
+      qs.set("json", "1");
+      qs.set("limit", "200");
+      const res = await callGet("/api/export/markdown?" + qs.toString(), "导出 L1 Markdown 知识库");
+      if (res) setMdExport(res);
+    };
+
+    const tabs = [
+      ["overview", "Overview & Health"],
+      ["packer", "Context Packer"],
+      ["timeline", "Timeline & Digest"],
+      ["policy", "Policy & Secret Scan"],
+      ["graph", "Graph & Consolidate"],
+      ["handoff", "Handoff & Export"],
+    ];
+
+    const doctorReport = doctor && doctor.report ? doctor.report : doctor;
+    const auditInfo = audit && audit.verification ? audit.verification : audit;
+
+    return h("div", { className: "workbench-shell", "data-workbench": "local-workbench" },
+      h("div", { className: "card mb-3" },
+        h("h2", {}, "Local Web UI Workbench"),
+        h("div", { className: "muted" },
+          "离线单页工作台：Doctor、策略/密钥扫描、上下文打包、时间线、图谱、整合计划、审计链、交接包与 L1 Markdown 导出。全部渲染使用 textContent / createElement。"
+        )
+      ),
+      h("div", { className: "tabs" },
+        tabs.map(([id, label]) =>
+          h("button", {
+            key: id,
+            className: "tab-btn " + (wbTab === id ? "active" : ""),
+            "data-workbench-tab": id,
+            onClick: () => setWbTab(id),
+          }, label)
+        )
+      ),
+
+      wbTab === "overview"
+        ? h("div", { className: "card", "data-workbench-panel": "overview" },
+            h("h3", {}, "Overview & Health"),
+            h("div", { className: "row mb-3" },
+              h("button", { className: "btn-primary", disabled: busy, onClick: loadOverview }, "刷新诊断与审计链")
+            ),
+            caps
+              ? h("div", { className: "muted mb-2" },
+                  "modules: " + String((caps.modules || []).length) + " · routes: " + String((caps.routes || []).length)
+                )
+              : h("div", { className: "muted mb-2" }, "尚未加载 /api/workbench/capabilities"),
+            h("div", { className: "grid-equal" },
+              h("div", {},
+                h("div", { className: "stat-label" }, "Doctor"),
+                doctorReport
+                  ? h("div", {},
+                      h("span", { className: "badge " + (doctorReport.status === "ok" ? "ok" : "warn") },
+                        String(doctorReport.status || "unknown")
+                      ),
+                      h("pre", { className: "wb-pre" }, wbText({
+                        status: doctorReport.status,
+                        schema_version: doctorReport.schema_version,
+                        summary: doctorReport.summary,
+                        checks: (doctorReport.checks || []).map((c) => ({
+                          name: c.name, status: c.status, message: c.message,
+                        })),
+                      }))
+                    )
+                  : h("div", { className: "muted" }, "等待 doctor 报告")
+              ),
+              h("div", {},
+                h("div", { className: "stat-label" }, "Audit hash chain"),
+                auditInfo
+                  ? h("div", {},
+                      h("span", { className: "badge " + (auditInfo.ok ? "ok" : "err") },
+                        auditInfo.ok ? "chain ok" : "chain broken"
+                      ),
+                      h("pre", { className: "wb-pre" }, wbText({
+                        ok: auditInfo.ok,
+                        checked: auditInfo.checked,
+                        head_hash: auditInfo.head_hash,
+                        first_broken_seq: auditInfo.first_broken_seq,
+                        reason: auditInfo.reason,
+                      }))
+                    )
+                  : h("div", { className: "muted" }, "等待审计链校验")
+              )
+            )
+          )
+        : null,
+
+      wbTab === "packer"
+        ? h("div", { className: "card", "data-workbench-panel": "packer" },
+            h("h3", {}, "Context Packer"),
+            h("label", { className: "field-lbl" }, "Query"),
+            h("input", { value: packQuery, onInput: (e) => setPackQuery(e.target.value) }),
+            h("div", { className: "form-grid mt-2" },
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Token budget"),
+                h("input", {
+                  type: "range", min: "32", max: "4000", step: "8",
+                  value: String(packBudget),
+                  onInput: (e) => setPackBudget(parseInt(e.target.value, 10) || 800),
+                }),
+                h("input", {
+                  type: "number", min: "32", max: "1000000",
+                  value: String(packBudget),
+                  onInput: (e) => setPackBudget(parseInt(e.target.value, 10) || 800),
+                })
+              ),
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Format"),
+                h("select", { value: packFormat, onChange: (e) => setPackFormat(e.target.value) },
+                  h("option", { value: "markdown" }, "markdown"),
+                  h("option", { value: "xml" }, "xml"),
+                  h("option", { value: "json" }, "json")
+                )
+              )
+            ),
+            h("div", { className: "row mt-2" },
+              h("button", { className: "btn-primary", disabled: busy, onClick: runPack }, "打包上下文"),
+              packResult
+                ? h("span", { className: "badge primary" },
+                    String(packResult.used_tokens) + " / " + String(packResult.budget_tokens)
+                  )
+                : null,
+              packResult
+                ? h("button", { className: "btn-sm", onClick: () => wbCopy(packResult.rendered || "") }, "复制提示词")
+                : null
+            ),
+            packResult
+              ? h("pre", { className: "wb-pre" }, String(packResult.rendered || ""))
+              : h("div", { className: "muted mt-2" }, "打包结果将显示在这里，可复制到提示词。")
+          )
+        : null,
+
+      wbTab === "timeline"
+        ? h("div", { className: "card", "data-workbench-panel": "timeline" },
+            h("h3", {}, "Timeline & Digest"),
+            h("div", { className: "form-grid" },
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Bucket"),
+                h("select", { value: tlBucket, onChange: (e) => setTlBucket(e.target.value) },
+                  h("option", { value: "day" }, "day"),
+                  h("option", { value: "week" }, "week")
+                )
+              ),
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Lookback days"),
+                h("input", {
+                  type: "number", min: "1", max: "3650",
+                  value: String(tlLookback),
+                  onInput: (e) => setTlLookback(parseInt(e.target.value, 10) || 30),
+                })
+              )
+            ),
+            h("button", { className: "btn-primary", disabled: busy, onClick: runTimeline }, "加载时间线与摘要"),
+            timeline
+              ? h("div", { className: "mt-3" },
+                  h("div", { className: "stat-label" }, "Buckets"),
+                  h("ul", { className: "wb-list" },
+                    (timeline.buckets || []).map((bucket) =>
+                      h("li", { key: bucket.key },
+                        String(bucket.key) + " · " + String(bucket.count) + " memories"
+                      )
+                    )
+                  )
+                )
+              : null,
+            digest
+              ? h("div", { className: "mt-3" },
+                  h("div", { className: "stat-label" }, "Top terms"),
+                  h("ul", { className: "wb-list" },
+                    (digest.top_terms || []).map((term) =>
+                      h("li", { key: term.term }, String(term.term) + " × " + String(term.count))
+                    )
+                  ),
+                  h("div", { className: "stat-label mt-2" }, "Soon-to-expire"),
+                  h("ul", { className: "wb-list" },
+                    (digest.expiring_soon || []).length
+                      ? (digest.expiring_soon || []).map((item) =>
+                          h("li", { key: item.id },
+                            String(item.id) + " · " + String(item.summary || item.key || "")
+                          )
+                        )
+                      : h("li", {}, "none")
+                  )
+                )
+              : null
+          )
+        : null,
+
+      wbTab === "policy"
+        ? h("div", { className: "card", "data-workbench-panel": "policy" },
+            h("h3", {}, "Policy & Secret Scan"),
+            h("div", { className: "row mb-3" },
+              h("button", { className: "btn-primary", disabled: busy, onClick: runPolicyCheck }, "运行策略检查")
+            ),
+            policyReport
+              ? h("pre", { className: "wb-pre" }, wbText({
+                  ok: policyReport.ok,
+                  passed: policyReport.passed,
+                  error_count: policyReport.error_count,
+                  warning_count: policyReport.warning_count,
+                  checked_memories: policyReport.checked_memories,
+                  violations: policyReport.violations,
+                  summary: policyReport.summary,
+                }))
+              : h("div", { className: "muted" }, "策略报告只含规则、计数与 memory id。"),
+            h("label", { className: "field-lbl mt-3" }, "Pre-flight scan text"),
+            h("textarea", {
+              rows: "4",
+              value: scanText,
+              onInput: (e) => setScanText(e.target.value),
+            }),
+            h("button", { className: "btn-sm mt-2", disabled: busy, onClick: runPolicyScan }, "扫描并脱敏"),
+            scanResult
+              ? h("div", { className: "mt-2" },
+                  h("div", { className: "muted" }, "findings never echo raw secrets"),
+                  h("ul", { className: "wb-list" },
+                    (scanResult.findings || []).map((hit, idx) =>
+                      h("li", { key: String(idx) },
+                        String(hit.rule) + " @ " + String(hit.start) + "-" + String(hit.end)
+                      )
+                    )
+                  ),
+                  h("pre", { className: "wb-pre" }, String(scanResult.redacted_text || ""))
+                )
+              : null
+          )
+        : null,
+
+      wbTab === "graph"
+        ? h("div", { className: "card", "data-workbench-panel": "graph" },
+            h("h3", {}, "Graph & Consolidate"),
+            h("div", { className: "form-grid" },
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Graph recall query"),
+                h("input", { value: graphQuery, onInput: (e) => setGraphQuery(e.target.value) })
+              ),
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Hops"),
+                h("input", {
+                  type: "number", min: "0", max: "2",
+                  value: String(graphHops),
+                  onInput: (e) => setGraphHops(parseInt(e.target.value, 10) || 1),
+                })
+              )
+            ),
+            h("button", { className: "btn-primary", disabled: busy, onClick: runGraphRecall }, "图谱召回"),
+            graphRecall
+              ? h("ul", { className: "wb-list" },
+                  (graphRecall.hits || []).map((hit) =>
+                    h("li", { key: hit.memory_id },
+                      String(hit.memory_id) + " · hop " + String(hit.hop) + " · " + String(hit.summary || "")
+                    )
+                  )
+                )
+              : null,
+            h("label", { className: "field-lbl mt-3" }, "Neighbors memory id"),
+            h("input", { value: neighborId, onInput: (e) => setNeighborId(e.target.value) }),
+            h("button", { className: "btn-sm mt-2", disabled: busy, onClick: runNeighbors }, "查询邻居"),
+            neighbors
+              ? h("ul", { className: "wb-list" },
+                  (neighbors.neighbors || []).map((item) =>
+                    h("li", { key: item.memory_id + item.relation },
+                      String(item.relation) + " · " + String(item.direction) + " · " + String(item.memory_id)
+                    )
+                  )
+                )
+              : null,
+            h("label", { className: "field-lbl mt-3" }, "Consolidate threshold"),
+            h("input", { value: planThreshold, onInput: (e) => setPlanThreshold(e.target.value) }),
+            h("button", { className: "btn-sm mt-2", disabled: busy, onClick: runPlan }, "只读整合计划"),
+            planResult
+              ? h("pre", { className: "wb-pre" }, wbText({
+                  summary: planResult.summary,
+                  duplicate_clusters: planResult.duplicate_clusters,
+                  conflicts: planResult.conflicts,
+                  recommended_actions: planResult.recommended_actions,
+                }))
+              : h("div", { className: "muted mt-2" }, "dry-run 计划只返回 id、分数与原因码。")
+          )
+        : null,
+
+      wbTab === "handoff"
+        ? h("div", { className: "card", "data-workbench-panel": "handoff" },
+            h("h3", {}, "Handoff & Export"),
+            h("div", { className: "form-grid" },
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Handoff query"),
+                h("input", { value: handoffQuery, onInput: (e) => setHandoffQuery(e.target.value) })
+              ),
+              h("div", {},
+                h("label", { className: "field-lbl" }, "Budget tokens"),
+                h("input", {
+                  type: "number", min: "32",
+                  value: String(handoffBudget),
+                  onInput: (e) => setHandoffBudget(parseInt(e.target.value, 10) || 4000),
+                })
+              )
+            ),
+            h("div", { className: "row" },
+              h("button", { className: "btn-primary", disabled: busy, onClick: runHandoffExport }, "导出交接包"),
+              handoffPacket
+                ? h("button", { className: "btn-sm", onClick: () => wbCopy(wbText(handoffPacket)) }, "复制 JSON")
+                : null,
+              handoffPacket
+                ? h("button", {
+                    className: "btn-sm",
+                    onClick: () => wbDownload("handoff-packet.json", wbText(handoffPacket), "application/json"),
+                  }, "下载 JSON")
+                : null,
+              h("button", { className: "btn-sm", disabled: busy || !handoffPacketJson, onClick: runHandoffVerify }, "校验交接包")
+            ),
+            handoffPacket ? h("pre", { className: "wb-pre" }, wbText(handoffPacket)) : null,
+            handoffVerify ? h("pre", { className: "wb-pre" }, wbText(handoffVerify)) : null,
+            h("div", { className: "row mt-3" },
+              h("button", { className: "btn-ok", disabled: busy, onClick: runMarkdownExport }, "预览 L1 Markdown"),
+              mdExport
+                ? h("button", {
+                    className: "btn-sm",
+                    onClick: () => wbCopy(mdExport.markdown || ""),
+                  }, "复制 Markdown")
+                : null,
+              mdExport
+                ? h("button", {
+                    className: "btn-sm",
+                    onClick: () => wbDownload("memory-l1.md", mdExport.markdown || "", "text/markdown"),
+                  }, "下载 Markdown")
+                : null
+            ),
+            mdExport ? h("pre", { className: "wb-pre" }, String(mdExport.markdown || "")) : null
+          )
+        : null
+    );
+  }
+
   /* =============================== Root App =============================== */
 
   function App() {
@@ -756,6 +1383,86 @@
           return null;
         }
         if (!data.dry_run) await refreshState(data.now !== undefined ? data.now : null);
+        return data;
+      } catch (err) {
+        setBanner({ type: "err", msg: String(err) });
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const postJson = async (endpoint, bodyText, thoughtDesc) => {
+      setBusy(true);
+      setBanner(null);
+      try {
+        const resp = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-LM-Operator-Token": BOOT.operator_token,
+          },
+          body: bodyText,
+        });
+        const raw = await resp.text();
+        const data = JSON.parse(raw);
+        pushTrace(thoughtDesc, "POST " + endpoint, resp.status, data.ok ? "OK" : (data.error || "ERROR"));
+        if (!resp.ok || !data.ok) {
+          setBanner({ type: "err", msg: "[" + (data.type || resp.status) + "] " + (data.error || "操作未通过") });
+          return null;
+        }
+        return { data, raw };
+      } catch (err) {
+        setBanner({ type: "err", msg: String(err) });
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const callPostRaw = async (endpoint, body, thoughtDesc) => {
+      const fullBody = {
+        session,
+        project: project === "" ? null : project,
+        active_permissions: activePerms,
+        now: nowSec,
+        ...body,
+      };
+      return postJson(endpoint, JSON.stringify(fullBody), thoughtDesc);
+    };
+
+    const callPostRawBody = async (endpoint, body, thoughtDesc) => {
+      const packetJson = body && body.packetJson ? String(body.packetJson) : "";
+      const envelope = {
+        session,
+        project: project === "" ? null : project,
+        active_permissions: activePerms,
+        now: nowSec,
+      };
+      const encoded = JSON.stringify(envelope);
+      const bodyText = encoded.slice(0, -1) + ',"packet":' + packetJson + "}";
+      const packed = await postJson(endpoint, bodyText, thoughtDesc);
+      return packed ? packed.data : null;
+    };
+
+    const callGet = async (endpoint, thoughtDesc) => {
+      setBusy(true);
+      setBanner(null);
+      try {
+        const resp = await fetch(endpoint, {
+          headers: {
+            "X-LM-Operator-Token": BOOT.operator_token,
+          },
+        });
+        const ctype = resp.headers.get("Content-Type") || "";
+        const data = ctype.indexOf("application/json") >= 0
+          ? await resp.json()
+          : { ok: resp.ok, markdown: await resp.text() };
+        pushTrace(thoughtDesc, "GET " + endpoint, resp.status, data.ok ? "OK" : (data.error || "ERROR"));
+        if (!resp.ok || data.ok === false) {
+          setBanner({ type: "err", msg: "[" + (data.type || resp.status) + "] " + (data.error || "读取失败") });
+          return null;
+        }
         return data;
       } catch (err) {
         setBanner({ type: "err", msg: String(err) });
@@ -1430,6 +2137,18 @@
             )
           )
         : null,
+
+      h(WorkbenchPanel, {
+        session,
+        project,
+        nowSec,
+        activePerms,
+        busy,
+        callGet,
+        callPost,
+        callPostRaw,
+        callPostRawBody,
+      }),
 
       /* Bottom ReAct Wire Trace Log */
       h("div", { className: "card mt-3" },
