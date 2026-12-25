@@ -299,6 +299,23 @@ class StudyRelayService:
         finally:
             conn.close()
 
+    def get_last_export_cursor(self, access: Access) -> float:
+        """Return the latest exported delta ``until_ts`` cursor for this course (0.0 if none)."""
+        cid = _course_key(access.project)
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """SELECT MAX(until_ts) AS last_until
+                   FROM relay_history
+                   WHERE owner = ? AND course_id = ? AND direction = 'export'""",
+                (access.owner, cid),
+            ).fetchone()
+            if row is None or row["last_until"] is None:
+                return 0.0
+            return float(row["last_until"])
+        finally:
+            conn.close()
+
     def list_relay_history(self, access: Access, *, limit: int = 20) -> list[dict[str, Any]]:
         cid = _course_key(access.project)
         conn = self._connect()

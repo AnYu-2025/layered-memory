@@ -460,6 +460,7 @@ def run_scale_benchmark(
     counts: Iterable[int] = (50, 200),
     *,
     compare_wal: bool = True,
+    device_meta: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Measure real record/search/decay latency and DB size in delete vs WAL modes."""
     count_list = [int(c) for c in counts]
@@ -514,9 +515,15 @@ def run_scale_benchmark(
                 acts = svc.run_decay(acc, now=t0 + 30 * DAY, project="CS-BENCH")
                 dec_ms = (time.perf_counter() - t_dec_start) * 1000.0
 
+                t_cold_start = time.perf_counter()
+                fresh_svc = MemoryService(str(db_path))
+                _ = StudyLedgerService(fresh_svc)
+                cold_ms = (time.perf_counter() - t_cold_start) * 1000.0
+
                 results.append({
                     "journal_mode": mode,
                     "count": n,
+                    "cold_start_ms": round(cold_ms, 3),
                     "record_total_ms": round(rec_ms, 2),
                     "record_ms_per_item": round(rec_ms / n, 3),
                     "search_p50_ms": round(_percentile(search_samples_ms, 50), 3),
@@ -527,9 +534,15 @@ def run_scale_benchmark(
                     "sidecar_db_bytes": study.sidecar_path.stat().st_size,
                 })
 
+    clean_meta = {
+        str(k): str(v).strip()
+        for k, v in (device_meta or {}).items()
+        if str(v).strip()
+    }
     return {
         "platform": platform.platform(),
         "python_version": platform.python_version(),
+        "device_meta": clean_meta,
         "results": results,
     }
 
@@ -563,12 +576,19 @@ def format_eval_markdown(
         lines.extend([
             "## 二、SQLite delete vs WAL 规模微基准",
             "",
-            "| 模式 | 条数 | 写入 ms/条 | 检索 P50 ms | 检索 P95 ms | +30d 衰减 ms | 主库字节 | 旁路库字节 |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        dev_meta = bench_report.get("device_meta") or {}
+        if dev_meta:
+            meta_desc = " / ".join(f"{k}={v}" for k, v in dev_meta.items())
+            lines.extend([f"- 测试设备信息：`{meta_desc}`", ""])
+        lines.extend([
+            "| 模式 | 条数 | 冷启动 ms | 写入 ms/条 | 检索 P50 ms | 检索 P95 ms | +30d 衰减 ms | 主库字节 | 旁路库字节 |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
         for row in bench_report["results"]:
             lines.append(
-                f"| `{row['journal_mode']}` | {row['count']} | {row['record_ms_per_item']} | "
+                f"| `{row['journal_mode']}` | {row['count']} | {row.get('cold_start_ms', 0.0)} | "
+                f"{row['record_ms_per_item']} | "
                 f"{row['search_p50_ms']} | {row['search_p95_ms']} | {row['decay_30d_ms']} | "
                 f"{row['primary_db_bytes']} | {row['sidecar_db_bytes']} |"
             )
@@ -584,6 +604,10 @@ def build_eval_parser() -> argparse.ArgumentParser:
     parser.add_argument("--corpus", type=Path, default=None, help="Optional JSON corpus path (default: synthetic_smoke)")
     parser.add_argument("--bench-counts", default="50,200", help="Comma-separated counts for SQLite benchmark")
     parser.add_argument("--no-bench", action="store_true", help="Skip the SQLite delete vs WAL benchmark")
+    parser.add_argument("--device-model", default="", help="Optional real test device model label")
+    parser.add_argument("--device-soc", default="", help="Optional test device SoC label")
+    parser.add_argument("--device-ram", default="", help="Optional test device RAM label")
+    parser.add_argument("--device-os", default="", help="Optional test device OS label")
     parser.add_argument("--format", choices=("json", "markdown"), default="markdown", help="Output format")
     parser.add_argument("--output", type=Path, default=None, help="Optional UTF-8 output file path")
     return parser
@@ -597,7 +621,13 @@ def main(argv: list[str] | None = None) -> int:
     bench_report: dict[str, Any] | None = None
     if not args.no_bench:
         counts = [int(p.strip()) for p in str(args.bench_counts).split(",") if p.strip()]
-        bench_report = run_scale_benchmark(counts, compare_wal=True)
+        device_meta = {
+            "model": str(args.device_model),
+            "soc": str(args.device_soc),
+            "ram": str(args.device_ram),
+            "os": str(args.device_os),
+        }
+        bench_report = run_scale_benchmark(counts, compare_wal=True, device_meta=device_meta)
 
     if args.format == "json":
         text = json.dumps({"eval": eval_report, "benchmark": bench_report}, ensure_ascii=False, indent=2)

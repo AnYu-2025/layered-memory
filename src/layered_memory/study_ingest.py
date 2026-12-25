@@ -371,6 +371,9 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        if _is_disallowed_ip(ip_obj.ipv4_mapped):
+            return True
     return (
         ip_obj.is_loopback
         or ip_obj.is_private
@@ -736,8 +739,8 @@ class StudyIngestService:
             "hint_level": int(hint_level),
             "canonical_key": canonical_key,
             "term_label": term_label,
-            "lecture_id": str(card_row["lecture_id"]),
-            "source_ref": str(card_row["source_ref"]),
+            "lecture_id": sanitize_for_stateless_api(str(card_row["lecture_id"])).sanitized_text,
+            "source_ref": sanitize_for_stateless_api(str(card_row["source_ref"])).sanitized_text,
             "question": sanitize_for_stateless_api(raw_question).sanitized_text,
             "concept_count": len(concepts),
             "masked_concept_hints": masked_concepts if hint_level >= 2 else [],

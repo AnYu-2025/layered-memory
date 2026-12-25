@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import secrets
 import sqlite3
 import tempfile
@@ -47,7 +48,36 @@ def _opt_float(val: Any) -> float | None:
         return None
     if isinstance(val, bool):
         raise ValueError("numeric parameter must not be a boolean")
-    return float(val)
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError("numeric parameter must be finite")
+    return num
+
+
+def _req_float(val: Any, name: str) -> float:
+    if val is None or isinstance(val, bool):
+        raise ValueError(f"{name} must be a finite number (not boolean or null)")
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be a finite number")
+    return num
+
+
+def _req_int(val: Any, name: str) -> int:
+    if val is None or isinstance(val, bool):
+        raise ValueError(f"{name} must be an integer (not boolean or null)")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
+            raise ValueError(f"{name} must be an integer")
+        return int(val)
+    if isinstance(val, str):
+        raw = val.strip()
+        if not raw:
+            raise ValueError(f"{name} must be an integer")
+        return int(raw)
+    raise ValueError(f"{name} must be an integer")
 
 
 def _opt_str(val: Any) -> str | None:
@@ -275,6 +305,24 @@ class StudyWebApp:
                 "errata_overrode_previous": errata_res["overrode_previous"],
             }
 
+    def _list_available_courses(self, active_course: str | None) -> list[str]:
+        courses: set[str] = {self.default_course}
+        if active_course and active_course.strip():
+            courses.add(active_course.strip())
+        conn = sqlite3.connect(str(self.study.sidecar_path), timeout=10.0)
+        try:
+            for tbl in ("study_cards", "study_terms"):
+                for row in conn.execute(
+                    f"SELECT DISTINCT course_id FROM {tbl} WHERE owner = ?",
+                    (self.owner,),
+                ).fetchall():
+                    cid = str(row[0] or "").strip()
+                    if cid and cid != "__global__":
+                        courses.add(cid)
+        finally:
+            conn.close()
+        return sorted(courses)
+
     def get_state(
         self,
         *,
@@ -294,6 +342,8 @@ class StudyWebApp:
             snap["demo_seeded"] = self._demo_seeded
             snap["allowed_permissions"] = sorted(self.allowed_permissions)
             snap["deployment_mode"] = self.deployment_mode
+            snap["available_courses"] = self._list_available_courses(course)
+            snap["last_export_until_ts"] = self.relay.get_last_export_cursor(acc)
             snap["relay_history"] = self.relay.list_relay_history(acc)
             snap["pilot_report"] = self.pilot.generate_pilot_report(acc)
             return snap
@@ -338,9 +388,9 @@ class StudyWebApp:
 
             if path == "/api/study/clock":
                 if "advance_days" in payload and payload["advance_days"] is not None:
-                    self.current_now += float(payload["advance_days"]) * DAY
+                    self.current_now += _req_float(payload["advance_days"], "advance_days") * DAY
                 elif "now" in payload and payload["now"] is not None:
-                    self.current_now = float(payload["now"])
+                    self.current_now = _req_float(payload["now"], "now")
                 else:
                     raise ValueError("clock requires now or advance_days")
                 return {"ok": True, "now": self.current_now}
@@ -378,7 +428,7 @@ class StudyWebApp:
                 res = self.study.correct_note(
                     acc,
                     str(payload["memory_id"]),
-                    int(payload["version"]),
+                    _req_int(payload["version"], "version"),
                     new_summary=(str(payload["new_summary"]) if payload.get("new_summary") not in (None, "") else None),
                     detail_updates=detail_updates,
                     reason=str(payload.get("reason") or ""),
@@ -418,7 +468,7 @@ class StudyWebApp:
                     str(payload.get("response_text") or ""),
                     now=eff_now,
                     auto_confirm=bool(payload.get("auto_confirm", False)),
-                    pass_threshold=float(payload.get("pass_threshold", 0.60)),
+                    pass_threshold=_req_float(payload.get("pass_threshold", 0.60), "pass_threshold"),
                 )
                 return {"ok": True, "result": res}
 
@@ -426,7 +476,7 @@ class StudyWebApp:
                 res = self.study.confirm_after_recall(
                     acc,
                     str(payload["memory_id"]),
-                    int(payload["version"]),
+                    _req_int(payload["version"], "version"),
                     field_keys=_as_str_list(payload.get("field_keys")),
                     now=eff_now,
                     force_unverified=bool(payload.get("force_unverified", False)),
@@ -438,7 +488,7 @@ class StudyWebApp:
                 res = self.study.reveal_reflection_ticket(
                     acc,
                     str(payload["memory_id"]),
-                    int(payload["version"]),
+                    _req_int(payload["version"], "version"),
                     query=str(payload.get("query") or ""),
                     field_keys=fkeys,
                     now=eff_now,
@@ -467,7 +517,7 @@ class StudyWebApp:
 
             if path == "/api/study/search/hybrid":
                 query = str(payload.get("query") or "")
-                limit = int(payload.get("limit", 10))
+                limit = _req_int(payload.get("limit", 10), "limit")
                 direct_res = self.svc.search(acc, query, limit=limit, now=eff_now)
                 hybrid_res = self.study.glossary.hybrid_search(
                     self.svc, acc, query, limit=limit, now=eff_now
@@ -536,10 +586,16 @@ class StudyWebApp:
                 return {"ok": True, "result": res}
 
             if path == "/api/study/relay/delta-export":
+                if "since_ts" in payload and payload["since_ts"] not in (None, ""):
+                    since_ts = _req_float(payload["since_ts"], "since_ts")
+                elif payload.get("use_cursor"):
+                    since_ts = self.relay.get_last_export_cursor(acc)
+                else:
+                    since_ts = 0.0
                 packet = self.relay.export_delta_packet(
                     acc,
                     source_device=str(payload.get("source_device") or "local-web"),
-                    since_ts=float(_opt_float(payload.get("since_ts")) or 0.0),
+                    since_ts=since_ts,
                     packet_id=_opt_str(payload.get("packet_id")),
                     now=eff_now,
                 )
@@ -574,7 +630,7 @@ class StudyWebApp:
                 res = self.ingest.generate_socratic_hint(
                     acc,
                     str(payload["memory_id"]),
-                    hint_level=int(payload.get("hint_level", 1)),
+                    hint_level=_req_int(payload.get("hint_level", 1), "hint_level"),
                     now=eff_now,
                 )
                 return {"ok": True, "result": res}
@@ -608,7 +664,7 @@ class StudyWebApp:
                     str(payload["participant_hash"]),
                     str(payload["memory_id"]),
                     str(payload["response_text"]),
-                    study_ts=float(payload["study_ts"]),
+                    study_ts=_req_float(payload["study_ts"], "study_ts"),
                     quiz_ts=_opt_float(payload.get("quiz_ts")),
                     now=eff_now,
                 )
