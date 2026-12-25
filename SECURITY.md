@@ -53,6 +53,23 @@ model and security boundaries:
   types (`400`), and stalled request bodies exceeding `request_timeout_sec`
   (default 10s, `408`).
 
+## Optional StudyLedger frontend (`layered_memory.study_web`)
+
+The `layered-memory-study` (`python -m layered_memory.study_web`) server builds on
+`study_glossary.py` and `study_guardrail.py` with the same threat model and
+security controls as `layered_memory.web`:
+
+- Reuses the exact `Host` allowlist (`--allow-remote` keeps validation active
+  via `--allowed-host`), `Origin` / single `Sec-Fetch-Site`, non-ASCII-safe
+  `X-LM-Operator-Token`, read-only `GET /api/study/state?now=...`, CSP
+  (`frame-ancestors 'none'`), `Content-Length` / `Transfer-Encoding`, `413` body
+  cap, `400` type validation, and `408` read-timeout protections.
+- Stores StudyLedger workflow state (glossary terms, raw capture index,
+  correction logs, 1d/3d/7d recall schedule, and attempts) in a separate
+  sidecar SQLite file (`<db_stem>.study.db`) without altering Schema v4.
+- Calling `forget_note(..., erase_text=True)` scrubs raw text from **both**
+  `MemoryService` points and the sidecar `study_cards` / `review_attempts` rows.
+
 ## Reporting
 
 Prefer opening a private report to the repository owner (`ohGGBob`) rather than

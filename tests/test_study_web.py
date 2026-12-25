@@ -1,0 +1,363 @@
+# SPDX-License-Identifier: MIT
+"""Security and end-to-end HTTP tests for StudyLedger's local web server."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import socket
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from layered_memory import DAY
+from layered_memory.study_web import StudyWebApp, build_study_parser, make_study_handler
+from layered_memory.web import resolve_allowed_hosts
+
+
+class StudyWebServerTest(unittest.TestCase):
+    def _start_server(
+        self,
+        *,
+        max_body_bytes: int = 2 * 1024 * 1024,
+        request_timeout_sec: float = 10.0,
+        allowed_hosts: frozenset[str] | None = None,
+        seed_demo: bool = False,
+    ) -> tuple[StudyWebApp, int]:
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-web-test-")
+        self.addCleanup(tmp.cleanup)
+        db_path = Path(tmp.name) / "study.db"
+        app = StudyWebApp(
+            db_path,
+            initial_now=100.0 * DAY,
+            max_body_bytes=max_body_bytes,
+            request_timeout_sec=request_timeout_sec,
+            allowed_hosts=allowed_hosts,
+        )
+        if seed_demo:
+            app.seed_demo()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_study_handler(app))
+        port = int(server.server_address[1])
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        # LIFO order: shutdown -> join -> server_close
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2.0)
+        self.addCleanup(server.shutdown)
+        return app, port
+
+    def _req(
+        self,
+        port: int,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> tuple[int, dict[str, str], dict[str, Any] | str]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            try:
+                parsed: dict[str, Any] | str = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = raw
+            return resp.status, hdrs, parsed
+        finally:
+            conn.close()
+
+    def test_index_csp_headers_and_bootstrap_token(self) -> None:
+        app, port = self._start_server()
+        status, hdrs, body = self._req(port, "GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIsInstance(body, str)
+        self.assertIn(app.operator_token, body)
+        self.assertIn("frame-ancestors 'none'", hdrs.get("content-security-policy", ""))
+        self.assertEqual(hdrs.get("x-frame-options"), "DENY")
+        self.assertEqual(hdrs.get("referrer-policy"), "no-referrer")
+
+    def test_dns_rebinding_host_header_rejected_on_get_and_post(self) -> None:
+        app, port = self._start_server()
+        st1, _, b1 = self._req(port, "GET", "/", headers={"Host": "evil.example"})
+        self.assertEqual(st1, 403)
+        self.assertIsInstance(b1, dict)
+        self.assertEqual(b1["type"], "HostError")
+
+        st2, _, b2 = self._req(
+            port,
+            "POST",
+            "/api/study/seed-demo",
+            headers={"Host": f"127.0.0.1:{port + 1}", "X-LM-Operator-Token": app.operator_token},
+            body=b"{}",
+        )
+        self.assertEqual(st2, 403)
+        self.assertIsInstance(b2, dict)
+        self.assertEqual(b2["type"], "HostError")
+
+    def test_origin_and_duplicate_sec_fetch_site_rejected(self) -> None:
+        app, port = self._start_server()
+        st1, _, b1 = self._req(
+            port,
+            "GET",
+            "/api/study/state",
+            headers={
+                "X-LM-Operator-Token": app.operator_token,
+                "Origin": "http://evil.example",
+            },
+        )
+        self.assertEqual(st1, 403)
+        self.assertIsInstance(b1, dict)
+        self.assertEqual(b1["type"], "OriginError")
+
+        # Raw socket to send duplicate Sec-Fetch-Site headers
+        raw_req = (
+            f"GET /api/study/state HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"X-LM-Operator-Token: {app.operator_token}\r\n"
+            f"Sec-Fetch-Site: same-origin\r\n"
+            f"Sec-Fetch-Site: cross-site\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+            sock.sendall(raw_req)
+            chunks = []
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+            resp = b"".join(chunks).decode("utf-8", errors="replace")
+        self.assertIn("403", resp.splitlines()[0])
+        self.assertIn("OriginError", resp)
+
+    def test_state_requires_token_rejects_non_ascii_and_is_read_only(self) -> None:
+        app, port = self._start_server()
+        st_missing, _, _ = self._req(port, "GET", "/api/study/state")
+        self.assertEqual(st_missing, 403)
+
+        st_non_ascii, _, b_na = self._req(
+            port,
+            "GET",
+            "/api/study/state",
+            headers={"X-LM-Operator-Token": "令牌-非ASCII".encode("utf-8").decode("latin-1")},
+        )
+        self.assertEqual(st_non_ascii, 403)
+        self.assertIsInstance(b_na, dict)
+        self.assertEqual(b_na["type"], "CSRFError")
+
+        orig_now = app.current_now
+        preview_now = orig_now + 45 * DAY
+        st_ok, _, state = self._req(
+            port,
+            "GET",
+            f"/api/study/state?now={preview_now}",
+            headers={"X-LM-Operator-Token": app.operator_token},
+        )
+        self.assertEqual(st_ok, 200)
+        self.assertIsInstance(state, dict)
+        self.assertTrue(state["clock_is_preview"])
+        self.assertEqual(app.current_now, orig_now)
+
+    def test_post_framing_body_limit_and_type_error_handling(self) -> None:
+        app, port = self._start_server(max_body_bytes=64)
+        base_h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        # Transfer-Encoding rejected
+        st_te, _, _ = self._req(
+            port, "POST", "/api/study/clock", headers={**base_h, "Transfer-Encoding": "chunked"}, body=b"0\r\n\r\n"
+        )
+        self.assertEqual(st_te, 400)
+
+        # Negative Content-Length rejected
+        raw_cl = (
+            f"POST /api/study/clock HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"X-LM-Operator-Token: {app.operator_token}\r\n"
+            f"Content-Length: -5\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+            sock.sendall(raw_cl)
+            resp = sock.recv(4096).decode("utf-8", errors="replace")
+        self.assertIn("400", resp.splitlines()[0])
+
+        # Exceeds max_body_bytes -> 413
+        big = json.dumps({"note": "x" * 200}).encode("utf-8")
+        st_big, _, _ = self._req(port, "POST", "/api/study/clock", headers=base_h, body=big)
+        self.assertEqual(st_big, 413)
+
+        # Invalid parameter type -> 400 (never 500)
+        bad_type = json.dumps({"advance_days": []}).encode("utf-8")
+        st_type, _, _ = self._req(port, "POST", "/api/study/clock", headers=base_h, body=bad_type)
+        self.assertEqual(st_type, 400)
+
+    def test_stalled_post_body_returns_408_timeout(self) -> None:
+        app, port = self._start_server(request_timeout_sec=0.3)
+        req = (
+            f"POST /api/study/clock HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"X-LM-Operator-Token: {app.operator_token}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"Content-Length: 50\r\n"
+            f"Connection: close\r\n\r\n"
+            f"{{\"advance_days\": "
+        ).encode("ascii")
+        with socket.create_connection(("127.0.0.1", port), timeout=3.0) as sock:
+            sock.sendall(req)
+            chunks = []
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+            resp = b"".join(chunks).decode("utf-8", errors="replace")
+        self.assertIn("408", resp.splitlines()[0])
+        self.assertIn("TimeoutError", resp)
+
+    def test_allow_remote_keeps_host_validation_with_allowed_host(self) -> None:
+        parser = build_study_parser()
+        args = parser.parse_args(["--host", "0.0.0.0", "--allow-remote", "--allowed-host", "study.lan"])
+        allowed = resolve_allowed_hosts(args.host, args.allowed_host)
+        self.assertIn("study.lan", allowed)
+        self.assertNotIn("0.0.0.0", allowed)
+        app, port = self._start_server(allowed_hosts=allowed)
+        st_ok, _, _ = self._req(port, "GET", "/api/health", headers={"Host": f"study.lan:{port}"})
+        self.assertEqual(st_ok, 200)
+        st_bad, _, _ = self._req(port, "GET", "/api/health", headers={"Host": f"evil.lan:{port}"})
+        self.assertEqual(st_bad, 403)
+
+    def test_end_to_end_demo_seed_correction_quiz_ticket_search_and_decay(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        st, _, state = self._req(port, "GET", "/api/study/state", headers=h)
+        self.assertEqual(st, 200)
+        self.assertIsInstance(state, dict)
+        self.assertGreaterEqual(len(state["cards"]), 4)
+        self.assertTrue(all(c["is_demo"] for c in state["cards"]))
+
+        # Hybrid search finds TLB note from English alias not present in summary
+        st_s, _, sres = self._req(
+            port,
+            "POST",
+            "/api/study/search/hybrid",
+            headers=h,
+            body=json.dumps({"query": "Translation Lookaside Buffer"}).encode("utf-8"),
+        )
+        self.assertEqual(st_s, 200)
+        self.assertIsInstance(sres, dict)
+        self.assertGreaterEqual(sres["result"]["hybrid"]["expanded_only_count"], 1)
+
+        # Dual-column OCR correction on page-fault card
+        pf_card = [c for c in state["cards"] if c["canonical_key"] == "page-fault"][0]
+        st_c, _, cres = self._req(
+            port,
+            "POST",
+            "/api/study/correct",
+            headers=h,
+            body=json.dumps({
+                "memory_id": pf_card["memory_id"],
+                "version": pf_card["version"],
+                "new_summary": "缺页中断发生后，系统从磁盘调入目标页并更新页表",
+                "reason": "修正 OCR 错字",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_c, 200)
+        self.assertIsInstance(cres, dict)
+        self.assertTrue(cres["result"]["updated"])
+        new_ver = cres["result"]["version"]
+
+        # Open 5s ticket reflection field
+        st_t, _, tres = self._req(
+            port,
+            "POST",
+            "/api/study/ticket/reflection",
+            headers=h,
+            body=json.dumps({"memory_id": pf_card["memory_id"], "version": new_ver}).encode("utf-8"),
+        )
+        self.assertEqual(st_t, 200)
+        self.assertIsInstance(tres, dict)
+        self.assertTrue(tres["result"]["opened"])
+        self.assertIn("trap", tres["result"]["values"]["reflection"])
+
+        # Quiz start hides answer, passing attempt enables confirm
+        st_q, _, qres = self._req(
+            port,
+            "POST",
+            "/api/study/quiz/start",
+            headers=h,
+            body=json.dumps({"memory_id": pf_card["memory_id"]}).encode("utf-8"),
+        )
+        self.assertEqual(st_q, 200)
+        self.assertIsInstance(qres, dict)
+        self.assertTrue(qres["result"]["answer_hidden"])
+
+        st_sub, _, sub_res = self._req(
+            port,
+            "POST",
+            "/api/study/quiz/submit",
+            headers=h,
+            body=json.dumps({
+                "memory_id": pf_card["memory_id"],
+                "response_text": "磁盘调入，更新页表，恢复执行",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_sub, 200)
+        self.assertIsInstance(sub_res, dict)
+        self.assertTrue(sub_res["result"]["passed"])
+
+        st_cf, _, cf_res = self._req(
+            port,
+            "POST",
+            "/api/study/confirm",
+            headers=h,
+            body=json.dumps({"memory_id": pf_card["memory_id"], "version": new_ver}).encode("utf-8"),
+        )
+        self.assertEqual(st_cf, 200)
+        self.assertIsInstance(cf_res, dict)
+        self.assertTrue(cf_res["result"]["confirmed"])
+
+        # Export relay bundle
+        st_exp, _, exp_res = self._req(port, "POST", "/api/study/relay/export", headers=h, body=b"{}")
+        self.assertEqual(st_exp, 200)
+        self.assertIsInstance(exp_res, dict)
+        self.assertEqual(exp_res["result"]["format"], "studyledger.course_bundle.v1")
+
+        # Advance clock +30d and run scoped decay
+        self._req(port, "POST", "/api/study/clock", headers=h, body=json.dumps({"advance_days": 30}).encode("utf-8"))
+        st_d, _, d_res = self._req(
+            port, "POST", "/api/study/decay", headers=h, body=json.dumps({"scoped": True}).encode("utf-8")
+        )
+        self.assertEqual(st_d, 200)
+        self.assertIsInstance(d_res, dict)
+        self.assertGreaterEqual(d_res["result"]["action_count"], 1)
+
+    def test_forget_erase_endpoint_and_unknown_endpoint_404(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+        _, _, state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(state, dict)
+        aging = [c for c in state["cards"] if c["canonical_key"] == "legacy-batch-note"][0]
+        st_f, _, f_res = self._req(
+            port,
+            "POST",
+            "/api/study/forget",
+            headers=h,
+            body=json.dumps({"memory_id": aging["memory_id"], "erase_text": True}).encode("utf-8"),
+        )
+        self.assertEqual(st_f, 200)
+        self.assertIsInstance(f_res, dict)
+        self.assertTrue(f_res["result"]["sidecar_erased"])
+
+        st_404, _, _ = self._req(port, "POST", "/api/study/does-not-exist", headers=h, body=b"{}")
+        self.assertEqual(st_404, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

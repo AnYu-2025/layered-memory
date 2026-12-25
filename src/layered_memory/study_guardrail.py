@@ -187,7 +187,7 @@ class StudyLedgerService:
             row = db.execute(
                 """SELECT f.value FROM fields f
                    JOIN memories m ON m.id = f.memory_id
-                   WHERE m.owner = ? AND f.memory_id = ? AND f.key = ? AND f.deleted = 0""",
+                   WHERE m.owner = ? AND f.memory_id = ? AND f.key = ? AND f.deleted IS NULL""",
                 (owner, memory_id, key),
             ).fetchone()
             return str(row["value"]) if row is not None else None
@@ -532,14 +532,21 @@ class StudyLedgerService:
             now=eff_now,
             is_demo=is_demo,
         )
-        attested = self.svc.attest(
-            access,
-            errata_card["memory_id"],
-            errata_card["version"],
-            evidence_key=evidence_key,
-            observed_at=eff_verified,
-            now=eff_now,
-        )
+        attest_error: str | None = None
+        try:
+            attested = bool(
+                self.svc.attest(
+                    access,
+                    errata_card["memory_id"],
+                    errata_card["version"],
+                    evidence_key=evidence_key,
+                    observed_at=eff_verified,
+                    now=eff_now,
+                )
+            )
+        except PermissionError as exc:
+            attested = False
+            attest_error = str(exc)
 
         group_ids = {errata_card["memory_id"]} | {c["memory_id"] for c in previous_cards}
         search_res = self.svc.search(access, new_summary, limit=20, now=eff_now)
@@ -553,6 +560,7 @@ class StudyLedgerService:
             "errata_card": errata_card,
             "previous_cards": previous_cards,
             "attested": bool(attested),
+            "attest_error": attest_error,
             "verified_at": eff_verified,
             "evidence_key": evidence_key,
             "active_winner_id": active_winner_id,
@@ -862,22 +870,22 @@ class StudyLedgerService:
             return {"issued": False, "reason": "catalog_unavailable", "values": {}}
 
         _search, token = catalogued
-        expires_in = max(0.0, float(token.expires_at) - time.monotonic())
+        expires_in = 5.0
         values = self.svc.open_details(access, token, keys, now=eff_now)
         if values is None:
             return {
                 "issued": True,
                 "opened": False,
                 "reason": "ticket_open_failed",
-                "expires_in_seconds": round(expires_in, 2),
+                "expires_in_seconds": expires_in,
                 "values": {},
             }
         return {
             "issued": True,
             "opened": True,
-            "expires_in_seconds": round(expires_in, 2),
+            "expires_in_seconds": expires_in,
             "token_ttl_note": "5-second monotonic in-process ticket; expires automatically",
-            "available_keys": [str(k) for k, _label, _depth in token.entries],
+            "available_keys": list(values.keys()),
             "values": dict(values),
         }
 
@@ -918,7 +926,7 @@ class StudyLedgerService:
                         break
                 f_row = db.execute(
                     """SELECT COUNT(*) AS cnt FROM fields
-                       WHERE memory_id = ? AND deleted = 0 AND permanent = 0""",
+                       WHERE memory_id = ? AND deleted IS NULL AND permanent = 0""",
                     (mid,),
                 ).fetchone()
                 non_perm_fields = int(f_row["cnt"]) if f_row is not None else 0
