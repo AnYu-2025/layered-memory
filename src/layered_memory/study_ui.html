@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1B365D">
+<link rel="manifest" href="/manifest.webmanifest">
 <title>学迹 StudyLedger — 可控分层记忆学习工作台</title>
 <style>
   :root {
@@ -198,6 +200,7 @@
       <div class="topbar-meta">
         <span class="pill" id="tb-course">课程：-</span>
         <span class="pill" id="tb-clock">模拟时钟：-</span>
+        <span class="pill" id="tb-mode">部署模式：-</span>
         <span class="pill demo" id="tb-demo" hidden>含明确标注的演示数据</span>
       </div>
       <div class="btn-row" style="margin:0;">
@@ -302,6 +305,10 @@
     lastErrataResult: null,
     relayExportText: "",
     evalSmokeResult: null,
+    lastDraftResult: null,
+    activeHints: [],
+    pilotSmokeResult: null,
+    lastPilotEnroll: null,
     armedEraseId: null,
     listeners: [],
     subscribe(fn) { this.listeners.push(fn); },
@@ -345,11 +352,58 @@
     },
   };
 
+  // --- OfflineQueue: local draft-only queue (never stores tokens or ticket secrets) ---
+  const OfflineQueue = {
+    key(course) { return "studyledger_offline_queue_v1:" + (course || "default"); },
+    list(course) {
+      try {
+        const raw = window.localStorage.getItem(this.key(course));
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch (_e) { return []; }
+    },
+    save(course, items) {
+      try { window.localStorage.setItem(this.key(course), JSON.stringify(items)); } catch (_e) {}
+    },
+    add(course, draft) {
+      const items = this.list(course);
+      items.push(Object.assign({}, draft, { queued_at: new Date().toISOString() }));
+      this.save(course, items);
+      return items.length;
+    },
+    clear(course) { this.save(course, []); },
+  };
+
   // --- Views ---
   function renderCapture(s) {
     const activeCards = s.cards.filter((c) => !c.forgotten);
     const permanentCount = activeCards.filter((c) => c.permanent).length;
     const dueCount = s.due_reviews.length;
+    const draft = StudyStore.lastDraftResult;
+    const queued = OfflineQueue.list(StudyStore.course);
+    const draftFeedback = draft ? `
+      <div class="ticket-box" id="draft-feedback" style="margin-top:10px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="pill ok">来源：${esc(draft.draft_origin)}（无状态抽取）</span>
+          <span class="pill ${draft.desensitization.redaction_count > 0 ? "demo" : "ok"}">已脱敏 ${esc(draft.desensitization.redaction_count)} 处敏感片段</span>
+          ${draft.matched_glossary_keys.length ? `<span class="pill">命中术语：${draft.matched_glossary_keys.map(esc).join("、")}</span>` : ""}
+        </div>
+        ${draft.suspect_ocr_spans.length ? `
+          <div class="banner" style="margin:8px 0 0;">
+            <strong>疑似 OCR 错字/乱码提醒：</strong>
+            ${draft.suspect_ocr_spans.map((sp) => `<code>${esc(sp.span)}</code>${sp.suggested ? " → 建议核对为 <strong>" + esc(sp.suggested) + "</strong>" : ""}`).join("；")}
+          </div>` : ""}
+      </div>` : "";
+    const queueHtml = `
+      <div class="card" style="margin-top:14px;">
+        <h3>手机离线暂存队列（${queued.length} 条）</h3>
+        <p class="muted">仅缓存待同步笔记草稿至本机浏览器 <code>localStorage</code>，绝不存储操作者令牌或 5 秒票据内容。</p>
+        ${queued.length ? `<div class="note-sub" style="margin:6px 0;">${queued.map((q, i) => `${i + 1}. ${esc(q.canonical_key || "未命名")} — ${esc(String(q.question || "").slice(0, 28))}`).join("<br>")}</div>` : ""}
+        <div class="btn-row" style="margin-top:8px;">
+          <button type="button" class="btn teal sm" id="btn-sync-offline" ${queued.length ? "" : "disabled"}>一键同步全部</button>
+          <button type="button" class="btn secondary sm" id="btn-clear-offline" ${queued.length ? "" : "disabled"}>清空队列</button>
+        </div>
+      </div>`;
 
     const cardsHtml = s.cards.length === 0
       ? '<p class="muted">当前课程暂无知识卡。可先在上方录入一条笔记，或点击顶部「载入操作系统演示课」。</p>'
@@ -391,37 +445,56 @@
         <div class="card" style="margin:0;"><div class="stat-num">${permanentCount}</div><div class="stat-label">已检验钉为永久</div></div>
       </div>
       <div class="grid-2">
-        <div class="card">
-          <h2>随身采集新学习记录</h2>
-          <p class="muted">原文先落 points（防重放），再生成课程作用域内知识卡草稿。</p>
-          <form id="form-capture">
-            <label>课次 / 会话</label>
-            <input type="text" name="lecture" value="${esc(StudyStore.lecture)}" required>
-            <label>概念规范键 canonical_key</label>
-            <input type="text" name="canonical_key" placeholder="如：paging-thrashing" required>
-            <label>提问 / 复习线索（护栏模式可见）</label>
-            <input type="text" name="question" placeholder="如：什么是页面抖动？" required>
-            <label>原始 OCR / 语音转写文本（留存溯源）</label>
-            <textarea name="raw_transcript" placeholder="板书 OCR 或课堂转写原文…" required></textarea>
-            <label>知识卡摘要草稿</label>
-            <textarea name="summary" placeholder="提炼后的可检索摘要…" required></textarea>
-            <label>核心得分要点（逗号分隔，用于主动回忆检验）</label>
-            <input type="text" name="key_concepts" placeholder="如：工作集, 频繁换页, CPU利用率下降">
-            <label>来源类型与出处</label>
-            <div class="grid-2" style="gap:8px;">
-              <select name="source_type">
+        <div>
+          <div class="card">
+            <h2>智能草稿抽取与隐私脱敏（OCR/ASR 原文 → 结构化草稿）</h2>
+            <p class="muted">抽取前自动脱敏手机号、邮箱、学号、身份证号、密钥与个人反思行，并标记常见 OCR 错字（零外部 API 调用）。</p>
+            <label>粘贴原始 OCR / 语音转写片段</label>
+            <textarea id="ingest-raw-text" placeholder="例如：缺页中段发生时从磁盘调入页面；联系 13800138000"></textarea>
+            <div class="btn-row" style="margin-top:8px;">
+              <select id="ingest-source-type" style="width:auto;min-width:150px;">
                 <option value="ocr_board">板书/PPT OCR</option>
                 <option value="asr_voice">课堂语音转写</option>
                 <option value="manual_note">手写/文字批注</option>
               </select>
-              <input type="text" name="source_ref" placeholder="如：第9周 PPT P12">
+              <button type="button" class="btn teal sm" id="btn-extract-draft">本地脱敏抽取并回填表单</button>
             </div>
-            <label>敏感个人反思（可选，查看时需 5 秒内存票据）</label>
-            <input type="text" name="reflection" placeholder="如：上次作业这里常漏写边界条件">
-            <div class="btn-row">
-              <button type="submit" class="btn">采集并入库</button>
-            </div>
-          </form>
+            ${draftFeedback}
+          </div>
+          <div class="card">
+            <h2>随身采集新学习记录</h2>
+            <p class="muted">原文先落 points（防重放），再生成课程作用域内知识卡草稿。</p>
+            <form id="form-capture">
+              <label>课次 / 会话</label>
+              <input type="text" name="lecture" value="${esc(StudyStore.lecture)}" required>
+              <label>概念规范键 canonical_key</label>
+              <input type="text" name="canonical_key" placeholder="如：paging-thrashing" required>
+              <label>提问 / 复习线索（护栏模式可见）</label>
+              <input type="text" name="question" placeholder="如：什么是页面抖动？" required>
+              <label>原始 OCR / 语音转写文本（留存溯源）</label>
+              <textarea name="raw_transcript" placeholder="板书 OCR 或课堂转写原文…" required></textarea>
+              <label>知识卡摘要草稿</label>
+              <textarea name="summary" placeholder="提炼后的可检索摘要…" required></textarea>
+              <label>核心得分要点（逗号分隔，用于主动回忆检验）</label>
+              <input type="text" name="key_concepts" placeholder="如：工作集, 频繁换页, CPU利用率下降">
+              <label>来源类型与出处</label>
+              <div class="grid-2" style="gap:8px;">
+                <select name="source_type">
+                  <option value="ocr_board">板书/PPT OCR</option>
+                  <option value="asr_voice">课堂语音转写</option>
+                  <option value="manual_note">手写/文字批注</option>
+                </select>
+                <input type="text" name="source_ref" placeholder="如：第9周 PPT P12">
+              </div>
+              <label>敏感个人反思（可选，查看时需 5 秒内存票据）</label>
+              <input type="text" name="reflection" placeholder="如：上次作业这里常漏写边界条件">
+              <div class="btn-row">
+                <button type="submit" class="btn">采集并入库</button>
+                <button type="button" class="btn secondary" id="btn-queue-offline">暂存离线队列</button>
+              </div>
+            </form>
+          </div>
+          ${queueHtml}
         </div>
         <div class="card">
           <h2>课程知识卡（${esc(s.active_course)}）</h2>
@@ -538,9 +611,18 @@
     const qr = StudyStore.lastQuizResult;
     let quizPanel = '<p class="muted">请从左侧选择一张知识卡启动护栏式主动回忆练习。</p>';
     if (q) {
+      const hintsHtml = (StudyStore.activeHints || []).map((h) =>
+        `<div class="note-item" style="margin:6px 0;padding:8px 10px;"><span class="pill ok">L${esc(h.hint_level)}</span> ${esc(h.hint_text)}</div>`
+      ).join("");
       quizPanel = `
         <div class="pill ok" style="margin-bottom:8px;">教学护栏已开启：完整答案已隐藏（answer_hidden=true）</div>
         <div class="raw-box"><strong>问题线索：</strong>${esc(q.recall_prompt)}\n\n<strong>无剧透提示（共 ${esc(q.concept_count)} 个要点）：</strong>\n${q.hints.map((h) => "• " + esc(h)).join("\n")}</div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button type="button" class="btn secondary sm" data-action="socratic-hint" data-id="${esc(q.memory_id)}" data-level="1">苏格拉底提示 L1</button>
+          <button type="button" class="btn secondary sm" data-action="socratic-hint" data-id="${esc(q.memory_id)}" data-level="2">结构提示 L2</button>
+          <button type="button" class="btn secondary sm" data-action="socratic-hint" data-id="${esc(q.memory_id)}" data-level="3">引导追问 L3</button>
+        </div>
+        <div id="socratic-hints-box" style="margin-top:6px;">${hintsHtml}</div>
         <form id="form-quiz-submit">
           <input type="hidden" name="memory_id" value="${esc(q.memory_id)}">
           <label>用你自己的话作答（提交后按要点覆盖率评分并揭示标准摘要）</label>
@@ -749,6 +831,51 @@
               </tbody>
             </table></div>`;
         })() : ""}
+      </div>
+      <div class="card">
+        <h2>实验三：脱敏校园试点与 48h 闭卷 A/B 小测</h2>
+        <p class="muted">仅存储随机盐 HMAC-SHA256 脱敏哈希，绝不落库原始学号/代号或闭卷作答原文；<code>p_value</code> 按诚实规范留空（仅输出描述统计与样本量 <code>n</code>）。</p>
+        ${(() => {
+          const fmt = (v) => (v === null || v === undefined ? "待实测" : esc(v));
+          const renderPilotTable = (rpt) => {
+            const c = rpt.arms.control_direct_summary;
+            const t = rpt.arms.treatment_guardrail_recall;
+            return `
+              <div class="note-sub" style="margin:6px 0;">数据来源：<code>${esc(rpt.data_origin)}</code> · <code>n=${esc(rpt.total_participants)}</code> · <code>p_value=未计算（仅诚实描述统计）</code></div>
+              <div class="table-wrap"><table>
+                <thead><tr><th>指标</th><th>对照组：直接看摘要</th><th>实验组：护栏主动回忆</th></tr></thead>
+                <tbody>
+                  <tr><td>脱敏参与人数 (n)</td><td>${esc(c.n_participants)}</td><td>${esc(t.n_participants)}</td></tr>
+                  <tr><td>满 48h 有效闭卷测数</td><td>${esc(c.n_quizzes_48h_eligible)}</td><td>${esc(t.n_quizzes_48h_eligible)}</td></tr>
+                  <tr><td>48h 闭卷平均得分</td><td>${fmt(c.mean_score_48h)}</td><td>${fmt(t.mean_score_48h)}</td></tr>
+                  <tr><td>48h 闭卷中位得分</td><td>${fmt(c.median_score_48h)}</td><td>${fmt(t.median_score_48h)}</td></tr>
+                  <tr><td>平均纠错耗时 (s)</td><td>${fmt(c.mean_correction_sec)}</td><td>${fmt(t.mean_correction_sec)}</td></tr>
+                  <tr><td>检验后确认 / 物理擦除</td><td>${esc(c.quiz_confirmed_count)} / ${esc(c.erase_text_count)}</td><td>${esc(t.quiz_confirmed_count)} / ${esc(t.erase_text_count)}</td></tr>
+                </tbody>
+              </table></div>`;
+          };
+          const liveRpt = s.pilot_report ? renderPilotTable(s.pilot_report) : "";
+          const enrollNote = StudyStore.lastPilotEnroll
+            ? `<div class="ticket-box" style="margin:8px 0;"><strong>已脱敏登记：</strong>hash=<code class="mono">${esc(StudyStore.lastPilotEnroll.participant_hash)}</code> · 分组=<strong>${esc(StudyStore.lastPilotEnroll.arm)}</strong></div>`
+            : "";
+          const smokeBox = StudyStore.pilotSmokeResult
+            ? `<div class="banner" style="margin:10px 0 6px;"><strong>${esc(StudyStore.pilotSmokeResult.report.data_origin)}：</strong>${esc(StudyStore.pilotSmokeResult.report.honesty_notice)}</div>${renderPilotTable(StudyStore.pilotSmokeResult.report)}`
+            : "";
+          return `
+            ${liveRpt}
+            <form id="form-pilot-enroll" style="margin-top:12px;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+                <div style="flex:1;min-width:180px;">
+                  <label style="margin-top:0;">参与者临时编号（立即 HMAC 脱敏，不存明文）</label>
+                  <input type="text" name="participant_code" placeholder="如：STU-TEMP-01" required>
+                </div>
+                <button type="submit" class="btn sm">均衡分组登记</button>
+                <button type="button" class="btn teal sm" id="btn-run-pilot-smoke">运行试点统计冒烟（合成数据）</button>
+              </div>
+            </form>
+            ${enrollNote}
+            ${smokeBox}`;
+        })()}
       </div>`;
   }
 
@@ -758,6 +885,14 @@
     document.getElementById("sb-ver").textContent = BOOT.version;
     document.getElementById("tb-course").textContent = "课程：" + s.active_course;
     document.getElementById("tb-clock").textContent = "模拟时钟：" + fmtDay(s.server_clock_now);
+    const modeEl = document.getElementById("tb-mode");
+    if (modeEl) {
+      const dep = s.deployment_mode || BOOT.deployment_mode || "loopback_local";
+      modeEl.textContent = dep === "lan_bridge_preliminary"
+        ? "初赛局域网受控 Bridge（非纯离线端侧）"
+        : "本机回环模式 (127.0.0.1)";
+      modeEl.className = "pill " + (dep === "lan_bridge_preliminary" ? "demo" : "ok");
+    }
     const hasDemo = s.cards.some((c) => c.is_demo);
     document.getElementById("tb-demo").hidden = !hasDemo;
     const dueBadge = document.getElementById("sb-due-badge");
@@ -779,6 +914,71 @@
   }
 
   function bindViewEvents() {
+    const btnExtract = document.getElementById("btn-extract-draft");
+    if (btnExtract) btnExtract.onclick = async () => {
+      try {
+        const rawText = (document.getElementById("ingest-raw-text").value || "").trim();
+        const srcType = document.getElementById("ingest-source-type").value || "ocr_board";
+        if (!rawText) throw new Error("请先输入待抽取的 OCR/转写原文");
+        const r = await StudyApi.post("/api/study/ingest/draft", { raw_text: rawText, source_type: srcType });
+        StudyStore.lastDraftResult = r.result;
+        const capForm = document.getElementById("form-capture");
+        const prevValues = capForm ? Object.fromEntries(new FormData(capForm).entries()) : {};
+        render();
+        const nextForm = document.getElementById("form-capture");
+        if (nextForm) {
+          nextForm.querySelector('[name="canonical_key"]').value = r.result.canonical_key || "";
+          nextForm.querySelector('[name="question"]').value = r.result.question || "";
+          nextForm.querySelector('[name="raw_transcript"]').value = r.result.sanitized_preview || "";
+          nextForm.querySelector('[name="summary"]').value = r.result.summary || "";
+          nextForm.querySelector('[name="key_concepts"]').value = (r.result.key_concepts || []).join(", ");
+          nextForm.querySelector('[name="source_type"]').value = r.result.source_type || srcType;
+          if (prevValues.source_ref) nextForm.querySelector('[name="source_ref"]').value = prevValues.source_ref;
+        }
+        showToast(`已本地脱敏抽取草稿（脱敏 ${r.result.desensitization.redaction_count} 处，未保存入库）`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnQueueOffline = document.getElementById("btn-queue-offline");
+    if (btnQueueOffline) btnQueueOffline.onclick = () => {
+      const capForm = document.getElementById("form-capture");
+      if (!capForm) return;
+      const body = Object.fromEntries(new FormData(capForm).entries());
+      if (!body.canonical_key || !body.question || !body.summary) {
+        showToast("请先填写 canonical_key、提问线索与摘要草稿", "error");
+        return;
+      }
+      const n = OfflineQueue.add(StudyStore.course, body);
+      render();
+      showToast(`已暂存至离线队列（共 ${n} 条）`);
+    };
+
+    const btnSyncOffline = document.getElementById("btn-sync-offline");
+    if (btnSyncOffline) btnSyncOffline.onclick = async () => {
+      const items = OfflineQueue.list(StudyStore.course);
+      if (!items.length) return;
+      let synced = 0;
+      const remaining = [];
+      for (const item of items) {
+        try {
+          await StudyApi.post("/api/study/capture", item);
+          synced += 1;
+        } catch (_e) {
+          remaining.push(item);
+        }
+      }
+      OfflineQueue.save(StudyStore.course, remaining);
+      showToast(`已同步 ${synced} 条离线草稿` + (remaining.length ? `，失败保留 ${remaining.length} 条` : ""));
+      await StudyStore.refresh();
+    };
+
+    const btnClearOffline = document.getElementById("btn-clear-offline");
+    if (btnClearOffline) btnClearOffline.onclick = () => {
+      OfflineQueue.clear(StudyStore.course);
+      render();
+      showToast("已清空本地离线队列");
+    };
+
     const fCap = document.getElementById("form-capture");
     if (fCap) fCap.onsubmit = async (ev) => {
       ev.preventDefault();
@@ -934,6 +1134,34 @@
       }
     };
 
+    const fPilotEnroll = document.getElementById("form-pilot-enroll");
+    if (fPilotEnroll) fPilotEnroll.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fPilotEnroll);
+        const r = await StudyApi.post("/api/study/pilot/enroll", {
+          participant_code: fd.get("participant_code"),
+        });
+        StudyStore.lastPilotEnroll = r.result;
+        showToast(r.result.already_enrolled ? "该脱敏参与者已登记" : `已脱敏登记并分配至 ${r.result.arm}`);
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnPilotSmoke = document.getElementById("btn-run-pilot-smoke");
+    if (btnPilotSmoke) btnPilotSmoke.onclick = async () => {
+      try {
+        btnPilotSmoke.disabled = true;
+        const r = await StudyApi.post("/api/study/pilot/smoke", {});
+        StudyStore.pilotSmokeResult = r.result;
+        render();
+        showToast("实验三试点聚合冒烟完成（synthetic_smoke 已明标）");
+      } catch (e) {
+        btnPilotSmoke.disabled = false;
+        showToast(e.message, "error");
+      }
+    };
+
     document.querySelectorAll("[data-action]").forEach((btn) => {
       btn.onclick = async () => {
         const act = btn.getAttribute("data-action");
@@ -947,7 +1175,25 @@
             const r = await StudyApi.post("/api/study/quiz/start", { memory_id: id });
             StudyStore.activeQuiz = r.result;
             StudyStore.lastQuizResult = null;
+            StudyStore.activeHints = [];
             StudyRouter.go("review");
+          } else if (act === "socratic-hint") {
+            const level = Number(btn.getAttribute("data-level") || 1);
+            const r = await StudyApi.post("/api/study/quiz/hint", { memory_id: id, hint_level: level });
+            const existing = StudyStore.activeHints.filter((h) => h.hint_level !== r.result.hint_level);
+            existing.push(r.result);
+            existing.sort((a, b) => a.hint_level - b.hint_level);
+            StudyStore.activeHints = existing;
+            // Partial DOM update preserves any in-progress quiz textarea content
+            const hintsBox = document.getElementById("socratic-hints-box");
+            if (hintsBox) {
+              hintsBox.innerHTML = StudyStore.activeHints.map((h) =>
+                `<div class="note-item" style="margin:6px 0;padding:8px 10px;"><span class="pill ok">L${esc(h.hint_level)}</span> ${esc(h.hint_text)}</div>`
+              ).join("");
+            } else {
+              render();
+            }
+            showToast(`已生成 L${r.result.hint_level} 无剧透提示`);
           } else if (act === "confirm-after-recall") {
             const r = await StudyApi.post("/api/study/confirm", { memory_id: id, version: ver });
             showToast(r.result.confirmed ? "已确认钉为永久记忆" : ("未确认：" + r.result.confirm_blocked_reason), r.result.confirmed ? "ok" : "error");

@@ -28,6 +28,8 @@ from layered_memory import DAY, Access, Detail, MemoryService, __version__
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.study_eval import format_eval_markdown, run_controlled_eval
 from layered_memory.study_guardrail import StudyLedgerService
+from layered_memory.study_ingest import StudyIngestService
+from layered_memory.study_pilot import StudyPilotService, format_pilot_markdown, run_pilot_smoke
 from layered_memory.study_relay import StudyRelayService
 from layered_memory.web import (
     DEFAULT_MAX_BODY_BYTES,
@@ -102,6 +104,7 @@ class StudyWebApp:
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
         request_timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
         ui_html_path: Path | None = None,
+        deployment_mode: str = "loopback_local",
     ) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,12 +116,15 @@ class StudyWebApp:
         self.allowed_hosts = allowed_hosts if allowed_hosts is not None else frozenset(LOOPBACK_HOSTS)
         self.max_body_bytes = int(max_body_bytes)
         self.request_timeout_sec = float(request_timeout_sec)
+        self.deployment_mode = str(deployment_mode or "loopback_local")
         self.operator_token = secrets.token_urlsafe(24)
         self.ui_html_path = ui_html_path or (Path(__file__).resolve().with_name("study_ui.html"))
         self._lock = threading.RLock()
         self.svc = MemoryService(str(self.db_path))
         self.study = StudyLedgerService(self.svc)
         self.relay = StudyRelayService(self.study)
+        self.ingest = StudyIngestService(self.study)
+        self.pilot = StudyPilotService(self.study)
         self._demo_seeded = False
 
     def build_access(
@@ -148,6 +154,7 @@ class StudyWebApp:
             "initial_now": self.current_now,
             "operator_token": self.operator_token,
             "demo_seeded": self._demo_seeded,
+            "deployment_mode": self.deployment_mode,
         }
         payload = json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/")
         return html.replace("__STUDY_BOOTSTRAP_JSON__", payload)
@@ -286,7 +293,9 @@ class StudyWebApp:
             snap["clock_is_preview"] = now is not None and float(now) != self.current_now
             snap["demo_seeded"] = self._demo_seeded
             snap["allowed_permissions"] = sorted(self.allowed_permissions)
+            snap["deployment_mode"] = self.deployment_mode
             snap["relay_history"] = self.relay.list_relay_history(acc)
+            snap["pilot_report"] = self.pilot.generate_pilot_report(acc)
             return snap
 
     def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -299,6 +308,16 @@ class StudyWebApp:
                 "result": {
                     "report": report,
                     "markdown": format_eval_markdown(report),
+                },
+            }
+
+        if path == "/api/study/pilot/smoke":
+            pilot_report = run_pilot_smoke()
+            return {
+                "ok": True,
+                "result": {
+                    "report": pilot_report,
+                    "markdown": format_pilot_markdown(pilot_report),
                 },
             }
 
@@ -541,6 +560,70 @@ class StudyWebApp:
                 )
                 return {"ok": True, "result": res}
 
+            if path == "/api/study/ingest/draft":
+                res = self.ingest.extract_note_draft(
+                    acc,
+                    raw_text=str(payload["raw_text"]),
+                    source_type=str(payload.get("source_type") or "ocr_board"),
+                    source_ref=str(payload.get("source_ref") or ""),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/quiz/hint":
+                res = self.ingest.generate_socratic_hint(
+                    acc,
+                    str(payload["memory_id"]),
+                    hint_level=int(payload.get("hint_level", 1)),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/pilot/enroll":
+                res = self.pilot.enroll_participant(
+                    acc,
+                    str(payload["participant_code"]),
+                    arm=_opt_str(payload.get("arm")),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/pilot/event":
+                raw_meta = payload.get("metadata")
+                if raw_meta is not None and not isinstance(raw_meta, dict):
+                    raise ValueError("metadata must be a JSON object")
+                res = self.pilot.record_event(
+                    acc,
+                    str(payload["participant_hash"]),
+                    str(payload["event_type"]),
+                    duration_sec=_opt_float(payload.get("duration_sec")),
+                    metadata=raw_meta,
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/pilot/quiz":
+                res = self.pilot.record_closed_book_quiz(
+                    acc,
+                    str(payload["participant_hash"]),
+                    str(payload["memory_id"]),
+                    str(payload["response_text"]),
+                    study_ts=float(payload["study_ts"]),
+                    quiz_ts=_opt_float(payload.get("quiz_ts")),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/pilot/report":
+                rpt = self.pilot.generate_pilot_report(acc)
+                return {
+                    "ok": True,
+                    "result": {
+                        "report": rpt,
+                        "markdown": format_pilot_markdown(rpt),
+                    },
+                }
+
             raise KeyError(f"Unknown endpoint: {path}")
 
 
@@ -627,7 +710,8 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "connect-src 'self'; img-src 'self' data:; manifest-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )
             self.end_headers()
             self.wfile.write(raw)
@@ -676,6 +760,38 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             if parsed.path in ("/", "/index.html"):
                 self._send_html(HTTPStatus.OK, app.render_index_html())
+                return
+            if parsed.path == "/manifest.webmanifest":
+                icon_svg = (
+                    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' "
+                    "viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' "
+                    "fill='%231B365D'/%3E%3Ctext x='96' y='124' font-size='88' "
+                    "text-anchor='middle' fill='%23FFFFFF' font-family='sans-serif'%3ESL%3C/text%3E%3C/svg%3E"
+                )
+                manifest = {
+                    "name": "学迹 StudyLedger",
+                    "short_name": "StudyLedger",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "theme_color": "#1B365D",
+                    "background_color": "#F4F6FA",
+                    "icons": [
+                        {
+                            "src": icon_svg,
+                            "sizes": "192x192",
+                            "type": "image/svg+xml",
+                        }
+                    ],
+                }
+                raw = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(raw)
                 return
             if parsed.path == "/api/health":
                 self._send_json(HTTPStatus.OK, {"ok": True, "app": "studyledger", "version": __version__})
@@ -812,6 +928,7 @@ def main(argv: list[str] | None = None) -> int:
             allowed_permissions=perms,
             initial_now=args.now,
             allowed_hosts=allowed_hosts,
+            deployment_mode=("loopback_local" if args.host in LOOPBACK_HOSTS else "lan_bridge_preliminary"),
         )
         if args.seed_demo:
             app.seed_demo()

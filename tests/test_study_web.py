@@ -515,6 +515,161 @@ class StudyWebServerTest(unittest.TestCase):
         assert isinstance(after_state, dict)
         self.assertEqual(len(after_state["cards"]), before_count)
 
+    def test_manifest_webmanifest_csp_and_host_guard(self) -> None:
+        app, port = self._start_server()
+        st_idx, hdrs, html = self._req(port, "GET", "/")
+        self.assertEqual(st_idx, 200)
+        self.assertIn("manifest-src 'self'", hdrs.get("content-security-policy", ""))
+        self.assertIsInstance(html, str)
+        self.assertIn("/manifest.webmanifest", html)
+
+        st_ok, m_hdrs, manifest = self._req(port, "GET", "/manifest.webmanifest")
+        self.assertEqual(st_ok, 200)
+        self.assertIn("application/manifest+json", m_hdrs.get("content-type", ""))
+        assert isinstance(manifest, dict)
+        self.assertEqual(manifest["short_name"], "StudyLedger")
+
+        st_evil, _, _ = self._req(port, "GET", "/manifest.webmanifest", headers={"Host": "evil.example"})
+        self.assertEqual(st_evil, 403)
+
+    def test_ingest_draft_and_socratic_hint_endpoints(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        st_d, _, dres = self._req(
+            port,
+            "POST",
+            "/api/study/ingest/draft",
+            headers=h,
+            body=json.dumps({
+                "raw_text": "缺页中段发生时调入页面，联系 13800138000",
+                "source_type": "ocr_board",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_d, 200)
+        assert isinstance(dres, dict)
+        self.assertEqual(dres["result"]["canonical_key"], "page-fault")
+        self.assertEqual(dres["result"]["desensitization"]["redaction_count"], 1)
+        self.assertNotIn("13800138000", dres["result"]["sanitized_preview"])
+
+        _, _, state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(state, dict)
+        pf = [c for c in state["cards"] if c["canonical_key"] == "page-fault"][0]
+
+        for lvl in (1, 2):
+            st_h, _, hres = self._req(
+                port,
+                "POST",
+                "/api/study/quiz/hint",
+                headers=h,
+                body=json.dumps({"memory_id": pf["memory_id"], "hint_level": lvl}).encode("utf-8"),
+            )
+            self.assertEqual(st_h, 200)
+            assert isinstance(hres, dict)
+            self.assertTrue(hres["result"]["answer_hidden"])
+            self.assertNotIn("trap", hres["result"]["hint_text"])
+
+        st_bad, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/quiz/hint",
+            headers=h,
+            body=json.dumps({"memory_id": pf["memory_id"], "hint_level": 4}).encode("utf-8"),
+        )
+        self.assertEqual(st_bad, 400)
+
+    def test_pilot_endpoints_and_isolated_smoke(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        _, _, before_state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(before_state, dict)
+        before_count = len(before_state["cards"])
+        pf = [c for c in before_state["cards"] if c["canonical_key"] == "page-fault"][0]
+
+        st_enr, _, enr = self._req(
+            port,
+            "POST",
+            "/api/study/pilot/enroll",
+            headers=h,
+            body=json.dumps({"participant_code": "CAMPUS-WEB-01"}).encode("utf-8"),
+        )
+        self.assertEqual(st_enr, 200)
+        assert isinstance(enr, dict)
+        ph = enr["result"]["participant_hash"]
+
+        st_ev, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/pilot/event",
+            headers=h,
+            body=json.dumps({"participant_hash": ph, "event_type": "correction_completed", "duration_sec": 12.5}).encode("utf-8"),
+        )
+        self.assertEqual(st_ev, 200)
+
+        st_q, _, qres = self._req(
+            port,
+            "POST",
+            "/api/study/pilot/quiz",
+            headers=h,
+            body=json.dumps({
+                "participant_hash": ph,
+                "memory_id": pf["memory_id"],
+                "response_text": "磁盘调入 更新页表",
+                "study_ts": app.current_now - 50 * 3600.0,
+                "quiz_ts": app.current_now,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_q, 200)
+        assert isinstance(qres, dict)
+        self.assertTrue(qres["result"]["eligible_48h"])
+
+        st_rpt, _, rpt_res = self._req(port, "POST", "/api/study/pilot/report", headers=h, body=b"{}")
+        self.assertEqual(st_rpt, 200)
+        assert isinstance(rpt_res, dict)
+        self.assertEqual(rpt_res["result"]["report"]["data_origin"], "pilot_recorded")
+        self.assertIsNone(rpt_res["result"]["report"]["p_value"])
+
+        st_sm, _, sm_res = self._req(
+            port, "POST", "/api/study/pilot/smoke", headers=h, body=b"{}", timeout=30.0
+        )
+        self.assertEqual(st_sm, 200)
+        assert isinstance(sm_res, dict)
+        self.assertEqual(sm_res["result"]["report"]["data_origin"], "synthetic_smoke")
+        self.assertIn("SYNTHETIC SMOKE", sm_res["result"]["report"]["honesty_notice"])
+
+        _, _, after_state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(after_state, dict)
+        self.assertEqual(len(after_state["cards"]), before_count)
+
+    def test_deployment_mode_bootstrap_and_state(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-lan-test-")
+        self.addCleanup(tmp.cleanup)
+        app = StudyWebApp(
+            Path(tmp.name) / "lan.db",
+            allowed_hosts=frozenset({"127.0.0.1", "localhost", "study.lan"}),
+            deployment_mode="lan_bridge_preliminary",
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_study_handler(app))
+        port = int(server.server_address[1])
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2.0)
+        self.addCleanup(server.shutdown)
+
+        st_idx, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st_idx, 200)
+        self.assertIsInstance(html, str)
+        self.assertIn("lan_bridge_preliminary", html)
+
+        st_s, _, state = self._req(
+            port, "GET", "/api/study/state", headers={"X-LM-Operator-Token": app.operator_token}
+        )
+        self.assertEqual(st_s, 200)
+        assert isinstance(state, dict)
+        self.assertEqual(state["deployment_mode"], "lan_bridge_preliminary")
+
 
 if __name__ == "__main__":
     unittest.main()

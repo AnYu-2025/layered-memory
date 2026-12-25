@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**208 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+15 本地 Web 验收控制台安全与功能回归测试；+14 StudyLedger 术语混合检索与教学护栏测试；+12 StudyLedger 前端服务安全与端到端测试；+13 增量课程接力/SHA-256 校验/Markdown 导出测试；+7 可控对照评测与 WAL 基准测试。包版本 **0.4.2**）。
+当前计数：**221 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+15 本地 Web 验收控制台安全与功能回归测试；+14 StudyLedger 术语混合检索与教学护栏测试；+16 StudyLedger 前端服务/PWA 安全与端到端测试；+13 增量课程接力/SHA-256 校验/Markdown 导出测试；+7 可控对照评测与 WAL 基准测试；+5 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+4 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -66,9 +66,11 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 2 | `tests/test_verify_all.py`（跨平台 `scripts/verify_all.py` 目录防护与仓库门禁同步） |
 | 15 | `tests/test_web_console.py`（可选本地 React Web 验收控制台：DNS rebinding `Host` 拦截、`Origin`/重复 `Sec-Fetch-Site`、`GET /api/state` 鉴权与只读无副作用、非 ASCII 令牌、`Content-Length` 非法/负数/413 上限、错误参数类型 400、请求体读取超时 408、`--allowed-host` 规则、5s 票据与 6 大剧本） |
 | 14 | `tests/test_study_ledger.py`（StudyLedger 学迹模块：Schema v4 零侵入旁路库、课程作用域隔离、双栏纠错保留 `observed`、勘误证据覆盖、教学护栏防剧透与检验后钉永久、5s 票据反思字段、`forget --erase-text` 全旁路表物理擦除、反思 fail-closed 权限校验、受保护字段纠错日志脱敏、双语术语混合检索与 L1 摘要剥离、衰减预测、课程作用域导出与 `record`-only 严格导入校验） |
-| 12 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素、增量 Delta/SHA-256 篡改拒绝/Markdown 导出/隔离评测冒烟及端到端 API 回归） |
+| 16 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/`manifest.webmanifest`/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素、增量 Delta/SHA-256 篡改拒绝/Markdown 导出/隔离评测冒烟、草稿脱敏抽取/苏格拉底提示/实验三试点 API 与部署模式标注） |
 | 13 | `tests/test_study_relay.py`（StudyLedger 增量接力与导出：`scope='user'` 与敏感 `reflection`/受保护字段剔除、增量 `since_ts` 过滤、SHA-256 覆盖 `packet_id`/`source_device` 完整性校验与篡改拒绝、严格 `course_id` 匹配、部分失败跳过历史可重试、幂等重放、`tombstone` 跳过计数、`FileRelayTransport` 路径穿越/软链防护与原子发布、Markdown 表格转义导出） |
 | 7 | `tests/test_study_eval.py`（StudyLedger 可控对照评测与规模基准：`synthetic_smoke` 诚实标注、OCR 复发率/勘误命中率/跨课 P@5/90d Token 缩减指标、语料校验、`external_corpus` 加载、delete vs WAL 基准与 CLI 输出） |
+| 5 | `tests/test_study_ingest.py`（StudyLedger 无状态草稿抽取与苏格拉底提示：敏感密钥/PII/反思行脱敏不回显、术语匹配与 OCR 错字检测、OCR/ASR 媒体适配器校验、L1–L3 无剧透提示与越权/防泄密回退、HTTPS/SSRF/禁重定向/限流/密钥零泄露） |
+| 4 | `tests/test_study_pilot.py`（StudyLedger 实验三脱敏试点与 48h 闭卷小测：随机盐 HMAC-SHA256 匿名化与均衡分组、事件白名单与 48h 资格过滤、原始答卷零落库、`p_value=None` 诚实描述统计与隔离 `synthetic_smoke` CLI） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -148,7 +150,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **208 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **221 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化
