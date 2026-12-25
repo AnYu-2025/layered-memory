@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light" data-font="normal" data-density="comfortable" data-motion="normal">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,20 +11,214 @@
     --navy: #1B365D;
     --blue: #2B579A;
     --teal: #0F766E;
-    --teal-bg: #ECFDF5;
     --amber: #B45309;
-    --amber-bg: #FFFBEB;
     --amber-bdr: #F59E0B;
     --red: #B91C1C;
-    --red-bg: #FEF2F2;
     --bg: #F4F6FA;
     --surface: #FFFFFF;
+    --surface-alt: #FAFBFD;
+    --surface-soft: #F8FAFC;
     --line: #DDE3EE;
     --text: #1E293B;
     --muted: #5A6577;
+    --input-bg: #FFFFFF;
+    --input-bdr: #CBD5E1;
+    --topbar-glass: rgba(255, 255, 255, 0.94);
+    --bnav-glass: rgba(255, 255, 255, 0.96);
+    --th-bg: #F1F5F9;
+    --ticket-bg: #F0FDF4;
+    --ticket-bdr: #86EFAC;
+    --banner-bg: #FFFBEB;
+    --banner-bdr: #F59E0B;
+    --banner-text: #78350F;
+    --sec-bg: #EEF2F7;
+    --sec-text: #1B365D;
+    --bnav-active-bg: #EEF4FB;
+    --focus-ring: rgba(43, 87, 154, 0.22);
+    --accent-soft: #ECFDF5;
+    --demo-bg: #FFFBEB;
+    --demo-bdr: #F59E0B;
+    --demo-text: #B45309;
+    --ok-bg: #ECFDF5;
+    --ok-bdr: #6EE7B7;
+    --ok-text: #0F766E;
+    --danger-bg: #FEF2F2;
+    --danger-bdr: #FCA5A5;
+    --danger-text: #B91C1C;
+    --meter-bg: #E2E8F0;
+    --sidebar-grad: linear-gradient(180deg, #1B365D 0%, #142947 100%);
+    --btn-primary-bg: #1B365D;
+    --btn-primary-text: #FFFFFF;
+    --code-bg: #EEF2F7;
     --radius: 12px;
     --shadow: 0 2px 10px rgba(27, 54, 93, 0.06);
   }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --navy: #93C5FD;
+    --blue: #60A5FA;
+    --teal: #14B8A6;
+    --amber: #FBBF24;
+    --amber-bdr: #D97706;
+    --red: #F87171;
+    --bg: #0F172A;
+    --surface: #1E293B;
+    --surface-alt: #263349;
+    --surface-soft: #172033;
+    --line: #334155;
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+    --input-bg: #0F172A;
+    --input-bdr: #475569;
+    --topbar-glass: rgba(30, 41, 59, 0.94);
+    --bnav-glass: rgba(15, 23, 42, 0.96);
+    --th-bg: #0F172A;
+    --ticket-bg: #0D2922;
+    --ticket-bdr: #10B981;
+    --banner-bg: #2B210B;
+    --banner-bdr: #D97706;
+    --banner-text: #FDE68A;
+    --sec-bg: #263349;
+    --sec-text: #E2E8F0;
+    --bnav-active-bg: #1E3A5F;
+    --focus-ring: rgba(96, 165, 250, 0.32);
+    --accent-soft: #0F2E28;
+    --demo-bg: #332509;
+    --demo-bdr: #D97706;
+    --demo-text: #FCD34D;
+    --ok-bg: #0D2922;
+    --ok-bdr: #059669;
+    --ok-text: #6EE7B7;
+    --danger-bg: #3B1219;
+    --danger-bdr: #DC2626;
+    --danger-text: #FCA5A5;
+    --meter-bg: #334155;
+    --sidebar-grad: linear-gradient(180deg, #0B1222 0%, #111C33 100%);
+    --btn-primary-bg: #2563EB;
+    --btn-primary-text: #FFFFFF;
+    --code-bg: #0F172A;
+    --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  }
+  html[data-theme="sepia"] {
+    --navy: #3D2E1E;
+    --blue: #5B432C;
+    --teal: #115E59;
+    --amber: #92400E;
+    --amber-bdr: #D97706;
+    --red: #991B1B;
+    --bg: #F7F2E8;
+    --surface: #FFFDF8;
+    --surface-alt: #F3ECDD;
+    --surface-soft: #EFE7D6;
+    --line: #DED4C1;
+    --text: #2D241B;
+    --muted: #6D6051;
+    --input-bg: #FFFDF8;
+    --input-bdr: #CBBFA8;
+    --topbar-glass: rgba(255, 253, 248, 0.94);
+    --bnav-glass: rgba(247, 242, 232, 0.96);
+    --th-bg: #EFE7D6;
+    --ticket-bg: #EDF7F1;
+    --ticket-bdr: #68B692;
+    --banner-bg: #FBF1DA;
+    --banner-bdr: #D99B26;
+    --banner-text: #5C3D0A;
+    --sec-bg: #EFE7D6;
+    --sec-text: #3D2E1E;
+    --bnav-active-bg: #E7DCC6;
+    --focus-ring: rgba(91, 67, 44, 0.25);
+    --accent-soft: #EDF7F1;
+    --demo-bg: #FBF1DA;
+    --demo-bdr: #D99B26;
+    --demo-text: #78350F;
+    --ok-bg: #EDF7F1;
+    --ok-bdr: #68B692;
+    --ok-text: #115E59;
+    --danger-bg: #FCECEB;
+    --danger-bdr: #D88A84;
+    --danger-text: #991B1B;
+    --meter-bg: #E4DAC5;
+    --sidebar-grad: linear-gradient(180deg, #3D2E1E 0%, #2B2014 100%);
+    --btn-primary-bg: #4A3723;
+    --btn-primary-text: #FFFDF8;
+    --code-bg: #EFE7D6;
+    --shadow: 0 2px 10px rgba(61, 46, 30, 0.08);
+  }
+  html[data-theme="high_contrast"] {
+    --navy: #003380;
+    --blue: #003380;
+    --teal: #005A4E;
+    --amber: #7A3B00;
+    --amber-bdr: #7A3B00;
+    --red: #990000;
+    --bg: #FFFFFF;
+    --surface: #FFFFFF;
+    --surface-alt: #F5F7FA;
+    --surface-soft: #F0F3F7;
+    --line: #000000;
+    --text: #000000;
+    --muted: #222222;
+    --input-bg: #FFFFFF;
+    --input-bdr: #000000;
+    --topbar-glass: #FFFFFF;
+    --bnav-glass: #FFFFFF;
+    --th-bg: #E5E7EB;
+    --ticket-bg: #E6F7F2;
+    --ticket-bdr: #005A4E;
+    --banner-bg: #FFF3C4;
+    --banner-bdr: #000000;
+    --banner-text: #000000;
+    --sec-bg: #E5E7EB;
+    --sec-text: #000000;
+    --bnav-active-bg: #DBEAFE;
+    --focus-ring: rgba(0, 51, 128, 0.45);
+    --accent-soft: #E6F7F2;
+    --demo-bg: #FFF3C4;
+    --demo-bdr: #000000;
+    --demo-text: #000000;
+    --ok-bg: #E6F7F2;
+    --ok-bdr: #005A4E;
+    --ok-text: #004037;
+    --danger-bg: #FEE2E2;
+    --danger-bdr: #990000;
+    --danger-text: #7F0000;
+    --meter-bg: #D1D5DB;
+    --sidebar-grad: linear-gradient(180deg, #002255 0%, #001533 100%);
+    --btn-primary-bg: #003380;
+    --btn-primary-text: #FFFFFF;
+    --code-bg: #E5E7EB;
+    --shadow: none;
+  }
+  html[data-theme="high_contrast"] .card,
+  html[data-theme="high_contrast"] .note-item,
+  html[data-theme="high_contrast"] .pill,
+  html[data-theme="high_contrast"] input[type="text"],
+  html[data-theme="high_contrast"] input[type="number"],
+  html[data-theme="high_contrast"] textarea,
+  html[data-theme="high_contrast"] select { border-width: 2px; }
+
+  html[data-font="large"] body { font-size: 16px; }
+  html[data-font="large"] .card h2 { font-size: 18px; }
+  html[data-font="large"] .note-title { font-size: 16px; }
+  html[data-font="large"] .note-sub, html[data-font="large"] .muted { font-size: 13.5px; }
+  html[data-font="xlarge"] body { font-size: 18px; }
+  html[data-font="xlarge"] .card h2 { font-size: 20px; }
+  html[data-font="xlarge"] .note-title { font-size: 18px; }
+  html[data-font="xlarge"] .note-sub, html[data-font="xlarge"] .muted { font-size: 15px; }
+  html[data-font="xlarge"] .stat-num { font-size: 30px; }
+
+  html[data-density="compact"] .content { padding: 12px 14px 28px; }
+  html[data-density="compact"] .card { padding: 11px 12px; margin-bottom: 10px; }
+  html[data-density="compact"] .note-item { padding: 8px 10px; margin-bottom: 7px; }
+  html[data-density="compact"] th, html[data-density="compact"] td { padding: 5px 8px; }
+  html[data-density="compact"] label { margin: 7px 0 3px; }
+
+  html[data-motion="reduce"] *, html[data-motion="reduce"] *::before, html[data-motion="reduce"] *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0;
@@ -32,12 +226,11 @@
     background: var(--bg); color: var(--text); line-height: 1.5;
     overflow-x: hidden;
   }
-  .shell {
-    display: flex; min-height: 100vh; min-height: 100dvh; width: 100%;
-  }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 5px; font-size: 0.9em; }
+  .shell { display: flex; min-height: 100vh; min-height: 100dvh; width: 100%; }
   .sidebar {
     width: 236px; flex-shrink: 0;
-    background: linear-gradient(180deg, #1B365D 0%, #142947 100%); color: #fff;
+    background: var(--sidebar-grad); color: #fff;
     padding: 18px 14px; display: flex; flex-direction: column; gap: 6px;
     position: sticky; top: 0; height: 100vh; height: 100dvh;
   }
@@ -45,7 +238,7 @@
   .brand h1 { font-size: 18px; margin: 0; letter-spacing: 0.4px; }
   .brand p { font-size: 11px; margin: 4px 0 0; opacity: 0.8; }
   .nav-btn {
-    border: 0; background: transparent; color: rgba(255,255,255,0.82);
+    border: 0; background: transparent; color: rgba(255,255,255,0.84);
     text-align: left; padding: 10px 12px; border-radius: 10px;
     cursor: pointer; font-size: 14px; font-weight: 500;
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -54,19 +247,17 @@
   }
   .nav-label { display: inline-flex; align-items: center; gap: 8px; }
   .nav-ico { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-  .nav-btn:hover { background: rgba(255,255,255,0.10); color: #fff; }
-  .nav-btn.active { background: #fff; color: var(--navy); font-weight: 700; box-shadow: 0 2px 8px rgba(0,0,0,0.14); }
+  .nav-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+  .nav-btn.active { background: #FFFFFF; color: #1B365D; font-weight: 700; box-shadow: 0 2px 8px rgba(0,0,0,0.16); }
   .nav-badge {
     font-size: 11px; background: #F59E0B; color: #1E293B;
     border-radius: 999px; padding: 1px 7px; font-weight: 700;
   }
   .sidebar-foot {
-    margin-top: auto; font-size: 11px; opacity: 0.78;
+    margin-top: auto; font-size: 11px; opacity: 0.8;
     padding: 10px 8px 0; border-top: 1px solid rgba(255,255,255,0.14);
   }
-  .main {
-    flex: 1; min-width: 0; display: flex; flex-direction: column;
-  }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .topbar {
     background: var(--surface); border-bottom: 1px solid var(--line);
     padding: 12px 20px; display: flex; flex-wrap: wrap; align-items: center;
@@ -76,19 +267,23 @@
   .pill {
     display: inline-flex; align-items: center; gap: 5px;
     padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
-    border: 1px solid var(--line); background: #F8FAFC; color: var(--navy);
+    border: 1px solid var(--line); background: var(--surface-soft); color: var(--navy);
   }
-  .pill.demo { background: var(--amber-bg); border-color: var(--amber-bdr); color: var(--amber); }
-  .pill.ok { background: var(--teal-bg); border-color: #6EE7B7; color: var(--teal); }
-  .pill.danger { background: var(--red-bg); border-color: #FCA5A5; color: var(--red); }
-  .content {
-    padding: 18px 20px 32px; max-width: 1120px; width: 100%; margin: 0 auto;
-  }
+  .pill.demo { background: var(--demo-bg); border-color: var(--demo-bdr); color: var(--demo-text); }
+  .pill.ok { background: var(--ok-bg); border-color: var(--ok-bdr); color: var(--ok-text); }
+  .pill.danger { background: var(--danger-bg); border-color: var(--danger-bdr); color: var(--danger-text); }
+  .content { padding: 18px 20px 32px; max-width: 1140px; width: 100%; margin: 0 auto; }
   .banner {
-    background: var(--amber-bg); border: 1px solid var(--amber-bdr); border-left: 4px solid var(--amber);
-    border-radius: 10px; padding: 10px 14px; font-size: 13px; color: #78350F;
+    background: var(--banner-bg); border: 1px solid var(--banner-bdr); border-left: 4px solid var(--amber);
+    border-radius: 10px; padding: 10px 14px; font-size: 13px; color: var(--banner-text);
     margin-bottom: 16px;
   }
+  .banner code { background: rgba(180, 83, 9, 0.12); color: inherit; }
+  .banner.compact {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    padding: 6px 12px; font-size: 12px; cursor: pointer;
+  }
+  .banner.compact.expanded { white-space: normal; }
   .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .card {
@@ -102,29 +297,39 @@
   .stat-label { font-size: 12px; color: var(--muted); margin-top: 4px; }
   label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; }
   input[type="text"], input[type="number"], textarea, select {
-    width: 100%; border: 1px solid #CBD5E1; border-radius: 8px;
-    padding: 8px 10px; font-size: 14px; color: var(--text); background: #fff;
+    width: 100%; border: 1px solid var(--input-bdr); border-radius: 8px;
+    padding: 8px 10px; font-size: 14px; color: var(--text); background: var(--input-bg);
     font-family: inherit;
   }
+  input[type="range"] { width: 100%; accent-color: var(--teal); cursor: pointer; }
   textarea { min-height: 76px; resize: vertical; }
-  input:focus, textarea:focus, select:focus { outline: 2px solid rgba(43,87,154,0.22); border-color: var(--blue); }
+  input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus-ring); border-color: var(--blue); }
   .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
   .btn {
     border: 1px solid transparent; border-radius: 8px;
     padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
-    background: var(--navy); color: #fff; white-space: nowrap;
+    background: var(--btn-primary-bg); color: var(--btn-primary-text); white-space: nowrap;
     touch-action: manipulation; transition: opacity 0.12s ease, transform 0.08s ease;
   }
   .btn:hover { opacity: 0.92; }
   .btn:active { transform: scale(0.98); }
+  .btn.secondary { background: var(--sec-bg); color: var(--sec-text); border-color: var(--input-bdr); }
+  .btn.teal { background: var(--teal); color: #fff; }
+  .btn.warn { background: var(--amber); color: #fff; }
+  .btn.danger { background: var(--red); color: #fff; }
+  html[data-theme="dark"] .btn.teal { background: #0F766E; color: #FFFFFF; }
+  html[data-theme="dark"] .btn.warn { background: #B45309; color: #FFFFFF; }
+  html[data-theme="dark"] .btn.danger { background: #B91C1C; color: #FFFFFF; }
+  .btn.sm { padding: 5px 10px; font-size: 12px; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
   .chip {
-    border: 1px solid var(--line); background: #F8FAFC; color: var(--muted);
+    border: 1px solid var(--line); background: var(--surface-soft); color: var(--muted);
     border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 600;
     cursor: pointer; touch-action: manipulation; white-space: nowrap;
     transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
   }
-  .chip.active { background: var(--navy); border-color: var(--navy); color: #fff; }
+  .chip.active { background: var(--btn-primary-bg); border-color: var(--btn-primary-bg); color: var(--btn-primary-text); }
   details.m-fold > summary {
     cursor: pointer; list-style: none; font-weight: 700; color: var(--navy);
     display: flex; align-items: center; justify-content: space-between;
@@ -134,16 +339,11 @@
   details.m-fold > summary::after { content: "▾"; font-size: 12px; color: var(--muted); transition: transform 0.15s ease; }
   details.m-fold:not([open]) > summary::after { transform: rotate(-90deg); }
   .fab-btn { display: none; }
-  .btn.secondary { background: #EEF2F7; color: var(--navy); border-color: #CBD5E1; }
-  .btn.teal { background: var(--teal); color: #fff; }
-  .btn.warn { background: var(--amber); color: #fff; }
-  .btn.danger { background: var(--red); color: #fff; }
-  .btn.sm { padding: 5px 10px; font-size: 12px; }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .note-item {
     border: 1px solid var(--line); border-radius: 10px; padding: 12px;
-    margin-bottom: 10px; background: #FAFBFD;
+    margin-bottom: 10px; background: var(--surface-alt);
   }
+  .note-item.errata-win { border-color: var(--ok-bdr); background: var(--ok-bg); }
   .note-head {
     display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between;
     margin-bottom: 6px;
@@ -151,68 +351,111 @@
   .note-title { font-weight: 700; font-size: 14px; color: var(--navy); }
   .note-sub { font-size: 12px; color: var(--muted); word-break: break-word; }
   .raw-box {
-    background: #F8FAFC; border: 1px dashed #94A3B8; border-radius: 8px;
+    background: var(--surface-soft); border: 1px dashed var(--input-bdr); border-radius: 8px;
     padding: 12px; font-size: 13px; white-space: pre-wrap; word-break: break-word;
   }
-  .meter { height: 10px; background: #E2E8F0; border-radius: 999px; overflow: hidden; margin: 8px 0; }
+  .meter { height: 10px; background: var(--meter-bg); border-radius: 999px; overflow: hidden; margin: 8px 0; }
   .meter > div { height: 100%; background: var(--teal); transition: width 0.25s ease; }
   .meter.warn > div { background: var(--amber); }
   .meter.danger > div { background: var(--red); }
   .ticket-box {
-    background: #F0FDF4; border: 1px solid #86EFAC; border-radius: 10px; padding: 12px; margin-top: 10px;
+    background: var(--ticket-bg); border: 1px solid var(--ticket-bdr); border-radius: 10px; padding: 12px; margin-top: 10px;
+  }
+  .concept-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .concept-tag {
+    font-size: 11px; padding: 1px 7px; border-radius: 6px;
+    background: var(--sec-bg); color: var(--sec-text); border: 1px solid var(--line);
   }
   .table-wrap { overflow-x: auto; width: 100%; -webkit-overflow-scrolling: touch; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 520px; }
   th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-  th { background: #F1F5F9; color: var(--navy); font-weight: 700; white-space: nowrap; }
+  th { background: var(--th-bg); color: var(--navy); font-weight: 700; white-space: nowrap; }
   .toast {
     position: fixed; right: 18px; bottom: 20px; z-index: 60;
-    background: var(--navy); color: #fff; padding: 10px 16px; border-radius: 10px;
-    font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,0.18); max-width: 90vw;
+    background: #1B365D; color: #fff; padding: 10px 16px; border-radius: 10px;
+    font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,0.22); max-width: 90vw;
   }
-  .toast.error { background: var(--red); }
-  .toast.ok { background: var(--teal); }
+  .toast.error { background: #B91C1C; }
+  .toast.ok { background: #0F766E; }
   .bottom-nav { display: none; }
   .muted { color: var(--muted); font-size: 12px; }
   .mono { font-family: Consolas, "SFMono-Regular", Menlo, monospace; font-size: 12px; }
   .code-area { min-height: 130px; font-family: Consolas, "SFMono-Regular", Menlo, monospace; font-size: 12px; }
+  .shortcut-hint { font-size: 11px; color: var(--muted); }
+  .inline-chk {
+    display: inline-flex; align-items: center; gap: 6px; margin: 0;
+    font-size: 12px; font-weight: 600; color: var(--text); cursor: pointer;
+  }
+  .inline-chk input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--teal); cursor: pointer; }
+
+  /* Settings tab */
+  .theme-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
+  .theme-card {
+    border: 2px solid var(--line); background: var(--surface-alt); color: var(--text);
+    border-radius: 10px; padding: 10px; cursor: pointer; text-align: left;
+    display: flex; flex-direction: column; gap: 6px; touch-action: manipulation;
+    transition: border-color 0.12s ease, transform 0.08s ease;
+  }
+  .theme-card:active { transform: scale(0.98); }
+  .theme-card.active { border-color: var(--teal); box-shadow: 0 0 0 2px var(--focus-ring); }
+  .swatch-row { display: flex; gap: 4px; }
+  .swatch { width: 18px; height: 12px; border-radius: 4px; border: 1px solid rgba(128,128,128,0.35); }
+  .seg-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .seg-btn {
+    border: 1px solid var(--line); background: var(--surface-soft); color: var(--text);
+    border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600;
+    cursor: pointer; touch-action: manipulation;
+  }
+  .seg-btn.active { background: var(--btn-primary-bg); border-color: var(--btn-primary-bg); color: var(--btn-primary-text); }
+  .pref-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 0; border-bottom: 1px solid var(--line);
+  }
+  .pref-row:last-child { border-bottom: 0; }
+  .pref-meta { flex: 1; min-width: 0; }
+  .pref-title { font-size: 14px; font-weight: 600; color: var(--text); }
+  .pref-desc { font-size: 12px; color: var(--muted); }
+  .pref-toggle { width: 20px; height: 20px; flex-shrink: 0; accent-color: var(--teal); cursor: pointer; }
 
   @media (max-width: 768px) {
     .sidebar { display: none; }
     .topbar {
       position: sticky; top: 0; z-index: 40;
       padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px;
-      background: rgba(255, 255, 255, 0.94);
+      background: var(--topbar-glass);
       backdrop-filter: blur(10px);
       -webkit-backdrop-filter: blur(10px);
     }
     .content { padding: 12px 12px calc(92px + env(safe-area-inset-bottom, 0px)); }
+    html[data-density="compact"] .content { padding: 10px 10px calc(88px + env(safe-area-inset-bottom, 0px)); }
     .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     input[type="text"], input[type="number"], textarea, select { font-size: 16px; min-height: 44px; }
     .btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
     .btn.sm { min-height: 36px; }
     .chip { min-height: 34px; display: inline-flex; align-items: center; }
+    .seg-btn { min-height: 40px; }
     .bottom-nav {
       display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
-      background: rgba(255, 255, 255, 0.96);
+      background: var(--bnav-glass);
       backdrop-filter: blur(10px);
       -webkit-backdrop-filter: blur(10px);
       border-top: 1px solid var(--line);
-      padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
-      justify-content: space-around; gap: 2px;
-      box-shadow: 0 -2px 12px rgba(27,54,93,0.08);
+      padding: 6px 2px calc(6px + env(safe-area-inset-bottom, 0px));
+      justify-content: space-around; gap: 1px;
+      box-shadow: 0 -2px 12px rgba(0, 0, 0, 0.12);
     }
     .bnav-btn {
       position: relative;
-      flex: 1; border: 0; background: transparent; color: var(--muted);
-      font-size: 11px; min-height: 48px; padding: 6px 2px; border-radius: 10px; cursor: pointer;
+      flex: 1; min-width: 0; border: 0; background: transparent; color: var(--muted);
+      font-size: 10.5px; min-height: 48px; padding: 6px 1px; border-radius: 10px; cursor: pointer;
       font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
       touch-action: manipulation; transition: background 0.12s ease, transform 0.08s ease;
     }
     .bnav-btn:active { transform: scale(0.95); }
-    .bnav-btn.active { background: #EEF4FB; color: var(--navy); font-weight: 700; }
+    .bnav-btn.active { background: var(--bnav-active-bg); color: var(--navy); font-weight: 700; }
     .bnav-badge {
-      position: absolute; top: 4px; right: 14%;
+      position: absolute; top: 3px; right: 10%;
       min-width: 16px; height: 16px; padding: 0 4px;
       border-radius: 999px; background: #F59E0B; color: #1E293B;
       font-size: 10px; font-weight: 800; line-height: 16px; text-align: center;
@@ -244,6 +487,7 @@
     <button class="nav-btn" data-route="review"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>护栏复习台</span><span id="sb-due-badge" class="nav-badge" hidden>0</span></button>
     <button class="nav-btn" data-route="search"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>术语与混合检索</span></button>
     <button class="nav-btn" data-route="ledger"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>透明账本与接力</span></button>
+    <button class="nav-btn" data-route="settings"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>个性化设置</span></button>
     <div class="sidebar-foot">
       <div>核心：layered-memory v<span id="sb-ver"></span></div>
       <div>真源：本地 SQLite + 旁路索引</div>
@@ -273,7 +517,7 @@
       </div>
     </header>
     <section class="content">
-      <div class="banner">
+      <div class="banner" id="honesty-banner" title="点击展开或折叠说明">
         <strong>数据诚实说明：</strong>本界面为 StudyLedger（方案 B）本地受控前端框架，零外部 CDN/Node 依赖，<code>Access</code> 与操作者令牌由服务端构造。凡带「演示数据」角标的卡片及「模拟时钟」推进均明确标注，不代表真实用户实验数据。
       </div>
       <div id="view-root"></div>
@@ -288,6 +532,7 @@
   <button class="bnav-btn" data-route="review"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>复习</span><span id="bn-due-badge" class="bnav-badge" hidden>0</span></button>
   <button class="bnav-btn" data-route="search"><svg class="nav-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span>检索</span></button>
   <button class="bnav-btn" data-route="ledger"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>账本</span></button>
+  <button class="bnav-btn" data-route="settings"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span>设置</span></button>
 </nav>
 <div id="toast" class="toast" hidden></div>
 
@@ -297,8 +542,30 @@
 
   const BOOT = __STUDY_BOOTSTRAP_JSON__;
   const DAY = 86400;
+  const PREFS_CACHE_KEY = "studyledger_ui_prefs_v1";
+  const DEFAULT_UI_PREFS = {
+    theme: "light",
+    font_scale: "normal",
+    density: "comfortable",
+    reduce_motion: false,
+    swipe_nav: true,
+    show_fab: true,
+    compact_banner: false,
+    pass_threshold: 0.60,
+    auto_confirm_on_pass: false,
+    search_limit: 10,
+    default_source_type: "ocr_board",
+    default_lecture: "",
+    device_name: "local-web",
+    markdown_permanent_only: true,
+  };
+  const THEME_META_COLOR = {
+    light: "#1B365D",
+    dark: "#0F172A",
+    sepia: "#3D2E1E",
+    high_contrast: "#003380",
+  };
 
-  // --- Safe DOM helper ---
   function esc(v) {
     return String(v == null ? "" : v)
       .replace(/&/g, "&amp;")
@@ -310,6 +577,46 @@
 
   function fmtDay(ts) {
     return "D+" + (ts / DAY).toFixed(1);
+  }
+
+  function mergePrefs(src) {
+    const out = Object.assign({}, DEFAULT_UI_PREFS);
+    if (src && typeof src === "object") {
+      Object.keys(DEFAULT_UI_PREFS).forEach((k) => {
+        if (src[k] !== undefined && src[k] !== null) out[k] = src[k];
+      });
+    }
+    return out;
+  }
+
+  function loadCachedPrefs() {
+    try {
+      const raw = window.localStorage.getItem(PREFS_CACHE_KEY);
+      if (raw) return mergePrefs(JSON.parse(raw));
+    } catch (_e) {}
+    return mergePrefs(DEFAULT_UI_PREFS);
+  }
+
+  function saveCachedPrefs(prefs) {
+    try { window.localStorage.setItem(PREFS_CACHE_KEY, JSON.stringify(mergePrefs(prefs))); } catch (_e) {}
+  }
+
+  function applyPrefs(prefs) {
+    const p = mergePrefs(prefs);
+    const root = document.documentElement;
+    root.setAttribute("data-theme", p.theme);
+    root.setAttribute("data-font", p.font_scale);
+    root.setAttribute("data-density", p.density);
+    root.setAttribute("data-motion", p.reduce_motion ? "reduce" : "normal");
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", THEME_META_COLOR[p.theme] || "#1B365D");
+    const banner = document.getElementById("honesty-banner");
+    if (banner) {
+      banner.classList.toggle("compact", Boolean(p.compact_banner));
+      if (!p.compact_banner) banner.classList.remove("expanded");
+    }
+    const fabCap = document.getElementById("fab-capture");
+    if (fabCap) fabCap.hidden = !p.show_fab || StudyStore.route === "capture";
   }
 
   let toastTimer = null;
@@ -373,6 +680,7 @@
     route: "capture",
     course: BOOT.default_course,
     lecture: BOOT.default_lecture,
+    prefs: BOOT.preferences ? mergePrefs(BOOT.preferences) : loadCachedPrefs(),
     state: null,
     selectedCardId: null,
     activeQuiz: null,
@@ -391,15 +699,26 @@
     syncingOffline: false,
     showNewCourse: false,
     cardFilter: "all",
+    cardSearch: "",
+    editingTerm: null,
     listeners: [],
     subscribe(fn) { this.listeners.push(fn); },
     notify() { this.listeners.forEach((fn) => fn()); },
     async refresh() {
       this.armedEraseId = null;
       this.state = await StudyApi.getState(this.course, this.lecture);
-      if (!this.selectedCardId && this.state.cards.length) {
-        const alive = this.state.cards.find((c) => !c.forgotten) || this.state.cards[0];
-        this.selectedCardId = alive.memory_id;
+      if (this.state.preferences) {
+        this.prefs = mergePrefs(this.state.preferences);
+        saveCachedPrefs(this.prefs);
+      }
+      applyPrefs(this.prefs);
+      const alive = this.state.cards.filter((c) => !c.forgotten);
+      if (!this.selectedCardId || !alive.some((c) => c.memory_id === this.selectedCardId)) {
+        this.selectedCardId = alive.length ? alive[0].memory_id : null;
+      }
+      if (this.activeQuiz && !alive.some((c) => c.memory_id === this.activeQuiz.memory_id)) {
+        this.activeQuiz = null;
+        this.activeHints = [];
       }
       this.notify();
     },
@@ -410,8 +729,32 @@
     },
   };
 
+  async function savePrefPatch(patch, { rerender = true, toastMsg = null } = {}) {
+    const prev = Object.assign({}, StudyStore.prefs);
+    StudyStore.prefs = mergePrefs(Object.assign({}, prev, patch));
+    applyPrefs(StudyStore.prefs);
+    saveCachedPrefs(StudyStore.prefs);
+    try {
+      const r = await StudyApi.post("/api/study/preferences", { preferences: patch });
+      StudyStore.prefs = mergePrefs(r.result);
+      applyPrefs(StudyStore.prefs);
+      saveCachedPrefs(StudyStore.prefs);
+      if (StudyStore.state) StudyStore.state.preferences = StudyStore.prefs;
+      if (toastMsg) showToast(toastMsg);
+      if (rerender) render();
+      return true;
+    } catch (e) {
+      StudyStore.prefs = prev;
+      applyPrefs(prev);
+      saveCachedPrefs(prev);
+      showToast("保存设置失败：" + e.message, "error");
+      if (rerender) render();
+      return false;
+    }
+  }
+
   // --- StudyRouter ---
-  const ROUTES = ["capture", "correct", "review", "search", "ledger"];
+  const ROUTES = ["capture", "correct", "review", "search", "ledger", "settings"];
   const StudyRouter = {
     go(route) {
       if (!ROUTES.includes(route)) route = "capture";
@@ -455,14 +798,11 @@
     clear(course) { this.save(course, []); },
   };
 
-  // --- Views ---
-  function renderCapture(s) {
-    const activeCards = s.cards.filter((c) => !c.forgotten);
-    const permanentCount = activeCards.filter((c) => c.permanent).length;
-    const dueCount = s.due_reviews.length;
-    const draft = StudyStore.lastDraftResult;
-    const queued = OfflineQueue.list(StudyStore.course);
-    const draftFeedback = draft ? `
+  // --- Partial UI Helpers ---
+  function renderDraftFeedbackHtml(draft) {
+    if (!draft) return "";
+    const hasFixes = (draft.suspect_ocr_spans || []).some((sp) => sp.suggested);
+    return `
       <div class="ticket-box" id="draft-feedback" style="margin-top:10px;">
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <span class="pill ok">来源：${esc(draft.draft_origin)}（无状态抽取）</span>
@@ -473,8 +813,128 @@
           <div class="banner" style="margin:8px 0 0;">
             <strong>疑似 OCR 错字/乱码提醒：</strong>
             ${draft.suspect_ocr_spans.map((sp) => `<code>${esc(sp.span)}</code>${sp.suggested ? " → 建议核对为 <strong>" + esc(sp.suggested) + "</strong>" : ""}`).join("；")}
+            ${hasFixes ? `<div class="btn-row" style="margin-top:8px;"><button type="button" class="btn teal sm" id="btn-apply-ocr-fix">一键应用 OCR 纠错建议</button></div>` : ""}
           </div>` : ""}
-      </div>` : "";
+      </div>`;
+  }
+
+  function renderCardListItems(s) {
+    const filterMode = StudyStore.cardFilter || "all";
+    const kw = (StudyStore.cardSearch || "").trim().toLowerCase();
+    const filteredCards = s.cards.filter((c) => {
+      if (filterMode === "pending" && (c.forgotten || c.permanent)) return false;
+      if (filterMode === "permanent" && (c.forgotten || !c.permanent)) return false;
+      if (filterMode === "demo" && !c.is_demo) return false;
+      if (kw) {
+        const hay = [
+          c.canonical_key, c.lecture_id, c.summary || "",
+          c.source_ref || "", (c.key_concepts || []).join(" "),
+        ].join(" ").toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+    if (!filteredCards.length) {
+      return '<p class="muted">当前筛选或搜索条件下暂无知识卡。可切换筛选标签、清空关键词，或点击顶部「载入操作系统演示课」。</p>';
+    }
+    return filteredCards.map((c) => {
+      const badges = [];
+      if (c.is_demo) badges.push('<span class="pill demo">演示数据</span>');
+      if (c.forgotten) {
+        badges.push(c.text_erased ? '<span class="pill danger">已物理擦除</span>' : '<span class="pill danger">已逻辑遗忘</span>');
+      } else if (c.permanent) {
+        badges.push('<span class="pill ok">已确认永久</span>');
+      } else {
+        badges.push('<span class="pill">待巩固</span>');
+      }
+      if (c.source_type === "errata") badges.push('<span class="pill ok">勘误证据</span>');
+      const conceptsHtml = (c.key_concepts && c.key_concepts.length && !c.text_erased)
+        ? `<div class="concept-tags">${c.key_concepts.map((k) => `<span class="concept-tag">${esc(k)}</span>`).join("")}</div>`
+        : "";
+      return `
+        <div class="note-item">
+          <div class="note-head">
+            <span class="note-title">${esc(c.canonical_key)} · ${esc(c.lecture_id)}</span>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">${badges.join("")}</div>
+          </div>
+          <div>${esc(c.summary || (c.text_erased ? "[原文与摘要已擦除]" : "[摘要已清空/衰减]"))}</div>
+          ${conceptsHtml}
+          <div class="note-sub" style="margin-top:4px;">
+            来源：${esc(c.source_type)} ${c.source_ref ? "(" + esc(c.source_ref) + ")" : ""} ·
+            v${esc(c.version)} / srev=${esc(c.summary_revision)}
+            ${c.has_sensitive_reflection ? " · 含敏感反思字段(需5秒票据)" : ""}
+          </div>
+          ${!c.forgotten ? `
+            <div class="btn-row" style="margin-top:8px;">
+              <button class="btn secondary sm" data-action="pick-correct" data-id="${esc(c.memory_id)}">双栏纠错</button>
+              <button class="btn teal sm" data-action="pick-quiz" data-id="${esc(c.memory_id)}">护栏复习</button>
+            </div>` : ""}
+        </div>`;
+    }).join("");
+  }
+
+  function bindCardActionButtons(scopeEl) {
+    (scopeEl || document).querySelectorAll("[data-action='pick-correct'], [data-action='pick-quiz']").forEach((btn) => {
+      btn.onclick = async () => {
+        const act = btn.getAttribute("data-action");
+        const id = btn.getAttribute("data-id");
+        try {
+          if (act === "pick-correct") {
+            StudyStore.selectedCardId = id;
+            StudyRouter.go("correct");
+          } else if (act === "pick-quiz") {
+            const r = await StudyApi.post("/api/study/quiz/start", { memory_id: id });
+            StudyStore.activeQuiz = r.result;
+            StudyStore.lastQuizResult = null;
+            StudyStore.activeHints = [];
+            StudyRouter.go("review");
+            scrollQuizIntoViewMobile();
+          }
+        } catch (e) { showToast(e.message, "error"); }
+      };
+    });
+  }
+
+  function scrollQuizIntoViewMobile() {
+    if (window.innerWidth <= 768) {
+      setTimeout(() => {
+        const ws = document.getElementById("quiz-workspace");
+        if (ws && ws.scrollIntoView) ws.scrollIntoView({ behavior: StudyStore.prefs.reduce_motion ? "auto" : "smooth", block: "start" });
+      }, 40);
+    }
+  }
+
+  function bindApplyOcrFixButton() {
+    const btn = document.getElementById("btn-apply-ocr-fix");
+    if (!btn) return;
+    btn.onclick = () => {
+      const draft = StudyStore.lastDraftResult;
+      const form = document.getElementById("form-capture");
+      if (!draft || !form) return;
+      const sumEl = form.querySelector('[name="summary"]');
+      if (!sumEl) return;
+      let val = sumEl.value;
+      let fixed = 0;
+      (draft.suspect_ocr_spans || []).forEach((sp) => {
+        if (sp.span && sp.suggested && val.includes(sp.span)) {
+          val = val.split(sp.span).join(sp.suggested);
+          fixed += 1;
+        }
+      });
+      sumEl.value = val;
+      showToast(fixed > 0 ? `已应用 ${fixed} 处 OCR 纠错建议至摘要草稿` : "当前摘要中未检测到需替换的错字");
+    };
+  }
+
+  // --- Views ---
+  function renderCapture(s) {
+    const activeCards = s.cards.filter((c) => !c.forgotten);
+    const permanentCount = activeCards.filter((c) => c.permanent).length;
+    const dueCount = s.due_reviews.length;
+    const queued = OfflineQueue.list(StudyStore.course);
+    const defaultLec = StudyStore.prefs.default_lecture || StudyStore.lecture;
+    const defaultSrc = StudyStore.prefs.default_source_type || "ocr_board";
+
     const queueHtml = `
       <details class="card m-fold" style="margin-top:14px;" open>
         <summary>手机离线暂存队列（${queued.length} 条）</summary>
@@ -491,52 +951,6 @@
     const cntPending = s.cards.filter((c) => !c.forgotten && !c.permanent).length;
     const cntPerm = s.cards.filter((c) => !c.forgotten && c.permanent).length;
     const cntDemo = s.cards.filter((c) => c.is_demo).length;
-    const filteredCards = s.cards.filter((c) => {
-      if (filterMode === "pending") return !c.forgotten && !c.permanent;
-      if (filterMode === "permanent") return !c.forgotten && c.permanent;
-      if (filterMode === "demo") return Boolean(c.is_demo);
-      return true;
-    });
-    const filterBarHtml = `
-      <div class="chip-row" role="tablist" aria-label="知识卡筛选">
-        <button type="button" class="chip ${filterMode === "all" ? "active" : ""}" data-filter="all">全部 (${cntAll})</button>
-        <button type="button" class="chip ${filterMode === "pending" ? "active" : ""}" data-filter="pending">待巩固 (${cntPending})</button>
-        <button type="button" class="chip ${filterMode === "permanent" ? "active" : ""}" data-filter="permanent">已永久 (${cntPerm})</button>
-        <button type="button" class="chip ${filterMode === "demo" ? "active" : ""}" data-filter="demo">演示数据 (${cntDemo})</button>
-      </div>`;
-
-    const cardsHtml = filteredCards.length === 0
-      ? '<p class="muted">当前筛选下暂无知识卡。可切换筛选条件、在上方录入新笔记，或点击顶部「载入操作系统演示课」。</p>'
-      : filteredCards.map((c) => {
-          const badges = [];
-          if (c.is_demo) badges.push('<span class="pill demo">演示数据</span>');
-          if (c.forgotten) {
-            badges.push(c.text_erased ? '<span class="pill danger">已物理擦除</span>' : '<span class="pill danger">已逻辑遗忘</span>');
-          } else if (c.permanent) {
-            badges.push('<span class="pill ok">已确认永久</span>');
-          } else {
-            badges.push('<span class="pill">待巩固</span>');
-          }
-          if (c.source_type === "errata") badges.push('<span class="pill ok">勘误证据</span>');
-          return `
-            <div class="note-item">
-              <div class="note-head">
-                <span class="note-title">${esc(c.canonical_key)} · ${esc(c.lecture_id)}</span>
-                <div style="display:flex;gap:4px;flex-wrap:wrap;">${badges.join("")}</div>
-              </div>
-              <div>${esc(c.summary || (c.text_erased ? "[原文与摘要已擦除]" : "[摘要已清空/衰减]"))}</div>
-              <div class="note-sub" style="margin-top:4px;">
-                来源：${esc(c.source_type)} ${c.source_ref ? "(" + esc(c.source_ref) + ")" : ""} ·
-                v${esc(c.version)} / srev=${esc(c.summary_revision)}
-                ${c.has_sensitive_reflection ? " · 含敏感反思字段(需5秒票据)" : ""}
-              </div>
-              ${!c.forgotten ? `
-                <div class="btn-row" style="margin-top:8px;">
-                  <button class="btn secondary sm" data-action="pick-correct" data-id="${esc(c.memory_id)}">双栏纠错</button>
-                  <button class="btn teal sm" data-action="pick-quiz" data-id="${esc(c.memory_id)}">护栏复习</button>
-                </div>` : ""}
-            </div>`;
-        }).join("");
 
     return `
       <div class="grid-3" style="margin-bottom:14px;">
@@ -549,24 +963,24 @@
           <div class="card">
             <h2>智能草稿抽取与隐私脱敏（OCR/ASR 原文 → 结构化草稿）</h2>
             <p class="muted">抽取前自动脱敏手机号、邮箱、学号、身份证号、密钥与个人反思行，并标记常见 OCR 错字（零外部 API 调用）。</p>
-            <label>粘贴原始 OCR / 语音转写片段</label>
+            <label for="ingest-raw-text">粘贴原始 OCR / 语音转写片段</label>
             <textarea id="ingest-raw-text" placeholder="例如：缺页中段发生时从磁盘调入页面；联系 13800138000"></textarea>
             <div class="btn-row" style="margin-top:8px;">
               <select id="ingest-source-type" style="width:auto;min-width:150px;">
-                <option value="ocr_board">板书/PPT OCR</option>
-                <option value="asr_voice">课堂语音转写</option>
-                <option value="manual_note">手写/文字批注</option>
+                <option value="ocr_board" ${defaultSrc === "ocr_board" ? "selected" : ""}>板书/PPT OCR</option>
+                <option value="asr_voice" ${defaultSrc === "asr_voice" ? "selected" : ""}>课堂语音转写</option>
+                <option value="manual_note" ${defaultSrc === "manual_note" ? "selected" : ""}>手写/文字批注</option>
               </select>
               <button type="button" class="btn teal sm" id="btn-extract-draft">本地脱敏抽取并回填表单</button>
             </div>
-            ${draftFeedback}
+            <div id="draft-feedback-slot">${renderDraftFeedbackHtml(StudyStore.lastDraftResult)}</div>
           </div>
           <div class="card">
             <h2>随身采集新学习记录</h2>
             <p class="muted">原文先落 points（防重放），再生成课程作用域内知识卡草稿。</p>
             <form id="form-capture">
               <label>课次 / 会话</label>
-              <input type="text" name="lecture" value="${esc(StudyStore.lecture)}" required>
+              <input type="text" name="lecture" value="${esc(defaultLec)}" required>
               <label>概念规范键 canonical_key</label>
               <input type="text" name="canonical_key" placeholder="如：paging-thrashing" required>
               <label>提问 / 复习线索（护栏模式可见）</label>
@@ -580,9 +994,9 @@
               <label>来源类型与出处</label>
               <div class="grid-2" style="gap:8px;">
                 <select name="source_type">
-                  <option value="ocr_board">板书/PPT OCR</option>
-                  <option value="asr_voice">课堂语音转写</option>
-                  <option value="manual_note">手写/文字批注</option>
+                  <option value="ocr_board" ${defaultSrc === "ocr_board" ? "selected" : ""}>板书/PPT OCR</option>
+                  <option value="asr_voice" ${defaultSrc === "asr_voice" ? "selected" : ""}>课堂语音转写</option>
+                  <option value="manual_note" ${defaultSrc === "manual_note" ? "selected" : ""}>手写/文字批注</option>
                 </select>
                 <input type="text" name="source_ref" placeholder="如：第9周 PPT P12">
               </div>
@@ -591,6 +1005,7 @@
               <div class="btn-row">
                 <button type="submit" class="btn">采集并入库</button>
                 <button type="button" class="btn secondary" id="btn-queue-offline">暂存离线队列</button>
+                <button type="reset" class="btn secondary sm">重置表单</button>
               </div>
             </form>
           </div>
@@ -598,8 +1013,14 @@
         </div>
         <div class="card">
           <h2>课程知识卡（${esc(s.active_course)}）</h2>
-          ${filterBarHtml}
-          ${cardsHtml}
+          <input type="text" id="input-card-search" value="${esc(StudyStore.cardSearch)}" placeholder="按规范键、摘要、课次筛选知识卡…" style="margin-bottom:10px;">
+          <div class="chip-row" role="tablist" aria-label="知识卡筛选">
+            <button type="button" class="chip ${filterMode === "all" ? "active" : ""}" data-filter="all">全部 (${cntAll})</button>
+            <button type="button" class="chip ${filterMode === "pending" ? "active" : ""}" data-filter="pending">待巩固 (${cntPending})</button>
+            <button type="button" class="chip ${filterMode === "permanent" ? "active" : ""}" data-filter="permanent">已永久 (${cntPerm})</button>
+            <button type="button" class="chip ${filterMode === "demo" ? "active" : ""}" data-filter="demo">演示数据 (${cntDemo})</button>
+          </div>
+          <div id="cards-list-container">${renderCardListItems(s)}</div>
         </div>
       </div>`;
   }
@@ -647,7 +1068,7 @@
             </div>
             <div>
               <h3>新勘误版本（当前赢家 ID: <code class="mono">${esc(String(er.active_winner_id || "").slice(0, 8))}</code>）</h3>
-              <div class="note-item" style="margin:6px 0;padding:8px;border-color:#10B981;background:#ECFDF5;">
+              <div class="note-item errata-win" style="margin:6px 0;padding:8px;">
                 <div class="note-sub">v${esc(nc.version)} · ${esc(nc.lecture_id)} · ${esc(ncSource)}</div>
                 <div><strong>${esc(ncSummary)}</strong></div>
               </div>
@@ -660,7 +1081,7 @@
       <div class="card">
         <h2>双栏对照纠错（points 原文 vs memories 知识卡）</h2>
         ${!cur ? '<p class="muted">请先在「课程与采集」中录入至少一条知识卡。</p>' : `
-          <label>选择待核对知识卡</label>
+          <label for="sel-correct-card">选择待核对知识卡</label>
           <select id="sel-correct-card">${opts}</select>
           <div class="grid-2" style="margin-top:12px;">
             <div>
@@ -673,7 +1094,11 @@
                 <input type="hidden" name="memory_id" value="${esc(cur.memory_id)}">
                 <input type="hidden" name="version" value="${esc(cur.version)}">
                 <label>当前摘要（v${esc(cur.version)} / srev=${esc(cur.summary_revision)}）</label>
-                <textarea name="new_summary" required>${esc(cur.summary || "")}</textarea>
+                <textarea id="input-correct-summary" name="new_summary" data-orig="${esc(cur.summary || "")}" required>${esc(cur.summary || "")}</textarea>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;">
+                  <span class="pill" id="correct-diff-badge">未修改（${(cur.summary || "").length} 字）</span>
+                  <button type="button" class="btn secondary sm" id="btn-reset-summary">恢复当前摘要</button>
+                </div>
                 <label>修订原因（记入旁路审计日志）</label>
                 <input type="text" name="reason" placeholder="如：修正 OCR 错字 缺页中段 -> 缺页中断">
                 <div class="btn-row">
@@ -704,6 +1129,16 @@
           <textarea name="raw_errata_text" placeholder="教师最新勘误 PPT 或教材修订版原文…" required></textarea>
           <label>勘误后的权威摘要</label>
           <input type="text" name="new_summary" placeholder="修正后的准确结论…" required>
+          <div class="grid-2" style="gap:8px;">
+            <div>
+              <label>出处引用（可选）</label>
+              <input type="text" name="source_ref" placeholder="如：第8周勘误 PPT P42">
+            </div>
+            <div>
+              <label>核心得分要点（可选，逗号分隔）</label>
+              <input type="text" name="key_concepts" placeholder="如：多级页表, 回填TLB">
+            </div>
+          </div>
           <div class="btn-row"><button type="submit" class="btn teal">提交勘误并作证裁决</button></div>
         </form>
         ${errataBox}
@@ -716,7 +1151,18 @@
 
   function renderReview(s) {
     const dueIds = new Set(s.due_reviews.map((d) => d.memory_id));
-    const alive = s.cards.filter((c) => !c.forgotten && c.summary);
+    const alive = s.cards.filter((c) => !c.forgotten && c.summary).slice().sort((a, b) => {
+      const aDue = dueIds.has(a.memory_id) ? 0 : 1;
+      const bDue = dueIds.has(b.memory_id) ? 0 : 1;
+      if (aDue !== bDue) return aDue - bDue;
+      const aPerm = a.permanent ? 1 : 0;
+      const bPerm = b.permanent ? 1 : 0;
+      return aPerm - bPerm;
+    });
+    const permCnt = alive.filter((c) => c.permanent).length;
+    const masteryPct = alive.length ? Math.round((permCnt / alive.length) * 100) : 0;
+    const thrPct = Math.round(Number(StudyStore.prefs.pass_threshold || 0.6) * 100);
+
     const dueHtml = alive.length === 0
       ? '<p class="muted">暂无可复习的知识卡。</p>'
       : alive.map((c) => {
@@ -746,7 +1192,11 @@
         `<div class="note-item" style="margin:6px 0;padding:8px 10px;"><span class="pill ok">L${esc(h.hint_level)}</span> ${esc(h.hint_text)}</div>`
       ).join("");
       quizPanel = `
-        <div class="pill ok" style="margin-bottom:8px;">教学护栏已开启：完整答案已隐藏（answer_hidden=true）</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <span class="pill ok">教学护栏已开启（answer_hidden=true）</span>
+          <span class="pill">当前及格线：${thrPct}%</span>
+          ${StudyStore.prefs.auto_confirm_on_pass ? '<span class="pill demo">达标自动钉永久</span>' : ""}
+        </div>
         <div class="raw-box"><strong>问题线索：</strong>${esc(q.recall_prompt)}\n\n<strong>无剧透提示（共 ${esc(q.concept_count)} 个要点）：</strong>\n${q.hints.map((h) => "• " + esc(h)).join("\n")}</div>
         <div class="btn-row" style="margin-top:8px;">
           <button type="button" class="btn secondary sm" data-action="socratic-hint" data-id="${esc(q.memory_id)}" data-level="1">苏格拉底提示 L1</button>
@@ -757,25 +1207,26 @@
         <form id="form-quiz-submit">
           <input type="hidden" name="memory_id" value="${esc(q.memory_id)}">
           <label>用你自己的话作答（提交后按要点覆盖率评分并揭示标准摘要）</label>
-          <textarea name="response_text" placeholder="尝试回忆关键概念与处理流程…" required></textarea>
+          <textarea id="input-quiz-resp" name="response_text" placeholder="尝试回忆关键概念与处理流程…" required></textarea>
           <div class="btn-row">
             <button type="submit" class="btn teal">提交回忆并校对</button>
+            <span class="shortcut-hint">快捷键：Ctrl / ⌘ + Enter</span>
           </div>
         </form>`;
     }
     if (qr) {
       const pct = Math.round(qr.score * 100);
       quizPanel += `
-        <div class="card" style="margin-top:12px;background:#F8FAFC;box-shadow:none;">
+        <div class="card" style="margin-top:12px;background:var(--surface-soft);box-shadow:none;">
           <h3>本次自测结果（${qr.passed ? "通过 ✓" : "未通过，需再练"} · ${pct}%）</h3>
           <div class="meter ${qr.passed ? "" : "warn"}"><div style="width:${pct}%"></div></div>
-          <div class="note-sub">评分方式：${esc(qr.grader)} · 阈值：${Math.round(qr.pass_threshold * 100)}%</div>
+          <div class="note-sub">评分方式：${esc(qr.grader)} · 阈值：${Math.round(qr.pass_threshold * 100)}%${qr.confirmed ? " · 已自动钉为永久" : ""}</div>
           <p style="margin:8px 0 4px;"><strong>命中要点：</strong>${qr.matched_concepts.length ? qr.matched_concepts.map(esc).join("、") : "无"}</p>
           <p style="margin:4px 0;"><strong>遗漏要点：</strong>${qr.missing_concepts.length ? qr.missing_concepts.map(esc).join("、") : "无"}</p>
           <p style="margin:8px 0 4px;"><strong>揭示完整摘要：</strong>${esc(qr.verified_summary || "[L1 摘要已剥离]")}</p>
           <div class="btn-row">
-            <button class="btn ${qr.passed ? "teal" : "secondary"}" data-action="confirm-after-recall" data-id="${esc(qr.memory_id)}" data-ver="${esc(qr.version)}" ${qr.passed ? "" : "disabled"}>
-              ${qr.passed ? "检验通过：钉为永久记忆" : "未通过检验，已拦截钉永久"}
+            <button class="btn ${qr.passed ? "teal" : "secondary"}" data-action="confirm-after-recall" data-id="${esc(qr.memory_id)}" data-ver="${esc(qr.version)}" ${qr.passed && !qr.confirmed ? "" : "disabled"}>
+              ${qr.confirmed ? "已确认钉为永久 ✓" : (qr.passed ? "检验通过：钉为永久记忆" : "未通过检验，已拦截钉永久")}
             </button>
             <span class="muted">下次复习间隔：+${esc(qr.schedule.next_interval_days)} 天</span>
           </div>
@@ -796,10 +1247,14 @@
     return `
       <div class="grid-2">
         <div class="card">
-          <h2>复习队列（1d / 3d / 7d 独立调度）</h2>
+          <h2>复习队列（到期优先 · 1d / 3d / 7d 独立调度）</h2>
+          <div style="margin-bottom:10px;">
+            <div class="note-sub">课程掌握进度：已钉永久 <strong>${permCnt}</strong> / ${alive.length} 张（${masteryPct}%）</div>
+            <div class="meter"><div style="width:${masteryPct}%"></div></div>
+          </div>
           ${dueHtml}
         </div>
-        <div class="card">
+        <div class="card" id="quiz-workspace">
           <h2>护栏式主动回忆工作区</h2>
           ${quizPanel}
           ${ticketHtml}
@@ -808,11 +1263,27 @@
   }
 
   function renderSearch(s) {
+    const quickQueries = [];
+    const seenQ = new Set();
+    s.glossary_terms.forEach((t) => {
+      [t.term].concat(t.aliases || []).forEach((w) => {
+        const clean = String(w || "").trim();
+        if (clean && !seenQ.has(clean.toLowerCase()) && quickQueries.length < 6) {
+          seenQ.add(clean.toLowerCase());
+          quickQueries.push(clean);
+        }
+      });
+    });
+    const quickChipsHtml = quickQueries.length
+      ? `<div class="chip-row" style="margin-top:8px;margin-bottom:0;"><span class="muted" style="align-self:center;">快捷检索：</span>${quickQueries.map((w) => `<button type="button" class="chip" data-action="quick-search-term" data-query="${esc(w)}">${esc(w)}</button>`).join("")}</div>`
+      : "";
+
+    const et = StudyStore.editingTerm || {};
     const termsHtml = s.glossary_terms.length === 0
       ? '<p class="muted">暂无术语条目。</p>'
       : `<div class="table-wrap"><table><thead><tr><th>规范键</th><th>主术语</th><th>双语别名</th><th>操作</th></tr></thead><tbody>` +
         s.glossary_terms.map((t) =>
-          `<tr><td class="mono">${esc(t.canonical_key)}</td><td><strong>${esc(t.term)}</strong></td><td>${t.aliases.map(esc).join("、")}</td><td><button class="btn danger sm" data-action="del-term" data-ck="${esc(t.canonical_key)}" data-course="${esc(t.course_id)}">删除</button></td></tr>`
+          `<tr><td class="mono">${esc(t.canonical_key)}</td><td><strong>${esc(t.term)}</strong></td><td>${t.aliases.map(esc).join("、")}</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;"><button class="btn secondary sm" data-action="quick-search-term" data-query="${esc(t.term)}">检索</button><button class="btn secondary sm" data-action="edit-term" data-ck="${esc(t.canonical_key)}" data-course="${esc(t.course_id)}">编辑</button><button class="btn danger sm" data-action="del-term" data-ck="${esc(t.canonical_key)}" data-course="${esc(t.course_id)}">删除</button></div></td></tr>`
         ).join("") + `</tbody></table></div>`;
 
     let srHtml = "";
@@ -833,7 +1304,8 @@
       srHtml = `
         <div class="note-sub" style="margin:8px 0;">
           展开查询词：<code>${h.expanded_queries.map(esc).join(" | ")}</code> ·
-          原生命中 <strong>${h.direct_hit_count}</strong> 条 · 术语扩展新增 <strong>${h.expanded_only_count}</strong> 条
+          原生命中 <strong>${h.direct_hit_count}</strong> 条 · 术语扩展新增 <strong>${h.expanded_only_count}</strong> 条 ·
+          条数上限 <code>${esc(StudyStore.prefs.search_limit)}</code>
         </div>
         <div class="grid-2">
           <div><h3>原生词法检索（direct）</h3>${rowHtml(d.hits, false)}</div>
@@ -846,10 +1318,11 @@
         <h2>原生 vs 术语扩展混合检索对比</h2>
         <form id="form-search">
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <input type="text" name="query" placeholder="试试搜：快表 或 Virtual Memory" style="flex:1;min-width:200px;" required>
+            <input type="text" id="input-search-query" name="query" placeholder="试试搜：快表 或 Virtual Memory" style="flex:1;min-width:200px;" required>
             <button type="submit" class="btn">执行对比检索</button>
           </div>
         </form>
+        ${quickChipsHtml}
         ${srHtml}
       </div>
       <div class="grid-2">
@@ -857,14 +1330,17 @@
           <h2>新增 / 更新课程术语</h2>
           <form id="form-term">
             <label>规范键 canonical_key</label>
-            <input type="text" name="canonical_key" placeholder="如：deadlock" required>
+            <input type="text" name="canonical_key" value="${esc(et.canonical_key || "")}" placeholder="如：deadlock" required>
             <label>主术语 term</label>
-            <input type="text" name="term" placeholder="如：死锁" required>
+            <input type="text" name="term" value="${esc(et.term || "")}" placeholder="如：死锁" required>
             <label>双语/同义别名（逗号分隔）</label>
-            <input type="text" name="aliases" placeholder="如：Deadlock, 相互等待, 银行家算法">
+            <input type="text" name="aliases" value="${esc(Array.isArray(et.aliases) ? et.aliases.join(", ") : "")}" placeholder="如：Deadlock, 相互等待, 银行家算法">
             <label>简短释义提示</label>
-            <input type="text" name="definition_hint" placeholder="可选">
-            <div class="btn-row"><button type="submit" class="btn teal">保存术语</button></div>
+            <input type="text" name="definition_hint" value="${esc(et.definition_hint || "")}" placeholder="可选">
+            <div class="btn-row">
+              <button type="submit" class="btn teal">保存术语</button>
+              ${et.canonical_key ? '<button type="button" class="btn secondary sm" id="btn-cancel-edit-term">取消编辑</button>' : ""}
+            </div>
           </form>
         </div>
         <div class="card">
@@ -888,7 +1364,8 @@
         </tr>`;
     }).join("");
 
-    const manageRows = s.cards.filter((c) => !c.forgotten).map((c) => `
+    const aliveCards = s.cards.filter((c) => !c.forgotten);
+    const manageRows = aliveCards.map((c) => `
       <div class="note-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <div>
           <div class="note-title">${esc(c.canonical_key)} · ${esc(c.lecture_id)}</div>
@@ -902,6 +1379,10 @@
             : `<button class="btn danger sm" data-action="arm-erase" data-id="${esc(c.memory_id)}">物理擦除原文</button>`}
         </div>
       </div>`).join("") || '<p class="muted">当前无可管理的活跃卡片。</p>';
+
+    const pilotCardOpts = aliveCards.length
+      ? aliveCards.map((c) => `<option value="${esc(c.memory_id)}">${esc(c.canonical_key)} (${esc(c.lecture_id)})</option>`).join("")
+      : '<option value="" disabled selected>暂无可用知识卡</option>';
 
     return `
       <div class="card">
@@ -926,14 +1407,24 @@
       </div>
       <div class="card">
         <h2>多端课程接力包（全量 / 增量 Delta + SHA-256 / Markdown 导出）</h2>
-        <div class="note-sub" style="margin-bottom:8px;">上次增量导出游标：<strong>${s.last_export_until_ts > 0 ? fmtDay(s.last_export_until_ts) : "尚未导出（首次将导出全量 Delta）"}</strong></div>
+        <div class="note-sub" style="margin-bottom:8px;">
+          上次增量导出游标：<strong>${s.last_export_until_ts > 0 ? fmtDay(s.last_export_until_ts) : "尚未导出（首次将导出全量 Delta）"}</strong> ·
+          当前设备标识：<code>${esc(StudyStore.prefs.device_name)}</code>
+        </div>
         <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
           <button class="btn teal sm" id="btn-export-relay">导出课程全量包</button>
           <button class="btn secondary sm" id="btn-import-relay">导入全量包</button>
           <button class="btn sm" id="btn-export-delta">自上次游标增量导出 Delta</button>
           <button class="btn secondary sm" id="btn-export-delta-full">全量重新导出 Delta</button>
           <button class="btn secondary sm" id="btn-import-delta">导入增量接力包</button>
-          <button class="btn secondary sm" id="btn-export-md">导出 Markdown 课程笔记（仅已永久）</button>
+          <button class="btn secondary sm" id="btn-export-md">导出 Markdown 课程笔记</button>
+          <label class="inline-chk"><input type="checkbox" id="chk-md-perm-only" ${StudyStore.prefs.markdown_permanent_only ? "checked" : ""}> 仅已永久</label>
+        </div>
+        <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
+          <button type="button" class="btn secondary sm" id="btn-copy-relay">复制内容</button>
+          <button type="button" class="btn secondary sm" id="btn-download-relay">下载文件</button>
+          <button type="button" class="btn secondary sm" id="btn-upload-relay-file">导入 JSON 文件</button>
+          <input type="file" id="relay-file-input" accept=".json,application/json" hidden>
         </div>
         <textarea id="relay-json" class="code-area" placeholder="点击「导出」生成课程包/增量 Delta 包/Markdown，或粘贴其他终端导出的 JSON…">${esc(StudyStore.relayExportText)}</textarea>
         ${(s.relay_history && s.relay_history.length) ? `
@@ -1017,9 +1508,7 @@
                 </div>
                 <div>
                   <label style="margin-top:0;">考核知识卡</label>
-                  <select name="memory_id" required>
-                    ${s.cards.filter((c) => !c.forgotten).map((c) => `<option value="${esc(c.memory_id)}">${esc(c.canonical_key)} (${esc(c.lecture_id)})</option>`).join("")}
-                  </select>
+                  <select name="memory_id" required ${aliveCards.length ? "" : "disabled"}>${pilotCardOpts}</select>
                 </div>
                 <div>
                   <label style="margin-top:0;">距学习间隔（小时，≥48 计入）</label>
@@ -1029,7 +1518,7 @@
               <label>闭卷作答文本（仅用于内存即时打分，绝不入库）</label>
               <input type="text" name="response_text" placeholder="如：磁盘调入 更新页表 恢复执行" required>
               <div class="btn-row" style="margin-top:8px;">
-                <button type="submit" class="btn sm">打分并记录匿名成绩</button>
+                <button type="submit" class="btn sm" ${aliveCards.length ? "" : "disabled"}>打分并记录匿名成绩</button>
               </div>
             </form>
             ${smokeBox}`;
@@ -1037,9 +1526,163 @@
       </div>`;
   }
 
+  function renderSettings(s) {
+    const p = StudyStore.prefs;
+    const thrPct = Math.round(Number(p.pass_threshold || 0.6) * 100);
+    const themes = [
+      { id: "light", name: "浅色经典", desc: "清爽海蓝学术配色", swatches: ["#F4F6FA", "#FFFFFF", "#1B365D", "#0F766E"] },
+      { id: "dark", name: "深色夜间", desc: "低眩光深蓝灰护眼", swatches: ["#0F172A", "#1E293B", "#60A5FA", "#14B8A6"] },
+      { id: "sepia", name: "纸张护眼", desc: "温润米白适合长读", swatches: ["#F7F2E8", "#FFFDF8", "#3D2E1E", "#115E59"] },
+      { id: "high_contrast", name: "高对比度", desc: "加粗边框清晰易辨", swatches: ["#FFFFFF", "#E5E7EB", "#000000", "#003380"] },
+    ];
+    const fonts = [
+      { id: "normal", label: "标准" },
+      { id: "large", label: "舒适大字" },
+      { id: "xlarge", label: "超大护眼" },
+    ];
+    const densities = [
+      { id: "comfortable", label: "标准留白" },
+      { id: "compact", label: "紧凑高密" },
+    ];
+    const dep = s.deployment_mode || BOOT.deployment_mode || "loopback_local";
+    const perms = (s.allowed_permissions || BOOT.allowed_permissions || []);
+    const offlineCnt = OfflineQueue.list(StudyStore.course).length;
+
+    return `
+      <div class="card">
+        <h2>外观主题与可读性</h2>
+        <p class="muted">切换主题、字号或密度会立即预览并写入本地旁路 SQLite <code>study_preferences</code> 表，重启浏览器或刷新页面后保持一致。</p>
+        <div class="theme-grid">
+          ${themes.map((th) => `
+            <button type="button" class="theme-card ${p.theme === th.id ? "active" : ""}" data-pref-theme="${th.id}">
+              <div class="swatch-row">${th.swatches.map((c) => `<span class="swatch" style="background:${c};"></span>`).join("")}</div>
+              <strong style="font-size:13px;">${esc(th.name)}</strong>
+              <span class="muted" style="font-size:11px;">${esc(th.desc)}</span>
+            </button>`).join("")}
+        </div>
+        <div class="grid-2" style="margin-top:12px;">
+          <div>
+            <label>字体缩放</label>
+            <div class="seg-row">
+              ${fonts.map((f) => `<button type="button" class="seg-btn ${p.font_scale === f.id ? "active" : ""}" data-pref-font="${f.id}">${esc(f.label)}</button>`).join("")}
+            </div>
+          </div>
+          <div>
+            <label>信息密度</label>
+            <div class="seg-row">
+              ${densities.map((d) => `<button type="button" class="seg-btn ${p.density === d.id ? "active" : ""}" data-pref-density="${d.id}">${esc(d.label)}</button>`).join("")}
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:10px;">
+          <div class="pref-row">
+            <div class="pref-meta">
+              <div class="pref-title">减少动效</div>
+              <div class="pref-desc">关闭过渡动画与平滑滚动，提升低配设备流畅度。</div>
+            </div>
+            <input type="checkbox" class="pref-toggle" data-pref-bool="reduce_motion" ${p.reduce_motion ? "checked" : ""}>
+          </div>
+          <div class="pref-row">
+            <div class="pref-meta">
+              <div class="pref-title">顶部诚实说明条紧凑折叠</div>
+              <div class="pref-desc">缩为单行以腾出更多首屏内容区，点击说明条可随时展开全文。</div>
+            </div>
+            <input type="checkbox" class="pref-toggle" data-pref-bool="compact_banner" ${p.compact_banner ? "checked" : ""}>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>移动端交互与手势</h2>
+          <div class="pref-row">
+            <div class="pref-meta">
+              <div class="pref-title">手机左右滑屏切页</div>
+              <div class="pref-desc">在内容空白区横向滑动切换 6 个主视图（表格与输入框内自动禁用）。</div>
+            </div>
+            <input type="checkbox" class="pref-toggle" data-pref-bool="swipe_nav" ${p.swipe_nav ? "checked" : ""}>
+          </div>
+          <div class="pref-row">
+            <div class="pref-meta">
+              <div class="pref-title">显示快速采集悬浮按钮（FAB）</div>
+              <div class="pref-desc">在手机端非采集页右下角显示 <code>+</code> 快捷入口。</div>
+            </div>
+            <input type="checkbox" class="pref-toggle" data-pref-bool="show_fab" ${p.show_fab ? "checked" : ""}>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>跨端接力与设备身份</h2>
+          <label for="pref-device-name">当前设备名称（写入增量接力包 <code>source_device</code>）</label>
+          <input type="text" id="pref-device-name" value="${esc(p.device_name)}" maxlength="48" placeholder="如：phone-pixel9">
+          <div class="pref-row" style="margin-top:8px;">
+            <div class="pref-meta">
+              <div class="pref-title">Markdown 导出默认仅已永久卡</div>
+              <div class="pref-desc">避免将尚未通过主动回忆检验的草稿混入导出讲义。</div>
+            </div>
+            <input type="checkbox" class="pref-toggle" id="pref-md-perm-only" data-pref-bool="markdown_permanent_only" ${p.markdown_permanent_only ? "checked" : ""}>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>教学护栏与学习参数</h2>
+        <div class="grid-2">
+          <div>
+            <label for="pref-pass-threshold">主动回忆通过阈值：<strong id="pref-pass-threshold-val">${thrPct}%</strong></label>
+            <input type="range" id="pref-pass-threshold" min="40" max="100" step="5" value="${thrPct}">
+            <div class="muted">范围 40%–100%，影响「护栏复习台」每次提交的及格判定。</div>
+          </div>
+          <div>
+            <label for="pref-search-limit">混合检索默认返回条数（1–50）</label>
+            <input type="number" id="pref-search-limit" min="1" max="50" step="1" value="${esc(p.search_limit)}">
+          </div>
+          <div>
+            <label for="pref-default-source">默认采集来源类型</label>
+            <select id="pref-default-source">
+              <option value="ocr_board" ${p.default_source_type === "ocr_board" ? "selected" : ""}>板书/PPT OCR</option>
+              <option value="asr_voice" ${p.default_source_type === "asr_voice" ? "selected" : ""}>课堂语音转写</option>
+              <option value="manual_note" ${p.default_source_type === "manual_note" ? "selected" : ""}>手写/文字批注</option>
+            </select>
+          </div>
+          <div>
+            <label for="pref-default-lecture">默认课次 / 会话名（可选，留空沿用启动课次）</label>
+            <input type="text" id="pref-default-lecture" value="${esc(p.default_lecture)}" maxlength="64" placeholder="如：Lec09-FileSystem">
+          </div>
+        </div>
+        <div class="pref-row" style="margin-top:8px;">
+          <div class="pref-meta">
+            <div class="pref-title">主动回忆达标后自动钉为永久</div>
+            <div class="pref-desc">默认关闭以保留人工二次确认；开启后检验达标会直接调用 <code>confirm_memory</code>。</div>
+          </div>
+          <input type="checkbox" class="pref-toggle" id="pref-auto-confirm" data-pref-bool="auto_confirm_on_pass" ${p.auto_confirm_on_pass ? "checked" : ""}>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn teal" id="btn-save-settings">保存全部设置</button>
+          <button type="button" class="btn secondary" id="btn-reset-settings">恢复默认设置</button>
+          <button type="button" class="btn secondary" id="btn-export-settings">导出设置 JSON</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>运行透明状态与隐私保证</h2>
+        <div class="grid-3">
+          <div class="note-item" style="margin:0;"><div class="muted">核心版本 / 属主</div><div><strong>v${esc(BOOT.version)}</strong> · <code>${esc(s.owner)}</code></div></div>
+          <div class="note-item" style="margin:0;"><div class="muted">当前课程 / 离线队列</div><div><code>${esc(s.active_course)}</code> · ${offlineCnt} 条待同步</div></div>
+          <div class="note-item" style="margin:0;"><div class="muted">部署模式</div><div>${dep === "lan_bridge_preliminary" ? "局域网受控 Bridge" : "本机回环 (127.0.0.1)"}</div></div>
+        </div>
+        <div style="margin-top:10px;">
+          <div class="muted" style="margin-bottom:4px;">当前进程服务端授信权限集合（客户端不可提权）：</div>
+          <div class="chip-row" style="margin:0;">${perms.map((pm) => `<span class="pill mono">${esc(pm)}</span>`).join("")}</div>
+        </div>
+        <p class="muted" style="margin:10px 0 0;"><strong>隐私说明：</strong>个性化设置仅保存在本地旁路表 <code>study_preferences</code> 与浏览器非敏感显示缓存，绝不存储操作者令牌、API 密钥或个人反思内容。</p>
+      </div>`;
+  }
+
   function render() {
     const s = StudyStore.state;
     if (!s) return;
+    applyPrefs(StudyStore.prefs);
     document.getElementById("sb-ver").textContent = BOOT.version;
     const selCourse = document.getElementById("sel-course");
     if (selCourse) {
@@ -1075,8 +1718,6 @@
       bnDueBadge.textContent = String(s.due_reviews.length);
       bnDueBadge.hidden = s.due_reviews.length === 0;
     }
-    const fabCap = document.getElementById("fab-capture");
-    if (fabCap) fabCap.hidden = StudyStore.route === "capture";
     StudyNet.paint();
 
     document.querySelectorAll("[data-route]").forEach((btn) => {
@@ -1088,18 +1729,41 @@
     else if (StudyStore.route === "correct") root.innerHTML = renderCorrect(s);
     else if (StudyStore.route === "review") root.innerHTML = renderReview(s);
     else if (StudyStore.route === "search") root.innerHTML = renderSearch(s);
-    else root.innerHTML = renderLedger(s);
+    else if (StudyStore.route === "ledger") root.innerHTML = renderLedger(s);
+    else root.innerHTML = renderSettings(s);
 
     bindViewEvents();
   }
 
   function bindViewEvents() {
+    const s = StudyStore.state;
+
+    // View 1 partial search & filter (never wipes #ingest-raw-text or #form-capture)
+    const cardSearchEl = document.getElementById("input-card-search");
+    if (cardSearchEl) cardSearchEl.oninput = () => {
+      StudyStore.cardSearch = cardSearchEl.value || "";
+      const box = document.getElementById("cards-list-container");
+      if (box && StudyStore.state) {
+        box.innerHTML = renderCardListItems(StudyStore.state);
+        bindCardActionButtons(box);
+      }
+    };
+
     document.querySelectorAll("[data-filter]").forEach((chip) => {
       chip.onclick = () => {
         StudyStore.cardFilter = chip.getAttribute("data-filter") || "all";
-        render();
+        document.querySelectorAll("[data-filter]").forEach((c) => {
+          c.classList.toggle("active", c.getAttribute("data-filter") === StudyStore.cardFilter);
+        });
+        const box = document.getElementById("cards-list-container");
+        if (box && StudyStore.state) {
+          box.innerHTML = renderCardListItems(StudyStore.state);
+          bindCardActionButtons(box);
+        }
       };
     });
+
+    bindApplyOcrFixButton();
 
     const btnExtract = document.getElementById("btn-extract-draft");
     if (btnExtract) btnExtract.onclick = async () => {
@@ -1109,18 +1773,19 @@
         if (!rawText) throw new Error("请先输入待抽取的 OCR/转写原文");
         const r = await StudyApi.post("/api/study/ingest/draft", { raw_text: rawText, source_type: srcType });
         StudyStore.lastDraftResult = r.result;
-        const capForm = document.getElementById("form-capture");
-        const prevValues = capForm ? Object.fromEntries(new FormData(capForm).entries()) : {};
-        render();
-        const nextForm = document.getElementById("form-capture");
-        if (nextForm) {
-          nextForm.querySelector('[name="canonical_key"]').value = r.result.canonical_key || "";
-          nextForm.querySelector('[name="question"]').value = r.result.question || "";
-          nextForm.querySelector('[name="raw_transcript"]').value = r.result.sanitized_preview || "";
-          nextForm.querySelector('[name="summary"]').value = r.result.summary || "";
-          nextForm.querySelector('[name="key_concepts"]').value = (r.result.key_concepts || []).join(", ");
-          nextForm.querySelector('[name="source_type"]').value = r.result.source_type || srcType;
-          if (prevValues.source_ref) nextForm.querySelector('[name="source_ref"]').value = prevValues.source_ref;
+        const slot = document.getElementById("draft-feedback-slot");
+        if (slot) {
+          slot.innerHTML = renderDraftFeedbackHtml(r.result);
+          bindApplyOcrFixButton();
+        }
+        const form = document.getElementById("form-capture");
+        if (form) {
+          form.querySelector('[name="canonical_key"]').value = r.result.canonical_key || "";
+          form.querySelector('[name="question"]').value = r.result.question || "";
+          form.querySelector('[name="raw_transcript"]').value = r.result.sanitized_preview || "";
+          form.querySelector('[name="summary"]').value = r.result.summary || "";
+          form.querySelector('[name="key_concepts"]').value = (r.result.key_concepts || []).join(", ");
+          form.querySelector('[name="source_type"]').value = r.result.source_type || srcType;
         }
         showToast(`已本地脱敏抽取草稿（脱敏 ${r.result.desensitization.redaction_count} 处，未保存入库）`);
       } catch (e) { showToast(e.message, "error"); }
@@ -1187,18 +1852,42 @@
     if (fCap) fCap.onsubmit = async (ev) => {
       ev.preventDefault();
       try {
-        const fd = new FormData(fCap);
-        const body = Object.fromEntries(fd.entries());
-        await StudyApi.post("/api/study/capture", body);
-        showToast("已采集并写入本地记忆与旁路学习表");
+        const body = Object.fromEntries(new FormData(fCap).entries());
+        const r = await StudyApi.post("/api/study/capture", body);
+        showToast(r.result && r.result.deduplicated
+          ? "检测到相同 source_key，已幂等去重并复用已有卡片"
+          : "已采集并写入本地记忆与旁路学习表");
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
     };
 
+    // View 2 live char diff & reset
     const selCorrect = document.getElementById("sel-correct-card");
     if (selCorrect) selCorrect.onchange = () => {
       StudyStore.selectedCardId = selCorrect.value;
       render();
+    };
+    const corSumEl = document.getElementById("input-correct-summary");
+    const updateCorrectDiff = () => {
+      const badge = document.getElementById("correct-diff-badge");
+      if (!corSumEl || !badge) return;
+      const orig = corSumEl.getAttribute("data-orig") || "";
+      const cur = corSumEl.value;
+      if (cur === orig) {
+        badge.textContent = `未修改（${cur.length} 字）`;
+        badge.className = "pill";
+      } else {
+        const delta = cur.length - orig.length;
+        const sign = delta >= 0 ? "+" : "";
+        badge.textContent = `已修改（${sign}${delta} 字，共 ${cur.length} 字）`;
+        badge.className = "pill demo";
+      }
+    };
+    if (corSumEl) corSumEl.oninput = updateCorrectDiff;
+    const btnResetSum = document.getElementById("btn-reset-summary");
+    if (btnResetSum && corSumEl) btnResetSum.onclick = () => {
+      corSumEl.value = corSumEl.getAttribute("data-orig") || "";
+      updateCorrectDiff();
     };
 
     const fCor = document.getElementById("form-correct");
@@ -1206,13 +1895,22 @@
       ev.preventDefault();
       try {
         const fd = new FormData(fCor);
-        await StudyApi.post("/api/study/correct", {
+        const r = await StudyApi.post("/api/study/correct", {
           memory_id: fd.get("memory_id"),
           version: Number(fd.get("version")),
           new_summary: fd.get("new_summary"),
           reason: fd.get("reason"),
         });
-        showToast("已修正摘要并记录修订轨迹（observed 已保留）");
+        const res = r.result || {};
+        if (!res.updated) {
+          showToast("未产生新修订（摘要未变化或版本已过期，请刷新）", "error");
+          return;
+        }
+        if (res.partial_error) {
+          showToast("摘要已保存，但部分字段更新失败：" + res.partial_error, "error");
+        } else {
+          showToast("已修正摘要并记录修订轨迹（observed 已保留）");
+        }
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
     };
@@ -1229,6 +1927,7 @@
       } catch (e) { showToast(e.message, "error"); }
     };
 
+    // View 3 quiz submit + Ctrl/Cmd+Enter
     const fQuiz = document.getElementById("form-quiz-submit");
     if (fQuiz) fQuiz.onsubmit = async (ev) => {
       ev.preventDefault();
@@ -1237,21 +1936,36 @@
         const r = await StudyApi.post("/api/study/quiz/submit", {
           memory_id: fd.get("memory_id"),
           response_text: fd.get("response_text"),
-          auto_confirm: false,
+          pass_threshold: Number(StudyStore.prefs.pass_threshold || 0.6),
+          auto_confirm: Boolean(StudyStore.prefs.auto_confirm_on_pass),
         });
         StudyStore.lastQuizResult = r.result;
         StudyStore.activeQuiz = null;
-        showToast(r.result.passed ? "主动回忆检验通过！" : "未达标，已拦截钉永久并安排复测");
+        showToast(r.result.passed
+          ? (r.result.confirmed ? "主动回忆检验通过，已自动钉为永久记忆！" : "主动回忆检验通过！")
+          : "未达标，已拦截钉永久并安排复测");
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
     };
+    const quizRespEl = document.getElementById("input-quiz-resp");
+    if (quizRespEl && fQuiz) quizRespEl.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        if (fQuiz.requestSubmit) fQuiz.requestSubmit();
+        else fQuiz.dispatchEvent(new Event("submit", { cancelable: true }));
+      }
+    });
 
+    // View 4 search & terms
     const fSearch = document.getElementById("form-search");
     if (fSearch) fSearch.onsubmit = async (ev) => {
       ev.preventDefault();
       try {
         const fd = new FormData(fSearch);
-        const r = await StudyApi.post("/api/study/search/hybrid", { query: fd.get("query") });
+        const r = await StudyApi.post("/api/study/search/hybrid", {
+          query: fd.get("query"),
+          limit: Number(StudyStore.prefs.search_limit || 10),
+        });
         StudyStore.lastSearchResult = r.result;
         render();
       } catch (e) { showToast(e.message, "error"); }
@@ -1263,11 +1977,18 @@
       try {
         const fd = new FormData(fTerm);
         await StudyApi.post("/api/study/glossary/upsert", Object.fromEntries(fd.entries()));
+        StudyStore.editingTerm = null;
         showToast("术语已保存");
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
     };
+    const btnCancelEditTerm = document.getElementById("btn-cancel-edit-term");
+    if (btnCancelEditTerm) btnCancelEditTerm.onclick = () => {
+      StudyStore.editingTerm = null;
+      render();
+    };
 
+    // View 5 relay copy / download / upload / export / import
     const btnExp = document.getElementById("btn-export-relay");
     if (btnExp) btnExp.onclick = async () => {
       try {
@@ -1284,7 +2005,12 @@
         const raw = document.getElementById("relay-json").value;
         const bundle = JSON.parse(raw);
         const r = await StudyApi.post("/api/study/relay/import", { bundle });
-        showToast(`已导入 ${r.result.imported_terms} 条术语，重放 ${r.result.replayed_ops} 条记录`);
+        const errs = (r.result && r.result.errors) ? r.result.errors.length : 0;
+        showToast(
+          `已导入 ${r.result.imported_terms} 条术语，重放 ${r.result.replayed_ops} 条记录` +
+          (errs ? `，失败 ${errs} 条` : ""),
+          errs ? "error" : "ok"
+        );
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
     };
@@ -1292,7 +2018,10 @@
     const btnDeltaExp = document.getElementById("btn-export-delta");
     if (btnDeltaExp) btnDeltaExp.onclick = async () => {
       try {
-        const r = await StudyApi.post("/api/study/relay/delta-export", { source_device: "local-web", use_cursor: true });
+        const r = await StudyApi.post("/api/study/relay/delta-export", {
+          source_device: StudyStore.prefs.device_name || "local-web",
+          use_cursor: true,
+        });
         StudyStore.relayExportText = JSON.stringify(r.result, null, 2);
         await StudyStore.refresh();
         showToast(`已自上次游标导出增量接力包（含 ${r.result.import_ops.length} 条笔记）`);
@@ -1302,7 +2031,10 @@
     const btnDeltaFull = document.getElementById("btn-export-delta-full");
     if (btnDeltaFull) btnDeltaFull.onclick = async () => {
       try {
-        const r = await StudyApi.post("/api/study/relay/delta-export", { source_device: "local-web", since_ts: 0 });
+        const r = await StudyApi.post("/api/study/relay/delta-export", {
+          source_device: StudyStore.prefs.device_name || "local-web",
+          since_ts: 0,
+        });
         StudyStore.relayExportText = JSON.stringify(r.result, null, 2);
         await StudyStore.refresh();
         showToast(`已全量导出 Delta 接力包（含 ${r.result.import_ops.length} 条笔记）`);
@@ -1315,10 +2047,13 @@
         const raw = document.getElementById("relay-json").value;
         const packet = JSON.parse(raw);
         const r = await StudyApi.post("/api/study/relay/delta-import", { packet });
+        const errs = (r.result && r.result.errors) ? r.result.errors.length : 0;
         showToast(
           r.result.already_applied
             ? `包 ${r.result.packet_id} 已应用（幂等跳过）`
-            : `增量导入完成：术语 ${r.result.imported_terms}，记录 ${r.result.replayed_ops}，墓碑跳过 ${r.result.skipped_tombstoned}`
+            : `增量导入完成：术语 ${r.result.imported_terms}，记录 ${r.result.replayed_ops}，墓碑跳过 ${r.result.skipped_tombstoned}` +
+              (errs ? `，失败 ${errs} 条` : ""),
+          errs ? "error" : "ok"
         );
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
@@ -1327,12 +2062,73 @@
     const btnMd = document.getElementById("btn-export-md");
     if (btnMd) btnMd.onclick = async () => {
       try {
-        const r = await StudyApi.post("/api/study/relay/markdown", { permanent_only: true });
+        const chk = document.getElementById("chk-md-perm-only");
+        const permOnly = chk ? chk.checked : Boolean(StudyStore.prefs.markdown_permanent_only);
+        const r = await StudyApi.post("/api/study/relay/markdown", { permanent_only: permOnly });
         StudyStore.relayExportText = r.result.markdown;
         render();
-        showToast(`已导出 Markdown（${r.result.note_count} 条永久笔记，已排除敏感反思）`);
+        showToast(`已导出 Markdown（${r.result.note_count} 条${permOnly ? "永久" : "可见"}笔记，已排除敏感反思）`);
       } catch (e) { showToast(e.message, "error"); }
     };
+
+    const btnCopyRelay = document.getElementById("btn-copy-relay");
+    if (btnCopyRelay) btnCopyRelay.onclick = async () => {
+      const area = document.getElementById("relay-json");
+      const text = area ? area.value : "";
+      if (!text) { showToast("文本框为空，请先导出内容", "error"); return; }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else if (area) {
+          area.select();
+          document.execCommand("copy");
+        }
+        showToast("已复制到剪贴板");
+      } catch (_e) {
+        if (area) { area.focus(); area.select(); }
+        showToast("浏览器禁止自动复制，已全选文本请按 Ctrl+C", "error");
+      }
+    };
+
+    const btnDlRelay = document.getElementById("btn-download-relay");
+    if (btnDlRelay) btnDlRelay.onclick = () => {
+      const area = document.getElementById("relay-json");
+      const text = area ? area.value : "";
+      if (!text) { showToast("文本框为空，请先导出内容", "error"); return; }
+      const isJson = text.trim().startsWith("{");
+      const ext = isJson ? "json" : "md";
+      const mime = isJson ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8";
+      const blob = new Blob([text], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `studyledger-${StudyStore.course}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`已触发下载：studyledger-${StudyStore.course}.${ext}`);
+    };
+
+    const btnUploadRelay = document.getElementById("btn-upload-relay-file");
+    const fileInputRelay = document.getElementById("relay-file-input");
+    if (btnUploadRelay && fileInputRelay) {
+      btnUploadRelay.onclick = () => fileInputRelay.click();
+      fileInputRelay.onchange = () => {
+        const f = fileInputRelay.files && fileInputRelay.files[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          StudyStore.relayExportText = String(reader.result || "");
+          const area = document.getElementById("relay-json");
+          if (area) area.value = StudyStore.relayExportText;
+          showToast(`已载入文件：${f.name}`);
+          fileInputRelay.value = "";
+        };
+        reader.onerror = () => showToast("读取文件失败", "error");
+        reader.readAsText(f, "utf-8");
+      };
+    }
 
     const btnEval = document.getElementById("btn-run-eval-smoke");
     if (btnEval) btnEval.onclick = async () => {
@@ -1405,6 +2201,76 @@
       } catch (e) { showToast(e.message, "error"); }
     };
 
+    // View 6 Settings bindings
+    document.querySelectorAll("[data-pref-theme]").forEach((btn) => {
+      btn.onclick = () => savePrefPatch({ theme: btn.getAttribute("data-pref-theme") }, { toastMsg: "已切换并保存主题" });
+    });
+    document.querySelectorAll("[data-pref-font]").forEach((btn) => {
+      btn.onclick = () => savePrefPatch({ font_scale: btn.getAttribute("data-pref-font") }, { toastMsg: "已更新字号设置" });
+    });
+    document.querySelectorAll("[data-pref-density]").forEach((btn) => {
+      btn.onclick = () => savePrefPatch({ density: btn.getAttribute("data-pref-density") }, { toastMsg: "已更新布局密度" });
+    });
+    document.querySelectorAll("[data-pref-bool]").forEach((chk) => {
+      chk.onchange = () => {
+        const key = chk.getAttribute("data-pref-bool");
+        const patch = {};
+        patch[key] = Boolean(chk.checked);
+        savePrefPatch(patch, { rerender: false, toastMsg: "已保存偏好开关" });
+      };
+    });
+    const thrSlider = document.getElementById("pref-pass-threshold");
+    const thrValEl = document.getElementById("pref-pass-threshold-val");
+    if (thrSlider && thrValEl) {
+      thrSlider.oninput = () => { thrValEl.textContent = thrSlider.value + "%"; };
+    }
+    const btnSaveSettings = document.getElementById("btn-save-settings");
+    if (btnSaveSettings) btnSaveSettings.onclick = async () => {
+      const devEl = document.getElementById("pref-device-name");
+      const lecEl = document.getElementById("pref-default-lecture");
+      const srcEl = document.getElementById("pref-default-source");
+      const limEl = document.getElementById("pref-search-limit");
+      const autoEl = document.getElementById("pref-auto-confirm");
+      const mdEl = document.getElementById("pref-md-perm-only");
+      const patch = {
+        pass_threshold: thrSlider ? Number(thrSlider.value) / 100 : StudyStore.prefs.pass_threshold,
+        search_limit: limEl ? Number(limEl.value) : StudyStore.prefs.search_limit,
+        default_source_type: srcEl ? srcEl.value : StudyStore.prefs.default_source_type,
+        default_lecture: lecEl ? lecEl.value.trim() : StudyStore.prefs.default_lecture,
+        device_name: devEl ? devEl.value.trim() : StudyStore.prefs.device_name,
+        auto_confirm_on_pass: autoEl ? Boolean(autoEl.checked) : StudyStore.prefs.auto_confirm_on_pass,
+        markdown_permanent_only: mdEl ? Boolean(mdEl.checked) : StudyStore.prefs.markdown_permanent_only,
+      };
+      await savePrefPatch(patch, { rerender: true, toastMsg: "全部个性化设置已保存至本地旁路库" });
+    };
+    const btnResetSettings = document.getElementById("btn-reset-settings");
+    if (btnResetSettings) btnResetSettings.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/preferences/reset", {});
+        StudyStore.prefs = mergePrefs(r.result);
+        applyPrefs(StudyStore.prefs);
+        saveCachedPrefs(StudyStore.prefs);
+        if (StudyStore.state) StudyStore.state.preferences = StudyStore.prefs;
+        render();
+        showToast("已恢复全部默认设置");
+      } catch (e) { showToast(e.message, "error"); }
+    };
+    const btnExportSettings = document.getElementById("btn-export-settings");
+    if (btnExportSettings) btnExportSettings.onclick = () => {
+      const jsonText = JSON.stringify(StudyStore.prefs, null, 2);
+      const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "studyledger-preferences.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("已导出非敏感个性化设置 JSON");
+    };
+
+    // Generic data-action bindings
     document.querySelectorAll("[data-action]").forEach((btn) => {
       btn.onclick = async () => {
         const act = btn.getAttribute("data-action");
@@ -1420,6 +2286,7 @@
             StudyStore.lastQuizResult = null;
             StudyStore.activeHints = [];
             StudyRouter.go("review");
+            scrollQuizIntoViewMobile();
           } else if (act === "socratic-hint") {
             const level = Number(btn.getAttribute("data-level") || 1);
             const r = await StudyApi.post("/api/study/quiz/hint", { memory_id: id, hint_level: level });
@@ -1427,7 +2294,6 @@
             existing.push(r.result);
             existing.sort((a, b) => a.hint_level - b.hint_level);
             StudyStore.activeHints = existing;
-            // Partial DOM update preserves any in-progress quiz textarea content
             const hintsBox = document.getElementById("socratic-hints-box");
             if (hintsBox) {
               hintsBox.innerHTML = StudyStore.activeHints.map((h) =>
@@ -1448,10 +2314,9 @@
             const totalTtl = Math.max(1, r.result.expires_in_seconds);
             const deadline = Date.now() + totalTtl * 1000;
             StudyStore.ticketState = { values: r.result.values, remaining: r.result.expires_in_seconds };
-            // Preserve any in-progress quiz textarea content across ticket open & countdown ticks
             const existingBox = document.getElementById("ticket-box");
             if (existingBox) existingBox.remove();
-            const panel = document.querySelector("#view-root .grid-2 > .card:last-child");
+            const panel = document.getElementById("quiz-workspace") || document.querySelector("#view-root .grid-2 > .card:last-child");
             if (panel) {
               const wrap = document.createElement("div");
               wrap.innerHTML = `
@@ -1487,6 +2352,28 @@
               if (meter) meter.className = "meter " + (rem > 1.5 ? "" : "danger");
               if (bar) bar.style.width = Math.max(0, Math.min(100, (rem / totalTtl) * 100)) + "%";
             }, 250);
+          } else if (act === "quick-search-term") {
+            const q = btn.getAttribute("data-query") || "";
+            const r = await StudyApi.post("/api/study/search/hybrid", {
+              query: q,
+              limit: Number(StudyStore.prefs.search_limit || 10),
+            });
+            StudyStore.lastSearchResult = r.result;
+            render();
+            const qInp = document.getElementById("input-search-query");
+            if (qInp) qInp.value = q;
+          } else if (act === "edit-term") {
+            const ck = btn.getAttribute("data-ck");
+            const tc = btn.getAttribute("data-course");
+            const found = s && s.glossary_terms
+              ? s.glossary_terms.find((t) => t.canonical_key === ck && t.course_id === tc)
+              : null;
+            if (found) {
+              StudyStore.editingTerm = found;
+              render();
+              const f = document.getElementById("form-term");
+              if (f && f.scrollIntoView) f.scrollIntoView({ behavior: StudyStore.prefs.reduce_motion ? "auto" : "smooth", block: "nearest" });
+            }
           } else if (act === "arm-erase") {
             StudyStore.armedEraseId = id;
             render();
@@ -1494,11 +2381,15 @@
             StudyStore.armedEraseId = null;
             render();
           } else if (act === "del-term") {
-            await StudyApi.post("/api/study/glossary/delete", {
+            const r = await StudyApi.post("/api/study/glossary/delete", {
               canonical_key: btn.getAttribute("data-ck"),
               term_course: btn.getAttribute("data-course"),
             });
-            showToast("术语已删除");
+            if (!r.result || !r.result.deleted) {
+              showToast("未找到可删除的术语条目", "error");
+            } else {
+              showToast("术语已删除");
+            }
             await StudyStore.refresh();
           } else if (act === "clock-adv") {
             await StudyApi.post("/api/study/clock", { advance_days: Number(btn.getAttribute("data-days")) });
@@ -1509,12 +2400,20 @@
             showToast(`当前课程衰减执行完成，共 ${r.result.action_count} 项动作`);
             await StudyStore.refresh();
           } else if (act === "forget-soft") {
-            await StudyApi.post("/api/study/forget", { memory_id: id, erase_text: false });
-            showToast("已逻辑遗忘（隐藏 + 墓碑，保留原文供审计）");
+            const r = await StudyApi.post("/api/study/forget", { memory_id: id, erase_text: false });
+            if (!r.result || !r.result.forgotten) {
+              showToast("逻辑遗忘未生效（可能已遗忘或权限不足）", "error");
+            } else {
+              showToast("已逻辑遗忘（隐藏 + 墓碑，保留原文供审计）");
+            }
             await StudyStore.refresh();
           } else if (act === "forget-erase") {
-            await StudyApi.post("/api/study/forget", { memory_id: id, erase_text: true });
-            showToast("已物理擦除主库与旁路库原文，并写入防重放墓碑");
+            const r = await StudyApi.post("/api/study/forget", { memory_id: id, erase_text: true });
+            if (!r.result || !r.result.forgotten) {
+              showToast("物理擦除未生效（可能权限不足或记忆不存在）", "error");
+            } else {
+              showToast("已物理擦除主库与旁路库原文，并写入防重放墓碑");
+            }
             await StudyStore.refresh();
           }
         } catch (e) { showToast(e.message, "error"); }
@@ -1539,15 +2438,20 @@
   };
 
   // Global bindings
+  const honestyBanner = document.getElementById("honesty-banner");
+  if (honestyBanner) honestyBanner.addEventListener("click", () => {
+    if (honestyBanner.classList.contains("compact")) honestyBanner.classList.toggle("expanded");
+  });
+
   const fabCaptureBtn = document.getElementById("fab-capture");
   if (fabCaptureBtn) fabCaptureBtn.addEventListener("click", () => StudyRouter.go("capture"));
 
-  // Passive horizontal touch-swipe navigation between main tabs (ignores tables & inputs)
+  // Passive horizontal touch-swipe navigation between main tabs (respects prefs.swipe_nav)
   let swipeStartX = 0;
   let swipeStartY = 0;
   let swipeValid = false;
   document.addEventListener("touchstart", (ev) => {
-    if (!ev.touches || ev.touches.length !== 1) { swipeValid = false; return; }
+    if (!StudyStore.prefs.swipe_nav || !ev.touches || ev.touches.length !== 1) { swipeValid = false; return; }
     const tgt = ev.target;
     if (tgt && tgt.closest && tgt.closest(".table-wrap, input, textarea, select, button, pre, code, summary")) {
       swipeValid = false;
@@ -1558,7 +2462,7 @@
     swipeStartY = ev.touches[0].clientY;
   }, { passive: true });
   document.addEventListener("touchend", (ev) => {
-    if (!swipeValid || !ev.changedTouches || !ev.changedTouches.length) return;
+    if (!swipeValid || !StudyStore.prefs.swipe_nav || !ev.changedTouches || !ev.changedTouches.length) return;
     swipeValid = false;
     const dx = ev.changedTouches[0].clientX - swipeStartX;
     const dy = ev.changedTouches[0].clientY - swipeStartY;
@@ -1572,6 +2476,7 @@
   function switchCourse(nextCourse) {
     const clean = String(nextCourse || "").trim();
     if (!clean) return;
+    StudyStore.clearTicket();
     StudyStore.course = clean;
     StudyStore.selectedCardId = null;
     StudyStore.activeQuiz = null;
@@ -1581,6 +2486,9 @@
     StudyStore.lastSearchResult = null;
     StudyStore.lastDraftResult = null;
     StudyStore.lastPilotEnroll = null;
+    StudyStore.evalSmokeResult = null;
+    StudyStore.cardSearch = "";
+    StudyStore.editingTerm = null;
     StudyStore.relayExportText = "";
     StudyStore.pilotSmokeResult = null;
     StudyStore.armedEraseId = null;
@@ -1630,11 +2538,13 @@
   document.getElementById("btn-seed-demo").addEventListener("click", async () => {
     try {
       const r = await StudyApi.post("/api/study/seed-demo", {});
+      if (r.course && r.course !== StudyStore.course) StudyStore.course = r.course;
       showToast(r.already_seeded ? "演示课程已在当前会话中加载" : "已加载《操作系统》演示数据（已显式标注）");
       await StudyStore.refresh();
     } catch (e) { showToast(e.message, "error"); }
   });
 
+  applyPrefs(StudyStore.prefs);
   StudyStore.subscribe(render);
   StudyNet.init();
   StudyRouter.init();
