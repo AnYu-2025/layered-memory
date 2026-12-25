@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **461 tests**.
+Package **0.4.2** · **468 tests**.
 
 ## Where things live
 
@@ -36,6 +36,7 @@ Package **0.4.2** · **461 tests**.
 | `src/layered_memory/snapshots.py` | Portable verified snapshot bundles, atomic restore, and privacy-safe diff |
 | `src/layered_memory/consolidate.py` | Deterministic dedup, conflict detection, and guarded consolidation advisor |
 | `src/layered_memory/packer.py` | Deterministic token-budget context packer and prompt composer |
+| `src/layered_memory/ingest.py` | Idempotent Markdown/JSONL ingestion and L1 Markdown knowledge-base export |
 | `src/layered_memory/batch.py` | Public-API JSONL import/export |
 | `src/layered_memory/web.py` / `web_ui.html` | Optional loopback local acceptance console |
 | `src/layered_memory/study_*.py` / `study_ui.html` | Optional StudyLedger sidecar modules & mobile PWA (`docs/STUDYLEDGER.md`) |

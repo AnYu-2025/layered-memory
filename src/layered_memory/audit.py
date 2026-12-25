@@ -61,12 +61,15 @@ SAFE_DETAIL_KEYS = frozenset({
     "links_created",
     "memory_count",
     "orphan_count",
+    "parsed",
     "pending_count",
     "point_count",
     "reason",
     "reason_code",
+    "rejected",
     "relation",
     "removed",
+    "skipped_duplicate",
     "stage_count",
     "status",
     "updated",
@@ -106,9 +109,12 @@ SAFE_DETAIL_NUMBER_KEYS = frozenset({
     "links_created",
     "memory_count",
     "orphan_count",
+    "parsed",
     "pending_count",
     "point_count",
+    "rejected",
     "removed",
+    "skipped_duplicate",
     "stage_count",
     "version",
     "weight",
@@ -221,14 +227,14 @@ def _sanitize_detail(detail: Any) -> dict[str, Any]:
         if raw_value is None:
             cleaned[key] = None
             continue
-        if key == "forgotten":
+        if key in {"forgotten", "created"}:
             if isinstance(raw_value, bool):
                 cleaned[key] = raw_value
                 continue
             if isinstance(raw_value, int) and not isinstance(raw_value, bool) and raw_value >= 0:
                 cleaned[key] = int(raw_value)
                 continue
-            raise ValueError("detail.forgotten must be a boolean or a non-negative integer")
+            raise ValueError(f"detail.{key} must be a boolean or a non-negative integer")
         if key in SAFE_DETAIL_BOOL_KEYS:
             if not isinstance(raw_value, bool):
                 raise ValueError(f"detail.{key} must be a boolean")

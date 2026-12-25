@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合与确定性 token 预算上下文打包等表征测试。全量 **461** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包与幂等结构化导入/L1 Markdown 导出等表征测试。全量 **468** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`consolidate`（含 `plan` / `apply`）、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -137,6 +137,20 @@ layered-memory --db memory.db --owner u --session s --project p consolidate appl
 ```
 
 本地控制台提供只读 `GET /api/consolidate/plan` 与需鉴权的 `POST /api/consolidate/apply`（默认 `dry_run: true`，JSON `allow_nan=False`）。MCP 工具为只读 `memory_consolidate_plan` 与 `memory_consolidate_apply`；后者默认 dry-run，`--read-only` 拒绝执行并记拒绝审计，客户端不能覆盖 `owner` / permissions / `now`。
+
+### 幂等结构化导入与 L1 Markdown 导出
+
+`src/layered_memory/ingest.py` 解析 Markdown 或 JSONL 为规范化候选，默认 dry-run：不写库，也不创建 `memory_links` 或 `memory_audit_log`。Markdown 把 `##` / `###` 标题当作可选主题，把 `- ` / `* ` 条目（及随后的 `key: value` 行）收成摘要；跳过空行、代码围栏与空条目。JSONL 每行一个对象，要求非空 `summary`，坏行记入 `errors` 而不中断整批。重复检测使用规范化 key 或摘要指纹，因此同一输入重跑是幂等的。`--execute` 才写入，并把每条新记忆绑定到当前 `Access` 的 owner / project / session，同时追加一条只含计数的 `ingest` 审计事件。`export-md` 只读导出当前可见 L1 摘要，按 scope 分组并稳定排序，不含 L2 字段值。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p ingest \
+  --input MEMORY.md --format markdown
+layered-memory --db memory.db --owner u --session s --project p ingest \
+  --input MEMORY.md --format markdown --execute
+layered-memory --db memory.db --owner u --session s --project p export-md --limit 200
+```
+
+本地控制台提供需鉴权的 `POST /api/ingest`（只接受内联 `content` + `format`，拒绝服务器路径；默认 `dry_run: true`）与只读 `GET /api/export/markdown`（默认 `text/markdown; charset=utf-8`，`?json=1` 时返回 JSON）。MCP 工具为 `memory_ingest_text`（仅内联 content，默认 dry-run；`dry_run=false` 时 `--read-only` 拒绝并记审计）与只读 `memory_export_markdown`（`--read-only` 下可用）。客户端不能覆盖 `owner` / permissions / `now`。
 
 ### 可验证快照包与原子恢复
 

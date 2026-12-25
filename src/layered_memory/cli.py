@@ -36,6 +36,13 @@ from layered_memory.batch import _audit_connect, export_memories, import_jsonl, 
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.doctor import doctor_exit_code, format_doctor_text, report_json, run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.ingest import (
+    DEFAULT_MAX_BYTES,
+    decode_ingest_bytes,
+    export_markdown,
+    ingest_file,
+    ingest_text,
+)
 from layered_memory.packer import pack_context
 from layered_memory.snapshots import (
     SnapshotError,
@@ -435,6 +442,85 @@ def cmd_consolidate_dispatch(ns: argparse.Namespace) -> int:
     if command == "apply":
         return cmd_consolidate_apply(ns)
     raise ValueError("consolidate requires a subcommand: plan or apply")
+
+
+def _ingest_access(ns: argparse.Namespace) -> Access:
+    session = getattr(ns, "ingest_session", None) or ns.session
+    project = ns.project
+    if getattr(ns, "ingest_project", None) is not None:
+        project = ns.ingest_project or None
+    perms = tuple(ns.perm) if ns.perm else DEFAULT_PERMS
+    return Access(ns.owner, session, project, frozenset(perms))
+
+
+def _ingest_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "ingest_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    return ns.now
+
+
+def _read_ingest_input(raw_input: str) -> str:
+    if raw_input == "-":
+        payload = sys.stdin.buffer.read(DEFAULT_MAX_BYTES + 1)
+        return decode_ingest_bytes(payload, max_bytes=DEFAULT_MAX_BYTES)
+    return ""
+
+
+def cmd_ingest(ns: argparse.Namespace) -> int:
+    access = _ingest_access(ns)
+    dry_run = not bool(getattr(ns, "execute", False))
+    now = _ingest_now(ns)
+    fmt = ns.format
+    scope = getattr(ns, "scope", None)
+    if ns.input == "-":
+        result = ingest_text(
+            _service(ns),
+            access,
+            _read_ingest_input(ns.input),
+            format=fmt,
+            scope=scope,
+            dry_run=dry_run,
+            now=now,
+            surface="cli",
+            actor=str(access.session),
+        )
+    else:
+        result = ingest_file(
+            _service(ns),
+            access,
+            ns.input,
+            format=fmt,
+            scope=scope,
+            dry_run=dry_run,
+            now=now,
+            surface="cli",
+            actor=str(access.session),
+        )
+    payload = result.to_dict()
+    if ns.json:
+        _print(payload)
+    else:
+        _print(payload)
+    return 0
+
+
+def cmd_export_md(ns: argparse.Namespace) -> int:
+    access = _ingest_access(ns)
+    exported = export_markdown(
+        _service(ns),
+        access,
+        limit=ns.limit,
+        now=_ingest_now(ns),
+    )
+    output = getattr(ns, "output", None)
+    if output:
+        Path(output).write_text(exported.markdown, encoding="utf-8")
+    else:
+        sys.stdout.write(exported.markdown)
+        if exported.markdown and not exported.markdown.endswith("\n"):
+            sys.stdout.write("\n")
+    return 0
 
 
 def cmd_confirm(ns: argparse.Namespace) -> int:
@@ -1489,6 +1575,41 @@ def build_parser() -> argparse.ArgumentParser:
     consolidate_apply.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
     consolidate_apply.set_defaults(func=cmd_consolidate_dispatch)
     consolidate.set_defaults(func=cmd_consolidate_dispatch, consolidate_cmd=None)
+
+    ingest = sub.add_parser(
+        "ingest",
+        help=(
+            "Parse Markdown or JSONL into memories. Defaults to dry-run unless "
+            "--execute is passed. Re-running the same input is idempotent."
+        ),
+    )
+    ingest.add_argument("--input", required=True, help="Input file path, or - for stdin")
+    ingest.add_argument("--format", default="markdown", choices=("markdown", "jsonl"))
+    ingest.add_argument("--scope", default=None, choices=("user", "project", "session"))
+    ingest.add_argument("--project", dest="ingest_project", default=None)
+    ingest.add_argument("--session", dest="ingest_session", default=None)
+    ingest.add_argument(
+        "--execute",
+        action="store_true",
+        help="Write admitted memories. Default is dry-run with zero DB writes.",
+    )
+    ingest.add_argument("--now", dest="ingest_now", type=float, default=None)
+    ingest.add_argument("--json", action="store_true", help="Print IngestResult JSON")
+    ingest.set_defaults(func=cmd_ingest)
+
+    export_md = sub.add_parser(
+        "export-md",
+        help=(
+            "Export Access-visible L1 summaries as deterministic Markdown. "
+            "Read-only; prints to stdout unless --output is set."
+        ),
+    )
+    export_md.add_argument("--project", dest="ingest_project", default=None)
+    export_md.add_argument("--session", dest="ingest_session", default=None)
+    export_md.add_argument("--limit", type=int, default=200)
+    export_md.add_argument("--now", dest="ingest_now", type=float, default=None)
+    export_md.add_argument("--output", default=None, help="Write Markdown to this path")
+    export_md.set_defaults(func=cmd_export_md)
 
     confirm = sub.add_parser(
         "confirm",

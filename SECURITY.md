@@ -44,6 +44,10 @@ validates the planned changes within the write transaction.
 
 `layered_memory.packer` is strictly read-only. It never writes memory rows and never creates `memory_links` or `memory_audit_log`. Candidate retrieval, graph expansion, and packing stay inside the bound `Access`: cross-owner, cross-project, cross-session, expired, and forgotten memories are excluded. Packed prompts contain L1 summaries only and never return raw L2 field values or secrets. Search L1 hits keep summary redaction. XML output escapes `&`, `<`, `>`, and quotes so stored text cannot break out of `<memory_context>`. `supersedes` suppression reads existing links and does not mutate them. MCP `memory_pack_context` is allowed under `--read-only` and cannot override owner, permissions, or `now`.
 
+## Idempotent structured ingestion and Markdown export
+
+`layered_memory.ingest` parses Markdown or JSONL into Access-bound memories. Web and MCP callers may supply inline `content` only; arbitrary server filesystem paths are rejected. Parsers enforce a 1 MiB cap and reject NUL bytes and invalid UTF-8. Dry-run performs no writes and does not create `memory_links` or `memory_audit_log`. Execute requires write permission, binds every created memory to `Access.owner` / `project` / `session`, skips duplicates by normalized key or summary fingerprint, and records one audit event with counts only. `export_markdown` is strictly read-only, Access-scoped, and L1-summary-only: cross-owner, cross-project, cross-session, expired, and forgotten memories are excluded, and raw L2 field values never appear. MCP `memory_ingest_text` defaults to dry-run; `dry_run=false` is blocked under `--read-only`. `memory_export_markdown` is allowed under `--read-only`. Clients cannot override owner, permissions, or `now`.
+
 ## Deterministic consolidation advisor
 
 `layered_memory.consolidate` plans duplicate clusters and conflicts only over memories currently visible to the bound `Access`. Cross-owner, cross-project, cross-session, expired, and forgotten rows are excluded and never compared. Plans and CLI/Web/MCP payloads return ids, similarity scores, reason codes, and counts; they do not return raw L2 text or secrets. Dry-run apply performs no writes and does not create `memory_links` or `memory_audit_log`. Execute re-checks visibility, requires write permission, and records one audit event with counts only. MCP clients cannot override owner, permissions, or `now`.
@@ -204,6 +208,7 @@ wraps the public `MemoryService` API with these boundaries:
   does not mutate the live file.
 - **Graph tools**: `memory_link` / `memory_unlink` are write tools; `memory_neighbors` / `memory_graph_recall` are read-only. Tool arguments cannot override `owner`, permissions, or `now`.
 - **Pack tool**: `memory_pack_context` is read-only, allowed under `--read-only`, and returns visible summaries only. Tool arguments cannot override `owner`, permissions, or `now`.
+- **Ingest / export tools**: `memory_ingest_text` accepts inline content only, defaults to dry-run, and is blocked under `--read-only` when `dry_run=false`. `memory_export_markdown` is read-only and allowed under `--read-only`. Tool arguments cannot override `owner`, permissions, or `now`.
 - **Resources**: `memory://stats`, `memory://recent`, and `memory://item/<id>`
   are read-only. Candidate ids may be listed from the bound owner, but each
   item is hydrated through `get_memory`, so scope, expiry, and summary

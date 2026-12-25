@@ -42,6 +42,7 @@ from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import run_doctor
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.graph import MemoryGraph
+from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
 from layered_memory.snapshots import snapshot_readiness
 from layered_memory.mcp_study import (
@@ -674,6 +675,31 @@ def tool_definitions() -> list[JsonDict]:
             destructive=True,
         ),
         _tool(
+            "memory_ingest_text",
+            "Parse inline Markdown or JSONL and preview or admit memories. "
+            "Defaults to dry_run=true. Accepts content only; filesystem paths "
+            "are rejected. Access and now are server-bound.",
+            {
+                "content": str_prop,
+                "format": {"type": "string", "enum": ["markdown", "jsonl"]},
+                "scope": {"type": "string", "enum": ["user", "project", "session"]},
+                "dry_run": bool_prop,
+                "max_bytes": {"type": "integer", "minimum": 1, "maximum": 1048576},
+            },
+            ["content"],
+            read_only=False,
+        ),
+        _tool(
+            "memory_export_markdown",
+            "Export Access-visible L1 summaries as deterministic Markdown. "
+            "Read-only; never returns field values. Access and now are server-bound.",
+            {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
             "memory_pack_context",
             "Pack visible summaries into a token-budgeted prompt. Read-only; "
             "never returns field values. Access and now are server-bound.",
@@ -940,6 +966,8 @@ class McpMemoryServer:
             "memory_consolidate_plan": McpMemoryServer._tool_consolidate_plan,
             "memory_consolidate_apply": McpMemoryServer._tool_consolidate_apply,
             "memory_pack_context": McpMemoryServer._tool_pack_context,
+            "memory_ingest_text": McpMemoryServer._tool_ingest_text,
+            "memory_export_markdown": McpMemoryServer._tool_export_markdown,
         }
         if self.study_bridge is not None:
             for name, handler in self.study_bridge.handlers().items():
@@ -1119,7 +1147,11 @@ class McpMemoryServer:
         handler = self._handlers.get(name)
         if handler is None:
             raise ProtocolError(INVALID_PARAMS, f"unknown tool: {name}")
-        mutating = name in WRITE_TOOLS or name in STUDY_WRITE_TOOLS
+        ingest_execute = (
+            name == "memory_ingest_text"
+            and arguments.get("dry_run", True) is False
+        )
+        mutating = name in WRITE_TOOLS or name in STUDY_WRITE_TOOLS or ingest_execute
         dry_apply = (
             name == "memory_consolidate_apply"
             and arguments.get("dry_run", True) is not False
@@ -1193,7 +1225,8 @@ class McpMemoryServer:
                 and isinstance(result, dict)
                 and bool(result.get("dry_run", True))
             )
-            if not skip_dry_apply:
+            skip_ingest = name == "memory_ingest_text"
+            if not skip_dry_apply and not skip_ingest:
                 # apply_consolidation already records a single privacy-safe
                 # consolidate event on execute; skip the generic surface event.
                 if name != "memory_consolidate_apply":
@@ -1878,6 +1911,49 @@ class McpMemoryServer:
             allow_truncate=_as_bool(args, "allow_truncate", default=False),
         )
         return packed.to_dict()
+
+    def _tool_ingest_text(self, args: Mapping[str, Any]) -> JsonDict:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "input", "filename", "filepath"}
+        )
+        if blocked:
+            raise ValueError(
+                "memory_ingest_text accepts inline content only: " + ", ".join(blocked)
+            )
+        _reject_unknown(
+            args,
+            frozenset({"content", "format", "scope", "dry_run", "max_bytes"}),
+        )
+        content = _as_raw_str(args, "content", required=True, max_bytes=DEFAULT_MAX_BYTES)
+        fmt = _as_str(args, "format", required=False, max_bytes=16)
+        scope = _as_str(args, "scope", required=False, max_bytes=16)
+        dry_run = _as_bool(args, "dry_run", default=True)
+        max_bytes = _as_int(args, "max_bytes", required=False, lower=1, upper=DEFAULT_MAX_BYTES)
+        result = ingest_text(
+            self.service,
+            self.access,
+            "" if content is None else content,
+            format="markdown" if fmt is None else fmt,
+            scope=scope,
+            dry_run=dry_run,
+            max_bytes=DEFAULT_MAX_BYTES if max_bytes is None else max_bytes,
+            now=self._now(),
+            surface="mcp",
+            actor=self.access.session,
+        )
+        return result.to_dict()
+
+    def _tool_export_markdown(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"limit"}))
+        limit = _as_int(args, "limit", required=False, lower=1, upper=500)
+        exported = export_markdown(
+            self.service,
+            self.access,
+            limit=200 if limit is None else limit,
+            now=self._now(),
+        )
+        return exported.to_dict()
 
     def _tool_audit_events(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(

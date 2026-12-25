@@ -50,6 +50,7 @@ from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
 from layered_memory.consolidate import ConsolidationAdvisor
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import MemoryGraph
+from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_text
 from layered_memory.packer import pack_context
 from layered_memory.snapshots import (
     SnapshotError,
@@ -938,6 +939,52 @@ class MemoryWebApp:
             if path == "/api/snapshots/verify":
                 return self.verify_snapshot_bundle(payload)
 
+            if path == "/api/ingest":
+                blocked = sorted(
+                    key for key in payload
+                    if key in {
+                        "owner", "permissions", "db", "access", "path",
+                        "file", "input", "filename", "filepath",
+                    }
+                )
+                if blocked:
+                    raise ValueError(
+                        "ingest cannot override server Access or accept file paths: "
+                        + ", ".join(blocked)
+                    )
+                content = payload.get("content")
+                if not isinstance(content, str):
+                    raise ValueError("content must be a string")
+                fmt = payload.get("format", "markdown")
+                if not isinstance(fmt, str):
+                    raise ValueError("format must be markdown or jsonl")
+                if "dry_run" in payload and not isinstance(payload["dry_run"], bool):
+                    raise ValueError("dry_run must be a boolean")
+                dry_run = payload.get("dry_run", True)
+                scope = payload.get("scope")
+                if scope is not None and not isinstance(scope, str):
+                    raise ValueError("scope must be a string")
+                max_bytes_raw = payload.get("max_bytes", DEFAULT_MAX_BYTES)
+                if isinstance(max_bytes_raw, bool) or not isinstance(max_bytes_raw, int):
+                    raise ValueError("max_bytes must be an integer")
+                now_override = _opt_float(payload.get("now"))
+                at = self.current_now if now_override is None else now_override
+                ingested = ingest_text(
+                    self.service,
+                    access,
+                    content,
+                    format=fmt,
+                    scope=scope,
+                    dry_run=bool(dry_run),
+                    max_bytes=int(max_bytes_raw),
+                    now=at,
+                    surface="web",
+                    actor=access.session,
+                )
+                payload_out = ingested.to_dict()
+                json.dumps(payload_out, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **payload_out}
+
             if path == "/api/consolidate/apply":
                 blocked = sorted(
                     key for key in payload
@@ -1279,6 +1326,48 @@ class MemoryWebApp:
                 limit=int(limit_raw),
             )
             return {"ok": True, "dropped_permissions": dropped, **plan.to_dict()}
+
+    def dispatch_export_markdown(
+        self, query: dict[str, list[str]]
+    ) -> tuple[Any, bool]:
+        """Authenticated read-only L1 Markdown export. Query clocks never mutate current_now."""
+        with self._lock:
+            extra = sorted(
+                key for key in query
+                if key not in {"session", "project", "now", "limit", "json"}
+            )
+            if extra:
+                raise ValueError(
+                    "export markdown does not accept client-supplied owner, permissions, or paths"
+                )
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+            at = self.current_now if now_val is None else now_val
+            limit_raw = (query.get("limit") or ["200"])[0]
+            if not str(limit_raw).isdigit():
+                raise ValueError("limit must be an integer")
+            exported = export_markdown(
+                self.service,
+                access,
+                limit=int(limit_raw),
+                now=at,
+            )
+            want_json = (query.get("json") or ["0"])[0] in {"1", "true"}
+            if want_json:
+                body = exported.to_dict()
+                json.dumps(body, ensure_ascii=False, allow_nan=False)
+                return {"ok": True, "dropped_permissions": dropped, **body}, True
+            return exported, False
 
     def run_scenarios(self, scenario_id: str = "all", *, target: str = "isolated") -> dict[str, Any]:
         """Run ReAct acceptance verification scenarios against isolated or live DB."""
@@ -1729,6 +1818,17 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(raw)
 
+        def _send_markdown(self, status: int, markdown_text: str) -> None:
+            raw = markdown_text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(raw)
+
         def _read_post_body(self) -> tuple[dict[str, Any] | None, tuple[int, str, str] | None]:
             if self.headers.get("Transfer-Encoding") is not None:
                 return None, (HTTPStatus.BAD_REQUEST, "ContentLengthError", "Transfer-Encoding is not supported")
@@ -1898,6 +1998,37 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         HTTPStatus.BAD_REQUEST,
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
+                return
+            if parsed.path == "/api/export/markdown":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    exported, as_json = app.dispatch_export_markdown(qs)
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                    return
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                    return
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                    return
+                if as_json:
+                    self._send_json(HTTPStatus.OK, exported)
+                else:
+                    self._send_markdown(HTTPStatus.OK, exported.markdown)
                 return
             if parsed.path == "/api/consolidate/plan":
                 origin_err = self._check_origin_and_fetch_site()
