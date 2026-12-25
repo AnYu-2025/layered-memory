@@ -2,6 +2,17 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
+## StudyLedger (Plan B) modules & frontend framework (0.4.2)
+
+Additive sidecar modules and opt-in local frontend only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Added
+- `src/layered_memory/study_glossary.py`: course-scoped bilingual terminology index (`<db_stem>.study.db` sidecar), explainable direct vs glossary-expanded hybrid search preserving `Access`/scope/L1 redaction, and portable JSON course relay bundle export/import.
+- `src/layered_memory/study_guardrail.py`: `StudyLedgerService` covering OCR/ASR note capture, dual-column correction with immutable diff logs (preserving `observed`), deterministic errata attestation override, spoiler-free pedagogical guardrail recall check (`1d/3d/7d` independent schedule) gating `confirm_memory`, 5s monotonic ticket sensitive reflection reveal, read-only 30–90d decay forecast, and dual-DB `forget --erase-text` scrubbing.
+- `src/layered_memory/study_web.py` + `src/layered_memory/study_ui.html` (`layered-memory-study`): zero-CDN/zero-Node mobile-first 5-view frontend framework (课程与采集 / 双栏纠错与勘误 / 护栏复习台 / 术语与混合检索 / 透明账本与接力) reusing full DNS-rebinding/Origin/token/timeout hardening from `layered_memory.web`.
+- `tests/test_study_ledger.py` (14 tests) and `tests/test_study_web.py` (10 tests), bringing suite total to **186** tests; updated `SECURITY.md`, `scripts/verify_all.py`, and `scripts/check_spdx.sh`.
+- Security review hardening (PR #6 follow-up): complete sidecar scrubbing on `forget_note(erase_text=True)` (`correction_logs`, `key_concepts_json`, `source_ref`, concept arrays, snapshot filtering), fail-closed `capture_note` reflection permission check, `"[redacted]"` correction logs for protected summary/fields, strictly course-scoped `export_course_bundle`, `record`-only & schema-validated `import_course_bundle`, plus partial DOM 5s ticket countdown updates and two-step confirmation for physical erase in `study_ui.html`.
+
 ## Cross-platform & Windows CI polish (0.4.2)
 
 Tests / CI / packaging gates only; **`upstream/` and `service.py` SHA-256 pins, public API, and reserved defaults unchanged**.

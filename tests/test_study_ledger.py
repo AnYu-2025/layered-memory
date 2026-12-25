@@ -1,0 +1,476 @@
+# SPDX-License-Identifier: MIT
+"""Unit and contract tests for StudyLedger glossary and pedagogical guardrail modules."""
+
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from layered_memory import DAY, Access, Detail, MemoryService
+from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.study_glossary import COURSE_BUNDLE_FORMAT, StudyGlossary
+from layered_memory.study_guardrail import StudyLedgerService
+
+
+def _full_access(owner: str = "stu", session: str = "Lec08", project: str | None = "CS-OS") -> Access:
+    return Access(owner, session, project, frozenset(DEFAULT_PERMS))
+
+
+class StudyLedgerModulesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="lm-study-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = Path(self.tmp.name) / "study.db"
+        self.svc = MemoryService(str(self.db_path))
+        self.study = StudyLedgerService(self.svc)
+        self.t0 = 100.0 * DAY
+        self.acc = _full_access()
+
+    def test_sidecar_leaves_schema_v4_database_untouched(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="Q",
+            raw_transcript="Raw",
+            source_key="k1",
+            summary="Summary text",
+            canonical_key="ck1",
+            now=self.t0,
+        )
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            user_ver = conn.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(user_ver, 4)
+        self.assertFalse(any(t.startswith("study_") or t.startswith("review_") or t == "correction_logs" for t in tables))
+        self.assertTrue(self.study.sidecar_path.is_file())
+
+    def test_course_isolation_between_projects(self) -> None:
+        acc_os = _full_access(project="CS-OS", session="Lec01")
+        acc_net = _full_access(project="CS-NET", session="Lec01")
+        self.study.capture_note(
+            acc_os,
+            question="OS page fault",
+            raw_transcript="OS raw",
+            source_key="os-1",
+            summary="操作系统缺页中断调页流程",
+            canonical_key="pf",
+            now=self.t0,
+        )
+        self.study.capture_note(
+            acc_net,
+            question="TCP handshake",
+            raw_transcript="NET raw",
+            source_key="net-1",
+            summary="计算机网络 TCP 三次握手流程",
+            canonical_key="tcp",
+            now=self.t0,
+        )
+        snap_os = self.study.get_workspace_snapshot(acc_os, now=self.t0)
+        snap_net = self.study.get_workspace_snapshot(acc_net, now=self.t0)
+        self.assertEqual([c["canonical_key"] for c in snap_os["cards"]], ["pf"])
+        self.assertEqual([c["canonical_key"] for c in snap_net["cards"]], ["tcp"])
+        # Hybrid search in CS-OS must not leak CS-NET memories
+        res = self.study.glossary.hybrid_search(self.svc, acc_os, "TCP 三次握手", now=self.t0)
+        self.assertEqual(res.hits, ())
+
+    def test_dual_column_correction_preserves_observed_and_logs_diff(self) -> None:
+        orig_obs = self.t0 - 3600
+        cap = self.study.capture_note(
+            self.acc,
+            question="什么是缺页中断？",
+            raw_transcript="OCR：缺页中段触发调页",
+            source_key="ocr-1",
+            summary="缺页中段触发操作系统调页",
+            canonical_key="page-fault",
+            details=[Detail("example", "例题", "初稿例题")],
+            observed_at=orig_obs,
+            now=self.t0,
+        )
+        upd = self.study.correct_note(
+            self.acc,
+            cap["memory_id"],
+            cap["version"],
+            new_summary="缺页中断触发操作系统调页",
+            detail_updates={"example": "修正后例题"},
+            reason="OCR错字修正",
+            now=self.t0 + 60,
+        )
+        self.assertTrue(upd["updated"])
+        self.assertTrue(upd["observed_preserved"])
+        self.assertEqual(upd["observed_at"], orig_obs)
+        self.assertEqual(upd["logged_changes"], 2)
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 60)
+        self.assertEqual(len(snap["correction_logs"]), 2)
+        fields = {log["field_name"] for log in snap["correction_logs"]}
+        self.assertEqual(fields, {"summary", "field:example"})
+
+    def test_errata_with_newer_evidence_overrides_confirmed_old_note(self) -> None:
+        old = self.study.capture_note(
+            self.acc,
+            question="TLB 未命中怎么处理？",
+            raw_transcript="旧笔记：TLB未命中直接报错",
+            source_key="tlb-w3",
+            summary="TLB未命中直接终止进程报错",
+            canonical_key="tlb-lookup",
+            now=self.t0,
+        )
+        v_conf = self.svc.confirm_memory(self.acc, old["memory_id"], old["version"], include_summary=True, now=self.t0)
+        self.assertIsNotNone(v_conf)
+
+        err = self.study.submit_errata(
+            self.acc,
+            canonical_key="tlb-lookup",
+            question="TLB 未命中正确流程",
+            raw_errata_text="第8周勘误：查多级页表并回填 TLB",
+            source_key="tlb-w8",
+            new_summary="TLB未命中先查内存多级页表再回填TLB",
+            evidence_key="ppt-w8-p42",
+            verified_at=self.t0 + 5 * DAY,
+            now=self.t0 + 5 * DAY,
+        )
+        self.assertTrue(err["attested"])
+        self.assertTrue(err["overrode_previous"])
+        self.assertEqual(err["active_winner_id"], err["errata_card"]["memory_id"])
+
+    def test_errata_attest_fails_honestly_without_evidence_permission(self) -> None:
+        weak_perms = frozenset({"conversation:write", "conversation:read", "memory:write"})
+        weak_acc = Access("stu", "Lec08", "CS-OS", weak_perms)
+        res = self.study.submit_errata(
+            weak_acc,
+            canonical_key="tlb-weak",
+            question="Q",
+            raw_errata_text="Errata",
+            source_key="w1",
+            new_summary="TLB新结论",
+            evidence_key="ev-1",
+            now=self.t0,
+        )
+        self.assertFalse(res["attested"])
+
+    def test_guardrail_quiz_hides_answer_and_gates_confirm_until_pass(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="缺页中断处理三步是什么？",
+            raw_transcript="raw",
+            source_key="pf-quiz",
+            summary="绝密完整答案：磁盘调入并更新页表后恢复执行",
+            canonical_key="pf-steps",
+            key_concepts=["磁盘调入", "更新页表", "恢复执行"],
+            now=self.t0,
+        )
+        quiz = self.study.get_recall_quiz(self.acc, cap["memory_id"], now=self.t0 + DAY)
+        self.assertIsNotNone(quiz)
+        assert quiz is not None
+        self.assertTrue(quiz["guardrail_active"])
+        self.assertTrue(quiz["answer_hidden"])
+        self.assertNotIn("绝密完整答案", str(quiz))
+
+        # Direct confirm before recall pass is blocked
+        blocked = self.study.confirm_after_recall(self.acc, cap["memory_id"], cap["version"], now=self.t0 + DAY)
+        self.assertFalse(blocked["confirmed"])
+        self.assertEqual(blocked["confirm_blocked_reason"], "recall_check_not_passed")
+
+        # Failing attempt keeps auto_confirm blocked and schedules +1d retry
+        fail_res = self.study.submit_recall_attempt(
+            self.acc,
+            cap["memory_id"],
+            "我只记得重启电脑",
+            auto_confirm=True,
+            now=self.t0 + DAY,
+        )
+        self.assertFalse(fail_res["passed"])
+        self.assertFalse(fail_res["confirmed"])
+        self.assertEqual(fail_res["confirm_blocked_reason"], "recall_check_not_passed")
+        self.assertEqual(fail_res["schedule"]["next_interval_days"], 1)
+
+        # Passing attempt advances to 3d interval and allows confirm
+        pass_res = self.study.submit_recall_attempt(
+            self.acc,
+            cap["memory_id"],
+            "先从磁盘调入目标页，再更新页表，最后恢复执行",
+            auto_confirm=False,
+            now=self.t0 + 2 * DAY,
+        )
+        self.assertTrue(pass_res["passed"])
+        self.assertEqual(pass_res["schedule"]["next_interval_days"], 3)
+        self.assertIn("绝密完整答案", pass_res["verified_summary"])
+
+        conf = self.study.confirm_after_recall(self.acc, cap["memory_id"], cap["version"], now=self.t0 + 2 * DAY)
+        self.assertTrue(conf["confirmed"])
+        self.assertTrue(conf["recall_verified"])
+
+    def test_sensitive_reflection_ticket_reveal_and_permission_denial(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Q",
+            raw_transcript="Raw",
+            source_key="refl-1",
+            summary="虚拟地址转换摘要内容",
+            canonical_key="va-trans",
+            reflection="考试容易漏掉多级页表访存次数",
+            reflection_permission="memory:read_pinned",
+            now=self.t0,
+        )
+        opened = self.study.reveal_reflection_ticket(
+            self.acc, cap["memory_id"], cap["version"], now=self.t0
+        )
+        self.assertTrue(opened["issued"])
+        self.assertTrue(opened["opened"])
+        self.assertGreater(opened["expires_in_seconds"], 0.0)
+        self.assertEqual(opened["values"]["reflection"], "考试容易漏掉多级页表访存次数")
+
+        no_pin_acc = Access("stu", "Lec08", "CS-OS", frozenset({"memory:write"}))
+        denied = self.study.reveal_reflection_ticket(
+            no_pin_acc, cap["memory_id"], cap["version"], now=self.t0
+        )
+        self.assertFalse(denied["issued"])
+        self.assertIn("permission_denied", denied["reason"])
+
+    def test_forget_erase_text_scrubs_both_primary_and_sidecar_and_blocks_replay(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="私密问题文本",
+            raw_transcript="私密录音转写内容",
+            source_key="secret-study-1",
+            summary="私密摘要内容",
+            canonical_key="sec-1",
+            key_concepts=["私密要点A", "私密要点B"],
+            source_ref="私密来源页码",
+            now=self.t0,
+        )
+        # Apply a dual-column correction before erasing to ensure correction_logs are scrubbed too.
+        self.study.correct_note(
+            self.acc,
+            cap["memory_id"],
+            cap["version"],
+            new_summary="私密修订后摘要",
+            reason="私密纠错原因",
+            now=self.t0 + 60,
+        )
+        self.study.submit_recall_attempt(self.acc, cap["memory_id"], "私密作答文本 私密要点A", now=self.t0 + DAY)
+        res = self.study.forget_note(self.acc, cap["memory_id"], erase_text=True, now=self.t0 + 2 * DAY)
+        self.assertTrue(res["forgotten"])
+        self.assertTrue(res["sidecar_erased"])
+
+        # Verify primary DB point text is cleared
+        pconn = sqlite3.connect(str(self.db_path))
+        try:
+            prow = pconn.execute("SELECT question, answer, hidden FROM points WHERE id = ?", (cap["point_id"],)).fetchone()
+        finally:
+            pconn.close()
+        self.assertEqual(prow, ("", "", 1))
+
+        # Verify sidecar raw text, concept arrays, correction_logs, and attempt text are cleared
+        sconn = sqlite3.connect(str(self.study.sidecar_path))
+        try:
+            srow = sconn.execute(
+                "SELECT raw_question, raw_answer, key_concepts_json, source_ref, forgotten, text_erased "
+                "FROM study_cards WHERE memory_id = ?",
+                (cap["memory_id"],),
+            ).fetchone()
+            crow = sconn.execute(
+                "SELECT old_value, new_value, reason FROM correction_logs WHERE memory_id = ?",
+                (cap["memory_id"],),
+            ).fetchone()
+            arow = sconn.execute(
+                "SELECT response_text, matched_concepts_json, missing_concepts_json "
+                "FROM review_attempts WHERE memory_id = ?",
+                (cap["memory_id"],),
+            ).fetchone()
+        finally:
+            sconn.close()
+        self.assertEqual(srow, ("", "", "[]", "", 1, 1))
+        self.assertEqual(crow, ("", "", ""))
+        self.assertEqual(arow, ("", "[]", "[]"))
+
+        # Workspace snapshot must not surface erased card's correction logs
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 2 * DAY)
+        self.assertEqual([l for l in snap["correction_logs"] if l["memory_id"] == cap["memory_id"]], [])
+
+        # Verify tombstone blocks replay
+        with self.assertRaises(ValueError):
+            self.svc.record_point(self.acc, "replay", "replay", source_key="secret-study-1", now=self.t0 + 3 * DAY)
+
+    def test_capture_note_reflection_fails_closed_without_permission(self) -> None:
+        no_pin_acc = Access("stu", "Lec08", "CS-OS", frozenset({"conversation:write", "memory:write"}))
+        with self.assertRaises(PermissionError):
+            self.study.capture_note(
+                no_pin_acc,
+                question="敏感反思题",
+                raw_transcript="原文",
+                source_key="fail-closed-refl",
+                summary="摘要",
+                canonical_key="fc-refl",
+                reflection="绝不应静默降级为无权限明文",
+                reflection_permission="memory:read_pinned",
+                now=self.t0,
+            )
+        # Fail-closed before record_point so no orphan point is persisted
+        pconn = sqlite3.connect(str(self.db_path))
+        try:
+            cnt = pconn.execute("SELECT COUNT(*) FROM points").fetchone()[0]
+        finally:
+            pconn.close()
+        self.assertEqual(cnt, 0)
+
+    def test_correct_note_redacts_protected_field_in_correction_logs(self) -> None:
+        cap = self.study.capture_note(
+            self.acc,
+            question="Q",
+            raw_transcript="Raw",
+            source_key="redact-log-1",
+            summary="公开课程摘要",
+            canonical_key="redact-ck",
+            reflection="旧版敏感反思",
+            reflection_permission="memory:read_pinned",
+            now=self.t0,
+        )
+        upd = self.study.correct_note(
+            self.acc,
+            cap["memory_id"],
+            cap["version"],
+            detail_updates={"reflection": "新版敏感反思"},
+            reason="更新反思",
+            now=self.t0 + 60,
+        )
+        self.assertTrue(upd["updated"])
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 60)
+        refl_logs = [l for l in snap["correction_logs"] if l["field_name"] == "field:reflection"]
+        self.assertEqual(len(refl_logs), 1)
+        self.assertEqual(refl_logs[0]["old_value"], "[redacted]")
+        self.assertEqual(refl_logs[0]["new_value"], "[redacted]")
+        self.assertNotIn("敏感反思", str(snap["correction_logs"]))
+
+    def test_export_course_bundle_excludes_user_scope_and_import_enforces_allowlist(self) -> None:
+        # Personal user-scope memory must NOT leak into a CS-OS project bundle
+        user_acc = _full_access(project=None, session="Personal")
+        user_pid = self.svc.record_point(user_acc, "个人秘密", "私事", source_key="personal-secret", now=self.t0)
+        from layered_memory import Draft
+
+        self.svc.consolidate(user_acc, user_pid, Draft("个人私密偏好不应随课程导出", "personal"), admission_score=1.0, now=self.t0)
+
+        # Empty course exports cleanly without raising ValueError
+        empty_acc = _full_access(project="CS-EMPTY", session="Lec01")
+        empty_bundle = self.study.glossary.export_course_bundle(self.svc, empty_acc, now=self.t0)
+        self.assertEqual(empty_bundle["memories"], [])
+        self.assertEqual(empty_bundle["import_ops"], [])
+
+        # Project bundle contains only CS-OS project memories
+        self.study.capture_note(
+            self.acc,
+            question="OS",
+            raw_transcript="OS raw",
+            source_key="os-only",
+            summary="操作系统课程专属记忆",
+            canonical_key="os-only",
+            now=self.t0,
+        )
+        bundle = self.study.glossary.export_course_bundle(self.svc, self.acc, now=self.t0)
+        self.assertEqual(len(bundle["memories"]), 1)
+        self.assertNotIn("个人私密偏好", str(bundle))
+
+        # Malicious bundle ops (forget / confirm / scope escalation / erase_text) are rejected
+        bad_bundles = [
+            {**bundle, "import_ops": [{"op": "forget", "memory_id": "abc", "erase_text": True}]},
+            {**bundle, "import_ops": [{"op": "confirm", "memory_id": "abc", "version": 1}]},
+            {**bundle, "import_ops": [{"op": "record", "question": "q", "answer": "a", "source_key": "k", "scope": "user"}]},
+            {**bundle, "glossary_terms": [{"canonical_key": "k", "term": "t", "aliases": "not-a-list"}]},
+            {**bundle, "glossary_terms": [{"canonical_key": "k"}]},
+        ]
+        for bad in bad_bundles:
+            with self.assertRaises(ValueError):
+                self.study.glossary.import_course_bundle(self.svc, self.acc, bad, now=self.t0)
+
+    def test_glossary_hybrid_search_bilingual_expansion_and_l1_redaction(self) -> None:
+        self.study.glossary.upsert_term(
+            "stu",
+            "CS-OS",
+            "tlb-lookup",
+            "TLB",
+            ["快表", "Translation Lookaside Buffer"],
+            now=self.t0,
+        )
+        self.study.capture_note(
+            self.acc,
+            question="TLB 原理",
+            raw_transcript="TLB 原理原文",
+            source_key="tlb-bilingual",
+            summary="TLB 缓存最近访问的页表项以加速地址转换",
+            canonical_key="tlb-lookup",
+            now=self.t0,
+        )
+        # Direct lexical search for Chinese alias "快表" misses English "TLB"
+        direct = self.svc.search(self.acc, "快表", now=self.t0)
+        self.assertEqual(len(direct.hits), 0)
+        hybrid = self.study.glossary.hybrid_search(self.svc, self.acc, "快表", now=self.t0)
+        self.assertGreaterEqual(hybrid.expanded_only_count, 1)
+        self.assertEqual(hybrid.hits[0].matched_via, "glossary_expansion")
+        self.assertIn("TLB", hybrid.expanded_queries)
+
+        # Verify L1 summary redaction (Hit.summary is None) is preserved strictly
+        # Age an unconfirmed memory to ~80d with partial token overlap so score lands in L1.
+        self.study.capture_note(
+            self.acc,
+            question="L1 test",
+            raw_transcript="raw",
+            source_key="l1-check",
+            summary="alpha beta gamma delta",
+            canonical_key="l1-ck",
+            now=self.t0,
+        )
+        aged_res = self.study.glossary.hybrid_search(self.svc, self.acc, "alpha beta", now=self.t0 + 80 * DAY)
+        l1_hits = [h for h in aged_res.hits if h.hit.level == "L1"]
+        self.assertTrue(all(h.hit.summary is None for h in l1_hits))
+
+    def test_decay_forecast_reports_milestones_read_only(self) -> None:
+        self.study.capture_note(
+            self.acc,
+            question="Aging Q",
+            raw_transcript="Aging raw",
+            source_key="aging-1",
+            summary="临时细节摘要",
+            canonical_key="aging-ck",
+            details=[Detail("d1", "D1", "v1", depth=4)],
+            now=self.t0,
+        )
+        fc = self.study.forecast_decay(self.acc, now=self.t0 + 27 * DAY)
+        self.assertEqual(len(fc), 1)
+        self.assertEqual(fc[0]["next_milestone_day"], 30)
+        self.assertAlmostEqual(fc[0]["days_until_next"], 3.0, places=1)
+        self.assertEqual(fc[0]["non_permanent_fields"], 1)
+        self.assertTrue(fc[0]["forecast_only"])
+
+    def test_course_bundle_export_import_relay_roundtrip(self) -> None:
+        self.study.glossary.upsert_term("stu", "CS-OS", "vm", "虚拟内存", ["Virtual Memory"], now=self.t0)
+        self.study.capture_note(
+            self.acc,
+            question="VM",
+            raw_transcript="VM raw",
+            source_key="vm-1",
+            summary="虚拟内存提供进程地址空间隔离",
+            canonical_key="vm",
+            now=self.t0,
+        )
+        bundle = self.study.glossary.export_course_bundle(self.svc, self.acc, now=self.t0)
+        self.assertEqual(bundle["format"], COURSE_BUNDLE_FORMAT)
+        self.assertEqual(len(bundle["glossary_terms"]), 1)
+        self.assertEqual(len(bundle["memories"]), 1)
+
+        # Import into a fresh tablet DB/sidecar
+        tablet_db = Path(self.tmp.name) / "tablet.db"
+        tablet_svc = MemoryService(str(tablet_db))
+        tablet_glossary = StudyGlossary(tablet_db.with_name("tablet.study.db"))
+        imp = tablet_glossary.import_course_bundle(tablet_svc, self.acc, bundle, now=self.t0)
+        self.assertEqual(imp["imported_terms"], 1)
+        self.assertEqual(imp["replayed_ops"], 1)
+        self.assertEqual(imp["errors"], [])
+        found = tablet_glossary.hybrid_search(tablet_svc, self.acc, "Virtual Memory", now=self.t0)
+        self.assertEqual(len(found.hits), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

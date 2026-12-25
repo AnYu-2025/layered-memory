@@ -53,6 +53,36 @@ model and security boundaries:
   types (`400`), and stalled request bodies exceeding `request_timeout_sec`
   (default 10s, `408`).
 
+## Optional StudyLedger frontend (`layered_memory.study_web`)
+
+The `layered-memory-study` (`python -m layered_memory.study_web`) server builds on
+`study_glossary.py` and `study_guardrail.py` with the same threat model and
+security controls as `layered_memory.web`:
+
+- Reuses the exact `Host` allowlist (`--allow-remote` keeps validation active
+  via `--allowed-host`), `Origin` / single `Sec-Fetch-Site`, non-ASCII-safe
+  `X-LM-Operator-Token`, read-only `GET /api/study/state?now=...`, CSP
+  (`frame-ancestors 'none'`), `Content-Length` / `Transfer-Encoding`, `413` body
+  cap, `400` type validation, and `408` read-timeout protections.
+- Stores StudyLedger workflow state (glossary terms, raw capture index,
+  correction logs, 1d/3d/7d recall schedule, and attempts) in a separate
+  sidecar SQLite file (`<db_stem>.study.db`) without altering Schema v4.
+- Calling `forget_note(..., erase_text=True)` scrubs raw text from **both**
+  `MemoryService` points and the sidecar `study_cards` (`raw_question`,
+  `raw_answer`, `key_concepts_json`, `source_ref`), `correction_logs`
+  (`old_value`, `new_value`, `reason`), and `review_attempts` (`response_text`,
+  `matched_concepts_json`, `missing_concepts_json`), and hides erased cards'
+  logs from `get_workspace_snapshot`.
+- `capture_note` fails closed (`PermissionError`) when storing a sensitive
+  reflection without holding `reflection_permission`, and `correct_note`
+  redacts protected summary/field values (including `reflection`) as
+  `"[redacted]"` in `correction_logs`.
+- `export_course_bundle` exports only memories in the active course scope
+  (excluding `scope='user'` rows from project bundles); `import_course_bundle`
+  validates glossary term schemas strictly and enforces a `record`-only
+  allowlist matching the target course scope (rejecting `forget`, `confirm`,
+  `erase_text`, `permission`, and scope escalation).
+
 ## Reporting
 
 Prefer opening a private report to the repository owner (`ohGGBob`) rather than

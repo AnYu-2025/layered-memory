@@ -91,9 +91,10 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "examples" / "api_optin_042.py",
         root / "scripts" / "verify_all.py",
     ]
-    web_mod = root / "src" / "layered_memory" / "web.py"
-    if web_mod.is_file():
-        required.append(web_mod)
+    for opt_name in ("web.py", "study_glossary.py", "study_guardrail.py", "study_web.py"):
+        opt_mod = root / "src" / "layered_memory" / opt_name
+        if opt_mod.is_file():
+            required.append(opt_mod)
 
     for path in required:
         text = path.read_text(encoding="utf-8")
