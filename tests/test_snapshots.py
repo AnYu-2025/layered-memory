@@ -591,14 +591,14 @@ class SnapshotSurfaceTests(SnapshotTestCase):
 
     def test_restore_snapshot_uses_private_stage_and_retries_replace(self) -> None:
         from unittest import mock
-        from layered_memory import snapshots as snap_mod
+        from layered_memory import batch as batch_mod
 
         bundle = self.root / "retry.tar.gz"
         target = self.root / "restored.db"
         MemoryService(self.db)
         create_snapshot(self.db, bundle, label="retry", now=NOW)
         attempts = 0
-        real_replace = snap_mod.os.replace
+        real_replace = batch_mod.os.replace
 
         def flaky_replace(src: Path, dst: Path) -> None:
             nonlocal attempts
@@ -607,8 +607,8 @@ class SnapshotSurfaceTests(SnapshotTestCase):
                 raise PermissionError("simulated AV lock")
             real_replace(src, dst)
 
-        with mock.patch.object(snap_mod.sys, "platform", "win32"), mock.patch.object(
-            snap_mod.os, "replace", side_effect=flaky_replace
+        with mock.patch.object(batch_mod.sys, "platform", "win32"), mock.patch.object(
+            batch_mod.os, "replace", side_effect=flaky_replace
         ):
             res = restore_snapshot(bundle, target, now=NOW)
         self.assertTrue(res.ok)

@@ -858,7 +858,7 @@ class StudyLedgerService:
     ) -> dict[str, Any]:
         """Record an errata card under the same canonical_key and attach newer evidence."""
         eff_now = stamp(now)
-        eff_verified = float(verified_at if verified_at is not None else eff_now)
+        eff_verified = stamp(verified_at) if verified_at is not None else eff_now
         cid = _course_key(access.project)
 
         with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
