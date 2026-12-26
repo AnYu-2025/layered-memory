@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **665** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **718** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -293,6 +293,20 @@ layered-memory-backup prune --dir backups --password-file /secure/backup.key
 ```
 
 默认每 24 小时备份一次，保留最近 7 份、最近 7 个有备份的日、4 个周和 6 个月各自的最新一份，以及不足 24 小时的全部备份。按 UTC 计算，取并集。默认不删除。手动执行 `prune` 要求同时提供 `--execute --expect-plan <plan_id>`。也可显式使用 `auto --prune`，在新备份成功后自动清理。手工旧归档需用 `retire` 核验加密替代件。详见[调度、保留和清理指南](docs/OPERATIONS.md#自动备份与保留策略)。
+
+### 备份健康检查、恢复演练与告警
+
+```bash
+# 每份新备份都在私有临时目录执行一次真实恢复，演练通过后才允许自动清理
+layered-memory-backup auto --db memory.db --dir backups --password-file /secure/backup.key \
+  --watch --drill --prune --alert-dir alerts
+
+# 在另一项定时任务中独立检查，备份进程停止后也能发现过期
+layered-memory-backup health --dir backups --password-file /secure/backup.key \
+  --max-age-hours 30 --require-drill --alert-dir alerts
+```
+
+`health` 会逐份验证归档，发现异常输出 JSON 并返回 1。可通过 `--min-copies`、`--min-free-mib` 和 `--require-study` 增加要求。用 `drill --dir backups --password-file /secure/backup.key` 强制重做最新归档的恢复演练，包含双库读写和回滚验证。告警默认写到标准错误，示例同时保存本地事件。外部投递仅在指定 `--alert-webhook-file` 时开启。详见[监控与演练指南](docs/OPERATIONS.md#健康检查恢复演练与失败告警)。
 
 ### 批量导入与预演
 

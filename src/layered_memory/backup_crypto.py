@@ -24,6 +24,10 @@ _CHUNK = 1024 * 1024
 MAX_PASSWORD_BYTES = 4096
 
 
+class EncryptionUnavailable(ValueError):
+    """The optional dependency or required algorithms are unavailable."""
+
+
 def password_bytes(password: str | bytes) -> bytes:
     if isinstance(password, str):
         password = password.encode("utf-8")
@@ -39,7 +43,7 @@ def _cipher(password: str | bytes, header: bytes, tag: bytes | None = None) -> A
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
         from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
     except ImportError as exc:
-        raise ValueError("Encrypted backups require the layered-memory[backup] extra") from exc
+        raise EncryptionUnavailable("Encrypted backups require the layered-memory[backup] extra") from exc
 
     # RFC 9106 second recommended Argon2id profile, 64 MiB of memory.
     salt, nonce = header[len(_MAGIC):-_NONCE], header[-_NONCE:]
@@ -50,7 +54,7 @@ def _cipher(password: str | bytes, header: bytes, tag: bytes | None = None) -> A
         ctx.authenticate_additional_data(header)
         return ctx
     except UnsupportedAlgorithm as exc:
-        raise ValueError("Encrypted backups require Argon2id and AES-GCM support") from exc
+        raise EncryptionUnavailable("Encrypted backups require Argon2id and AES-GCM support") from exc
 
 
 class _ZipSink:

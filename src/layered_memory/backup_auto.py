@@ -31,6 +31,8 @@ from layered_memory.study_glossary import default_sidecar_path
 
 _LOCK = ".lm-auto.lock"
 _INDEX = ".lm-auto.json"
+_DRILL = ".lm-drill.json"
+_DRILL_FORMAT = "layered-memory.drill.v1"
 _FORMAT = "layered-memory.auto.v1"
 _NAME = re.compile(r"lm-auto-[0-9]{8}T[0-9]{12}Z-[a-f0-9]{32}\.lmb")
 _HASH = re.compile(r"[a-f0-9]{64}")
@@ -84,12 +86,16 @@ def _read_index(root: Path) -> dict[str, Any]:
 
 
 def _write_index(root: Path, index: dict[str, Any], *, initial: bool = False) -> None:
-    path = root / _INDEX
+    _write_metadata(root, _INDEX, index, initial=initial)
+
+
+def _write_metadata(root: Path, name: str, data: dict[str, Any], *, initial: bool) -> None:
+    path = root / name
     with tempfile.TemporaryDirectory(dir=root, prefix=".lm-index-") as tmp:
         stage = Path(tmp) / "index"
         with stage.open("x", encoding="ascii") as stream:
             os.chmod(stage, 0o600)
-            json.dump(index, stream, sort_keys=True)
+            json.dump(data, stream, sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
         if initial:
@@ -102,6 +108,70 @@ def _write_index(root: Path, index: dict[str, Any], *, initial: bool = False) ->
 
 def _stamp(created: datetime) -> str:
     return created.strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def _read_drill(root: Path) -> dict[str, Any]:
+    path = root / _DRILL
+    if identity(path.lstat())["size"] > 2048:
+        raise BackupError("Unexpected drill receipt size")
+    data = json.loads(path.read_bytes(), object_pairs_hook=_unique_keys)
+    if (not isinstance(data, dict) or set(data) != {"format", "archive", "sha256", "completed_at"}
+            or data["format"] != _DRILL_FORMAT or not isinstance(data["archive"], str)
+            or not _NAME.fullmatch(data["archive"]) or not isinstance(data["sha256"], str)
+            or not _HASH.fullmatch(data["sha256"])):
+        raise BackupError("Invalid recovery drill receipt")
+    # Null marks an unfinished attempt, including a crash during a rerun.
+    completed = data["completed_at"]
+    if completed is not None:
+        if not isinstance(completed, str) or not completed.endswith("+00:00"):
+            raise BackupError("Invalid drill completion time")
+        at = datetime.fromisoformat(completed)
+        if at.isoformat() != completed:
+            raise BackupError("Invalid drill completion time")
+    return data
+
+
+def _drill_current(root: Path, name: str, digest: str) -> bool:
+    try:
+        receipt = _read_drill(root)
+        if (receipt["archive"] != name or receipt["sha256"] != digest
+                or receipt["completed_at"] is None):
+            return False
+        completed = datetime.fromisoformat(receipt["completed_at"])
+        return completed <= _now() and _stamp(completed) >= name.removeprefix("lm-auto-").split("-")[0]
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def _run_drill(root: Path, index: dict[str, Any], key: bytes) -> dict[str, Any]:
+    """Caller holds the schedule lock. Invalidate an earlier success before retrying."""
+    from layered_memory.backup_drill import drill_backup
+
+    name = max(index["archives"])
+    digest = index["archives"][name]
+    initial = not os.path.lexists(root / _DRILL)
+    if not initial:
+        _read_drill(root)  # Never overwrite unrelated files or links.
+    receipt = {"format": _DRILL_FORMAT, "archive": name, "sha256": digest, "completed_at": None}
+    _write_metadata(root, _DRILL, receipt, initial=initial)
+    report = drill_backup(root / name, password=key, expected_sha256=digest)
+    created = datetime.fromisoformat(report["created_at"].replace("Z", "+00:00"))
+    completed = _now()
+    if (report["status"] != "ok" or created.utcoffset() != timedelta(0) or created > completed
+            or not name.startswith(f"lm-auto-{_stamp(created)}-")
+            or _read_index(root) != index or _read_drill(root) != receipt):
+        raise BackupError("Backup or drill state changed during recovery drill")
+    receipt["completed_at"] = completed.isoformat()
+    _write_metadata(root, _DRILL, receipt, initial=False)
+    return {**report, "completed_at": receipt["completed_at"]}
+
+
+def drill_latest(directory: str | Path, *, password: str | bytes) -> dict[str, Any]:
+    """Rehearse restoring the newest registered archive, even after prior success."""
+    with _backup_errors(alert_code="drill_failed"):
+        key = password_bytes(password)
+        with _locked(Path(directory), create=False) as root:
+            return _run_drill(root, _read_index(root), key)
 
 
 def _inspect(
@@ -238,6 +308,7 @@ def auto_backup(
     db_path: str | Path, directory: str | Path, *, password: str | bytes,
     sidecar_path: str | Path | None = None, include_study: bool = True,
     interval_hours: int = 24, prune: bool = False, policy: RetentionPolicy = RetentionPolicy(),
+    drill: bool = False,
 ) -> dict[str, Any]:
     """Run one scheduler tick. A skipped or failed creation never invokes cleanup."""
     with _backup_errors():
@@ -246,8 +317,8 @@ def auto_backup(
             raise BackupError("interval_hours must be an integer in [1, 876000]")
         if not isinstance(policy, RetentionPolicy):
             raise BackupError("Expected a RetentionPolicy")
-        if type(prune) is not bool or type(include_study) is not bool:
-            raise BackupError("prune and include_study must be booleans")
+        if any(type(value) is not bool for value in (prune, include_study, drill)):
+            raise BackupError("prune, include_study and drill must be booleans")
         db = Path(db_path).resolve(strict=True)
         if not db.is_file():
             raise BackupError("Expected a primary database file")
@@ -303,11 +374,18 @@ def auto_backup(
                 index["source"] = source
                 records[name] = digest
                 _write_index(root, index, initial=initial)
+            # A failed drill leaves the registered backup and all earlier copies
+            # intact. A later tick retries even before the next backup is due.
+            rehearsal = None
+            if drill and (needed or not _drill_current(root, name, records[name])):
+                with _backup_errors(alert_code="drill_failed"):
+                    rehearsal = _run_drill(root, index, key)
             cleanup = None
             if needed and prune:
-                cleanup = _prune(root, index, key, policy, execute=True, automatic=True)
+                with _backup_errors(alert_code="prune_failed"):
+                    cleanup = _prune(root, index, key, policy, execute=True, automatic=True)
             return {
                 "created": needed, "archive": name, "created_at": created.isoformat(),
                 "due_in_seconds": max(0, math.ceil((interval - (_now() - created)).total_seconds())),
-                "prune": cleanup,
+                "prune": cleanup, "drill": rehearsal,
             }

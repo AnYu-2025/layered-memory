@@ -81,6 +81,73 @@ layered-memory-backup auto --db /srv/memory/memory.db \
 - 删除逐份执行，从最早的候选开始，先撤销登记，移动到同目录下的私有暂存区，重新检查文件身份和内容后才解除链接。**批量清理没有整体回滚**。操作中断时先检查 `.lm-retire-*`、`.lm-auto-*` 和未登记文件。保留异常文件，用 `verify` 确认内容后再处置。清理失败时新备份可能已经发布，下一次跳过备份时不会重试删除，可另行预览 `prune`。
 - 删除文件无法保证物理擦除，快照、离线盘、镜像或云同步中的其他副本需分别处理。至少保留一份独立的可恢复副本，定期演练恢复。
 
+## 健康检查、恢复演练与失败告警
+
+下列命令沿用上面的加密扩展、专用目录和单行口令文件。`auto --drill` 负责生成和演练每一份新备份。另用独立的计划任务运行 `health`，这样备份进程停止后，仍有任务能发现归档过期。
+
+### 演练真实恢复
+
+```bash
+# 首次立即创建，尚未到期时补做本次归档缺少的演练
+layered-memory-backup auto --db /srv/memory/memory.db --dir /srv/memory/backups \
+  --password-file /secure/backup.key --drill --alert-dir /srv/memory/alerts
+
+# 强制重新演练最新登记的归档，更新该目录的演练记录
+layered-memory-backup drill --dir /srv/memory/backups --password-file /secure/backup.key
+
+# 单独演练指定的加密副本，不依赖目录索引，也不会更新目录的演练记录
+layered-memory-backup drill --archive /mnt/offline/protected.lmb --password-file /secure/backup.key
+```
+
+- 持续运行时将 `--drill` 加到 `auto --watch` 或原有定时任务。使用 `--prune` 时，先发布并登记新备份，演练成功后才执行保留策略。演练失败会返回 2 并保留新旧副本。未到期再次运行 `auto --drill` 会重试未完成的演练，跳过创建的轮次仍不会执行清理。正常退出或启动失败后，需由调度器再次触发。若只需要独立周期演练，可以定期运行 `drill --dir`。
+- 演练复制并验证密文，在私有临时目录实际运行恢复，复核数据库字节、完整性、表结构和双库配对，运行深度诊断。随后在恢复副本中执行建表、写入、读回和事务回滚，确认测试表已经消失。诊断错误会阻止通过，警告数量见 `doctor_warnings`。报告还包括 `has_study`、`checks` 和 `duration_ms`。演练不连接在线库，也不提供用演练副本替换在线库的选项。
+- 整个过程使用受保护的系统临时空间，峰值需容纳一份密文、一份解密 ZIP、恢复的数据库及其日志。正常完成或抛出异常时清除演练目录。进程被强杀或机器断电后要核查系统临时目录中遗留的 `lm-drill-*`，其中可能含有明文。
+- 目录演练在 `.lm-drill.json` 写入正在尝试的归档名与密文摘要，完成时间先置空。成功后才记录 UTC 完成时间。即使重试前曾经通过，中途失败的强制演练也不能沿用先前的成功状态。回执和索引都需要本地写权限保护。损坏或外来文件会阻止更新，先离线检查并移走异常回执，再运行 `drill --dir`。单次成功只说明该份备份在当前环境可恢复，切换在线库之前仍需进行下文的隐私风险预检。
+
+### 健康检查
+
+```bash
+layered-memory-backup health --dir /srv/memory/backups --password-file /secure/backup.key \
+  --max-age-hours 30 --min-copies 1 --min-free-mib 1024 --require-drill \
+  --alert-dir /srv/memory/alerts
+```
+
+`health` 持目录锁逐份验证登记的密文和数据库。检查不会初始化目录、修复索引、补做演练或删除文件。任务应与长时间的创建和清理错开。锁冲突会产生 `lock_unavailable`，稍后重试。验证大目录会读取全部归档，并临时解密单份归档。建议按数据量选择检查频率。
+
+| 选项 | 默认 | 判定条件 |
+| --- | --- | --- |
+| `--max-age-hours` | 30 | 最新有效归档的年龄不得超限，取值 1 到 876000，按验证过的创建时间计算 |
+| `--min-copies` | 1 | 至少需要的有效归档数，取值 1 到 100000 |
+| `--min-free-mib` | 0 | 备份所在卷的可用 MiB 下限，不包含其他卷上的临时空间 |
+| `--require-study` | 关闭 | 最新登记的归档必须包含学迹库，且至少有指定数量的有效双库副本 |
+| `--require-drill` | 关闭 | 最新登记的归档必须验证通过，且演练回执匹配该归档和密文摘要 |
+
+报告使用 `status` 和 `issues` 概括结果。即使 `verified` 达到阈值，某个已登记的文件缺失、损坏或无法解密也会判定异常。`latest_verified_at`、`latest_age_seconds` 和 `latest_has_study` 描述最新的**有效**副本。若最新登记项损坏，`latest_unverified` 会提示异常，`drill_current` 为假。常见处置如下。
+
+| 问题代码 | 检查项 |
+| --- | --- |
+| `stale`、`clock_rollback`、`insufficient_copies` | 检查调度器、系统时钟、有效副本数量和保留策略 |
+| `archive_invalid`、`archive_missing`、`archive_changed` | 检查口令、加密扩展、文件权限和存储完整性，保护其他有效副本 |
+| `study_required`、`drill_required` | 检查旁路库配置，按需对最新归档执行演练 |
+| `low_space`、`space_unavailable` | 检查备份卷可用空间，扩容或先预览保留策略 |
+| `repository_unavailable`、`index_missing`、`index_invalid`、`repository_changed` | 核查挂载点、索引和目录并发修改情况 |
+| `unregistered_archives`、`temporary_entries` | 核查未登记归档或中断残留，仅报告数量，不会递归扫描或自动接管 |
+
+### 告警与退出码
+
+运行 `create`、`auto`、`prune`、`drill` 或 `health` 失败时，标准错误会输出 JSON 事件。其他备份子命令也可显式配置以下通道。健康检查发现异常时，标准输出仍会保留完整的检查报告。事件只含固定的 `event`、`operation`、`code` 和 UTC `timestamp`，不包含归档路径、账号、口令或原始异常。
+
+- `--alert-dir /srv/memory/alerts` 每次失败写入独立的 `lm-alert-*.json`，可由本地监控读取。父目录必须存在，目录与数据库、备份目录、恢复目标和凭据路径分开。POSIX 上使用当前用户专有目录（700），新文件权限为 600。请另行安排告警记录的保留周期。
+- `--alert-webhook-file /secure/backup.webhook` 从私有单行文件读取 HTTPS 地址（ASCII，最多 4096 字节）。不要把包含令牌的地址放在命令行。POSIX 文件应归当前用户所有、权限为 600。Windows 依赖目录和文件的访问控制列表。该选项会向指定地址直接 POST 相同的 JSON，校验证书，套接字超时 5 秒，不读取代理配置、不跟随重定向，仅接受 2xx。未配置时不会联网。
+- 两个选项可以同时使用。每个通道尝试一次，失败时会向标准错误报告 `alert_delivery_failed` 和通道名，原任务的失败退出码保持不变。建议把本地告警目录放在独立可用的卷，避免备份盘满时同时失去本地告警。若需重试或去重，可由监控程序消费本地文件。
+- 退出码 0 表示成功或正常跳过，1 表示健康检查发现问题，2 表示命令执行或配置失败，130 表示用户中断。参数语法错误在解析阶段退出，不触发投递。原有的 `plan --fail-on-risk` 仍用 1 表示预检发现风险。进程未启动、被强杀或主机离线时不能自行告警，需由独立监控检查任务是否按时完成。
+
+下例每两小时独立检查一次，适合默认 24 小时间隔的备份任务。请替换实际路径。初次接入告警时，可先在临时测试目录中提高 `--min-copies`，验证不健康报告及本地事件，确认后再添加外部通道。
+
+```cron
+40 */2 * * * /opt/layered-memory/.venv/bin/layered-memory-backup health --dir /srv/memory/backups --password-file /secure/backup.key --require-drill --alert-dir /srv/memory/alerts
+```
+
 ## 旧归档加密与口令轮换
 
 `rekey` 读取已验证的备份，生成一份使用新口令的加密归档。它不需要访问原来的在线数据库。以下两条命令分别演示如何把明文旧归档升级为密文，以及如何更换密文归档的口令。

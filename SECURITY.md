@@ -58,6 +58,21 @@ plan ID and `--execute`. Removal is per file, with no batch rollback. Inspect
 private staging directories and unregistered copies after interruption.
 Unlinking does not securely erase storage, replicas or filesystem snapshots.
 
+Recovery drills restore only encrypted archives. They use private temporary
+space for a ciphertext copy, a decrypted ZIP and the restored databases, then
+exercise writes and rollback on disposable copies. Protect temporary storage
+and check it after an abrupt stop. The local drill receipt binds a completed
+run to the registered ciphertext. Protect it like the index. A successful
+drill does not authorize restoring old data over newer deletion requests.
+
+Failure events contain only the operation, a fixed code and a timestamp.
+Use private alert directories and webhook files, separate from backup data
+and passwords. An explicit `--alert-webhook-file` enables network delivery to
+the configured HTTPS endpoint. This discloses event timing, operation, failure
+category and the sender's network address. No webhook is enabled by default.
+Monitor failures of the alert channel separately and schedule independent
+freshness checks to detect a stopped backup process.
+
 An older backup can reintroduce erased content or remove tombstones. When
 a current database is available, inspect `plan --against` and supply both
 `--against` and `--expect-plan` to `restore`. The guard recomputes the comparison,

@@ -30,7 +30,9 @@ from pathlib import Path
 from typing import IO, Any
 
 from layered_memory import APP_ID, SCHEMA, SCHEMA_VERSION, __version__
-from layered_memory.backup_crypto import MAX_PASSWORD_BYTES, archive_reader, archive_writer, password_bytes
+from layered_memory.backup_crypto import (
+    MAX_PASSWORD_BYTES, EncryptionUnavailable, archive_reader, archive_writer, password_bytes,
+)
 from layered_memory.backup_retention import RetentionPolicy
 from layered_memory.study_transaction import PAIR_TABLE, PairMismatch, check_pair, generation
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
@@ -46,16 +48,21 @@ _CHUNK = 1024 * 1024
 class BackupError(ValueError):
     """A backup operation or validation failed."""
 
+    alert_code: str | None = None
+
 
 @contextmanager
-def _backup_errors() -> Iterator[None]:
+def _backup_errors(*, alert_code: str | None = None) -> Iterator[None]:
     try:
         yield
-    except BackupError:
+    except BackupError as exc:
+        exc.alert_code = exc.alert_code or alert_code
         raise
     except (OSError, sqlite3.Error, zipfile.BadZipFile, ValueError, EOFError,
             RecursionError, NotImplementedError) as exc:
-        raise BackupError(str(exc)) from exc
+        failure = BackupError(str(exc))
+        failure.alert_code = "encryption_unavailable" if isinstance(exc, EncryptionUnavailable) else alert_code
+        raise failure from exc
 
 
 def _read_only(path: Path, *, snapshot: bool = False) -> sqlite3.Connection:
@@ -537,23 +544,69 @@ def _prompt_password(*, confirm: bool, new: bool = False) -> str:
     return password
 
 
-def _run_schedule(ns: argparse.Namespace) -> int:
-    from layered_memory.backup_auto import auto_backup, prune_backups
+def _alert(ns: argparse.Namespace, code: str) -> None:
+    from layered_memory.backup_alerts import emit_alert
 
-    if ns.command == "auto" and ns.watch and str(ns.password_file) == "-":
-        raise BackupError("--watch requires a reusable password file")
-    policy = RetentionPolicy(**{key: getattr(ns, key) for key in asdict(RetentionPolicy())})
+    def guard_directory(directory: Path) -> None:
+        # Even a credentials failure can trigger this before SQLite is opened.
+        # An alert must never occupy a reserved database path or initialize the
+        # very repository or restore destination that the command failed to use.
+        target = directory.resolve()
+        for option, path in vars(ns).items():
+            if isinstance(path, Path) and option != "alert_dir" and target.is_relative_to(path.resolve()):
+                raise BackupError("Alert directory overlaps an operation path")
+        db = getattr(ns, "db", None) or getattr(ns, "against", None)
+        if db is not None:
+            sources = {PRIMARY: db.resolve()}
+            if ns.sidecar is not None:
+                sources[STUDY] = ns.sidecar
+            _guard_sqlite_paths(target, sources)
+
+    emit_alert(ns.command, code, alert_dir=ns.alert_dir, webhook_file=ns.alert_webhook_file,
+               check_directory=guard_directory)
+
+
+def _print_result(data: dict[str, Any], *, compact: bool = False) -> None:
+    with _backup_errors(alert_code="output_failed"):
+        print(json.dumps(data, indent=None if compact else 2), flush=True)
+
+
+def _run_schedule(ns: argparse.Namespace) -> int:
+    from layered_memory.backup_auto import auto_backup, drill_latest, prune_backups
+
+    with _backup_errors(alert_code="configuration_failed"):
+        if ns.command == "auto" and ns.watch and str(ns.password_file) == "-":
+            raise BackupError("--watch requires a reusable password file")
+        if ns.command in {"auto", "prune"}:
+            policy = RetentionPolicy(**{key: getattr(ns, key) for key in asdict(RetentionPolicy())})
     while True:
-        key = _password_file(ns.password_file)
-        if ns.command == "prune":
+        with _backup_errors(alert_code="credentials_failed"):
+            key = _password_file(ns.password_file)
+        if ns.command == "health":
+            from layered_memory.backup_health import check_backup_health
+
+            result = check_backup_health(
+                ns.dir, password=key, max_age_hours=ns.max_age_hours, min_copies=ns.min_copies,
+                min_free_mib=ns.min_free_mib, require_study=ns.require_study, require_drill=ns.require_drill,
+            )
+        elif ns.command == "drill":
+            if ns.dir is not None:
+                result = drill_latest(ns.dir, password=key)
+            else:
+                from layered_memory.backup_drill import drill_backup
+                result = drill_backup(ns.archive, password=key)
+        elif ns.command == "prune":
             result = prune_backups(ns.dir, password=key, policy=policy, execute=ns.execute,
                                    expected_plan_id=ns.expect_plan)
         else:
             result = auto_backup(ns.db, ns.dir, password=key, policy=policy, prune=ns.prune,
                                  sidecar_path=ns.sidecar, include_study=not ns.primary_only,
-                                 interval_hours=ns.interval_hours)
+                                 interval_hours=ns.interval_hours, drill=ns.drill)
         del key
-        print(json.dumps(result), flush=True)
+        _print_result(result, compact=True)
+        if ns.command == "health" and result["status"] != "ok":
+            _alert(ns, "unhealthy")
+            return 1
         if ns.command != "auto" or not ns.watch:
             return 0
         time.sleep(max(1, min(86400, result["due_in_seconds"])))
@@ -562,8 +615,8 @@ def _run_schedule(ns: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="layered-memory-backup",
-        description="Full SQLite backups of all owners and private text. Use --encrypt "
-                    "or --password-file for authenticated encryption.",
+        description="Full SQLite backups of all owners and private text. Authenticated encryption requires "
+                    "layered-memory[backup] and --encrypt or --password-file.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     create = sub.add_parser(
@@ -581,6 +634,19 @@ def main(argv: list[str] | None = None) -> int:
     auto.add_argument("--watch", action="store_true", help="Run in the foreground, rechecking when due")
     auto.add_argument("--prune", action="store_true",
                       help="Apply retention after each new verified backup. Deletes expired managed files")
+    auto.add_argument("--drill", action="store_true",
+                      help="Rehearse each new backup before pruning and retry unfinished drills")
+    health = sub.add_parser("health", allow_abbrev=False,
+                            help="Verify every managed backup and check recovery readiness")
+    health.add_argument("--max-age-hours", type=int, default=30, help="Maximum age of newest valid copy (default 30)")
+    health.add_argument("--min-copies", type=int, default=1, help="Minimum verified copies (default 1)")
+    health.add_argument("--min-free-mib", type=int, default=0, help="Minimum free MiB on the backup volume")
+    health.add_argument("--require-study", action="store_true", help="Require verified copies including StudyLedger")
+    health.add_argument("--require-drill", action="store_true", help="Require a successful drill of the latest copy")
+    drill = sub.add_parser("drill", allow_abbrev=False, help="Rehearse an encrypted restore in private scratch space")
+    target = drill.add_mutually_exclusive_group(required=True)
+    target.add_argument("--dir", type=Path, help="Rehearse the newest managed backup and record success")
+    target.add_argument("--archive", type=Path, help="Rehearse a standalone backup without saving a receipt")
     prune = sub.add_parser("prune", allow_abbrev=False, help="Preview cleanup of managed encrypted backups")
     rule_help = {
         "keep_last": "Always keep at least this many recent copies (minimum 1)",
@@ -589,10 +655,12 @@ def main(argv: list[str] | None = None) -> int:
         "keep_monthly": "Keep one per occupied UTC month, newest first",
         "min_age_hours": "Protect all backups younger than this many hours",
     }
-    for command in (auto, prune):
+    for command in (auto, prune, health):
         command.add_argument("--dir", type=Path, required=True, help="Dedicated automatic backup directory")
+    for command in (auto, prune, health, drill):
         command.add_argument("--password-file", type=Path, required=True,
                              help="One-line password file ('-' for stdin except with --watch)")
+    for command in (auto, prune):
         for field, default in asdict(RetentionPolicy()).items():
             command.add_argument("--" + field.replace("_", "-"), type=int, default=default,
                                  help=f"{rule_help[field]} (default {default})")
@@ -631,17 +699,22 @@ def main(argv: list[str] | None = None) -> int:
         credentials.add_argument("--encrypt", action="store_true", help="Prompt securely for a password")
         credentials.add_argument("--password-file", type=Path, metavar="PATH",
                                  help="Use encryption with a single-line password file ('-' reads stdin)")
+    for command in (create, verify, restore, plan, rekey, retire, auto, prune, health, drill):
+        command.add_argument("--alert-dir", type=Path, help="Write private JSON failure events to this directory")
+        command.add_argument("--alert-webhook-file", type=Path,
+                             help="Private file containing the HTTPS destination for failure alerts")
     ns = parser.parse_args(argv)
     try:
-        if ns.command in {"auto", "prune"}:
+        if ns.command in {"auto", "prune", "health", "drill"}:
             return _run_schedule(ns)
         if ns.command in {"rekey", "retire"} and str(ns.password_file) == str(ns.new_password_file) == "-":
             raise BackupError("Only one password may be read from stdin")
         password: str | bytes | None = None
-        if ns.password_file is not None:
-            password = _password_file(ns.password_file)
-        elif ns.encrypt:
-            password = _prompt_password(confirm=ns.command == "create")
+        with _backup_errors(alert_code="credentials_failed"):
+            if ns.password_file is not None:
+                password = _password_file(ns.password_file)
+            elif ns.encrypt:
+                password = _prompt_password(confirm=ns.command == "create")
         if ns.command == "create":
             if password is None:
                 print("Warning: unencrypted archive of all owners. Use --encrypt or --password-file.",
@@ -651,8 +724,9 @@ def main(argv: list[str] | None = None) -> int:
         elif ns.command == "verify":
             result = verify_backup(ns.archive, password=password)
         elif ns.command in {"rekey", "retire"}:
-            new_password = (_password_file(ns.new_password_file) if ns.new_password_file is not None
-                            else _prompt_password(confirm=ns.command == "rekey", new=True))
+            with _backup_errors(alert_code="credentials_failed"):
+                new_password = (_password_file(ns.new_password_file) if ns.new_password_file is not None
+                                else _prompt_password(confirm=ns.command == "rekey", new=True))
             if ns.command == "rekey":
                 result = rekey_backup(ns.archive, ns.output, password=password, new_password=new_password)
             else:
@@ -664,12 +738,23 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = restore_backup(ns.archive, ns.to, password=password, against=ns.against,
                                     sidecar_path=ns.sidecar, expected_plan_id=ns.expect_plan)
+        _print_result(result)
     except KeyboardInterrupt:
         return 130
-    except (ValueError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except Exception as exc:
+        # A scheduled failure must remain visible even if the exception
+        # contains secret material. Never forward free-form text to a sink.
+        failure = {
+            "create": "backup_failed", "auto": "backup_failed", "drill": "drill_failed",
+            "prune": "prune_failed", "health": "health_failed",
+        }
+        configured = ns.alert_dir is not None or ns.alert_webhook_file is not None
+        if configured or ns.command in failure:
+            _alert(ns, getattr(exc, "alert_code", None) or failure.get(ns.command, "operation_failed"))
+        else:
+            detail = str(exc) if isinstance(exc, (OSError, ValueError)) else "Backup operation failed"
+            print(f"error: {detail}", file=sys.stderr)
         return 2
-    print(json.dumps(result, indent=2))
     if ns.command == "plan" and ns.fail_on_risk and result["blocked"]:
         return 1
     return 0
