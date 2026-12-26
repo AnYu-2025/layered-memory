@@ -737,6 +737,23 @@ class StudyLedgerModulesTest(unittest.TestCase):
         self.assertTrue(matched[0]["forgotten"])
         self.assertTrue(matched[0]["memory_forgotten"])
 
+    def test_submit_errata_rejects_non_finite_and_bool_verified_at(self) -> None:
+        import math
+
+        for bad in (math.nan, math.inf, -math.inf, True, False):
+            with self.assertRaises(ValueError):
+                self.study.submit_errata(
+                    self.acc,
+                    canonical_key="bad-verified-ck",
+                    question="Q",
+                    raw_errata_text="raw",
+                    source_key="bad-src",
+                    new_summary="summary",
+                    evidence_key="bad-ev",
+                    verified_at=bad,  # type: ignore[arg-type]
+                    now=self.t0,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,16 +19,15 @@ import math
 import os
 import sqlite3
 import stat
-import sys
 import tarfile
 import tempfile
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
 from layered_memory import SCHEMA_VERSION, __version__, stamp
 from layered_memory.audit import AUDIT_TABLE, AuditLog, verify_chain
+from layered_memory.batch import _replace_atomic
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import GRAPH_TABLE, inspect_graph_counts
 
@@ -577,20 +576,6 @@ def _add_tar_bytes(tar: tarfile.TarFile, name: str, payload: bytes, *, mtime: in
     info.gname = ""
     info.type = tarfile.REGTYPE
     tar.addfile(info, io.BytesIO(payload))
-
-
-def _replace_atomic(src: Path, dst: Path) -> None:
-    if sys.platform != "win32":
-        os.replace(src, dst)
-        return
-    for attempt in range(5):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt == 4:
-                raise
-            time.sleep(0.02 * (attempt + 1))
 
 
 def _write_bundle_atomic(out_path: Path, manifest_bytes: bytes, db_bytes: bytes, *, mtime: int) -> None:
