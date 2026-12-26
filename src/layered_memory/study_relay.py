@@ -1,8 +1,8 @@
 """Cross-device incremental course relay, SHA-256 verification, and Markdown export.
 
 Stores relay cursor and idempotency history inside StudyLedger's existing sidecar
-SQLite database (<db_stem>.study.db) so MemoryService's Schema v4 database stays
-untouched. Delta export and Markdown export strictly honor the active course
+SQLite database (<db_stem>.study.db). Imports share a transaction marker with
+the primary. Delta export and Markdown export strictly honor the active course
 scope and NEVER export permission-gated fields (including ``reflection``) or
 ``scope='user'`` personal memories inside a project bundle.
 """
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import io
 import json
 import os
 import re
@@ -25,15 +24,16 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from layered_memory.batch import _audit_connect, import_jsonl
-from layered_memory.service import DAY, Access
+from layered_memory.service import Access, stamp
 from layered_memory.study_glossary import (
-    _fallback_concepts_from_summary,
     _list_course_memory_ids,
     _public_field_keys_batch,
-    _validate_bundle_op,
-    _validate_bundle_term,
+    _prepare_import,
+    _register_imported_cards,
+    _write_terms,
 )
 from layered_memory.study_guardrail import StudyLedgerService, _course_key
+from layered_memory.study_transaction import paired_transaction
 
 
 DELTA_PACKET_FORMAT = "studyledger.delta.v1"
@@ -300,18 +300,6 @@ class StudyRelayService:
         finally:
             conn.close()
 
-    def _history_exists(self, owner: str, course_id: str, packet_id: str, direction: str) -> bool:
-        conn = self._connect()
-        try:
-            row = conn.execute(
-                """SELECT id FROM relay_history
-                   WHERE owner = ? AND course_id = ? AND packet_id = ? AND direction = ?""",
-                (owner, course_id, packet_id, direction),
-            ).fetchone()
-            return row is not None
-        finally:
-            conn.close()
-
     def get_last_export_cursor(self, access: Access) -> float:
         """Return the latest exported delta ``until_ts`` cursor for this course (0.0 if none)."""
         cid = _course_key(access.project)
@@ -486,154 +474,77 @@ class StudyRelayService:
         packet_course = packet.get("course_id")
         if packet_course is not None and not isinstance(packet_course, str):
             raise ValueError("delta packet course_id must be a string or null")
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         cid = _course_key(access.project)
         if _course_key(packet_course) != cid:
             raise ValueError(
                 f"delta packet course_id mismatch: packet={packet_course!r}, target={access.project!r}"
             )
-        if self._history_exists(access.owner, cid, pid, "import"):
-            return {
-                "already_applied": True,
-                "packet_id": pid,
-                "imported_terms": 0,
-                "replayed_ops": 0,
-                "skipped_tombstoned": 0,
-                "errors": [],
-                "history_recorded": False,
-            }
-
-        raw_terms = packet.get("glossary_terms")
-        if raw_terms is None:
-            raw_terms = []
-        if not isinstance(raw_terms, list):
-            raise ValueError("glossary_terms must be a list")
-        validated_terms = [_validate_bundle_term(item) for item in raw_terms]
-
-        raw_ops = packet.get("import_ops")
-        if raw_ops is None:
-            raw_ops = []
-        if not isinstance(raw_ops, list):
-            raise ValueError("import_ops must be a list")
-        expected_scope = "project" if access.project else "user"
-        sanitized_ops = [_validate_bundle_op(op, expected_scope) for op in raw_ops]
-
-        imported_terms = 0
-        for ckey, term, aliases, hint in validated_terms:
-            self.study.glossary.upsert_term(
-                access.owner,
-                access.project,
-                ckey,
-                term,
-                aliases,
-                definition_hint=hint,
-                now=eff_now,
-            )
-            imported_terms += 1
-
-        jsonl_text = "\n".join(json.dumps(op, ensure_ascii=False) for op in sanitized_ops)
-        replay_results = (
-            import_jsonl(self.svc, access, io.StringIO(jsonl_text), now=eff_now, stop_on_error=False)
-            if jsonl_text
-            else []
-        )
-        skipped_tombstoned = 0
-        errors: list[dict[str, Any]] = []
+        terms, ops, stream = _prepare_import(packet, access)
         src_dev = str(packet.get("source_device") or "remote-device")
-        registered_cards = 0
-        card_inserts: list[tuple[Any, ...]] = []
-        sched_inserts: list[tuple[Any, ...]] = []
-        for idx, r in enumerate(replay_results):
-            if "error" in r:
-                err_msg = str(r["error"]).lower()
-                if "tombstone" in err_msg or "forgotten" in err_msg:
-                    skipped_tombstoned += 1
-                else:
-                    errors.append(r)
-                continue
-            adm = r.get("admission")
-            if isinstance(adm, dict) and adm.get("memory_id"):
-                new_mid = str(adm["memory_id"])
-                line_idx = int(r.get("line", idx + 1)) - 1
-                src_op = sanitized_ops[line_idx] if 0 <= line_idx < len(sanitized_ops) else {}
-                ckey = str(src_op.get("canonical_key") or new_mid[:12])
-                raw_q = str(src_op.get("question") or f"delta:{new_mid[:8]}")
-                raw_a = str(src_op.get("summary") or src_op.get("answer") or "")
-                skey = str(src_op.get("source_key") or f"relay-{pid}-{idx}")
-                pid_val = int(r["point_id"]) if isinstance(r.get("point_id"), int) else 0
-                card_inserts.append((
-                    new_mid,
-                    access.owner,
-                    access.session,
-                    access.project,
-                    cid,
-                    access.session,
-                    ckey,
-                    pid_val,
-                    skey,
-                    "relay_import",
-                    f"relay:{src_dev}:{pid}",
-                    raw_q,
-                    raw_a,
-                    json.dumps(_fallback_concepts_from_summary(raw_a), ensure_ascii=False),
-                    0,
-                    0,
-                    eff_now,
-                    eff_now,
-                ))
-                sched_inserts.append((new_mid, access.owner, cid, eff_now + DAY))
-
-        if card_inserts:
-            conn_reg = self._connect()
-            try:
-                for row_vals in card_inserts:
-                    cur = conn_reg.execute(
-                        """INSERT OR IGNORE INTO study_cards (
-                               memory_id, owner, session, project, course_id, lecture_id,
-                               canonical_key, point_id, source_key, source_type, source_ref,
-                               raw_question, raw_answer, key_concepts_json,
-                               has_sensitive_reflection, is_demo, created_at, updated_at
-                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        row_vals,
-                    )
-                    if cur.rowcount > 0:
-                        registered_cards += 1
-                conn_reg.executemany(
-                    """INSERT OR IGNORE INTO review_schedule (
-                           memory_id, owner, course_id, stage_index, next_review_at
-                       ) VALUES (?, ?, ?, 0, ?)""",
-                    sched_inserts,
-                )
-                conn_reg.commit()
-            finally:
-                conn_reg.close()
-
-        applied_ops = len(replay_results) - skipped_tombstoned - len(errors)
         since_val = float(packet.get("since_ts") or 0.0)
         until_val = float(packet.get("until_ts") or eff_now)
-        history_recorded = not errors
-        if history_recorded:
-            self._record_history(
-                access.owner,
-                cid,
-                pid,
-                "import",
-                src_dev,
-                actual_sha,
-                since_val,
-                until_val,
-                imported_terms + applied_ops,
-                eff_now,
+        with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
+            # Serialize the duplicate check with the replay and history insert.
+            previous = conn.execute(
+                """SELECT sha256 FROM study.relay_history WHERE owner = ?
+                   AND course_id = ? AND packet_id = ? AND direction = 'import'""",
+                (access.owner, cid, pid),
+            ).fetchone()
+            if previous is not None:
+                if previous["sha256"] != actual_sha:
+                    raise ValueError("delta packet_id already used for different content")
+                return {
+                    "already_applied": True,
+                    "packet_id": pid,
+                    "imported_terms": 0,
+                    "replayed_ops": 0,
+                    "registered_cards": 0,
+                    "skipped_tombstoned": 0,
+                    "errors": [],
+                    "history_recorded": False,
+                }
+
+            _write_terms(conn, access.owner, cid, terms, eff_now, attached=True)
+            results = import_jsonl(tx, access, stream, now=eff_now, stop_on_error=False)
+            registered_cards = _register_imported_cards(
+                conn, access, ops, results, eff_now, relay_ref=f"relay:{src_dev}:{pid}",
             )
+            skipped_tombstoned = 0
+            errors = []
+            for result in results:
+                if "error" in result:
+                    message = str(result["error"]).lower()
+                    if "tombstone" in message or "forgotten" in message:
+                        skipped_tombstoned += 1
+                    else:
+                        errors.append(result)
+            applied_ops = len(results) - skipped_tombstoned - len(errors)
+            # Row-level validation errors allow retry. SQLite errors escape the
+            # transaction and roll back all writes, including the history row.
+            if not errors:
+                history = conn.execute(
+                    """INSERT INTO study.relay_history (
+                           owner, course_id, packet_id, direction, source_device,
+                           sha256, since_ts, until_ts, item_count, applied_at
+                       ) VALUES (?, ?, ?, 'import', ?, ?, ?, ?, ?, ?)""",
+                    (access.owner, cid, pid, src_dev, actual_sha, since_val, until_val,
+                     len(terms) + applied_ops, eff_now),
+                )
+                if history.rowcount != 1:
+                    raise sqlite3.IntegrityError("delta import history was not saved")
+
+        if terms:
+            self.study.glossary._invalidate_cache()
         return {
             "already_applied": False,
             "packet_id": pid,
-            "imported_terms": imported_terms,
+            "imported_terms": len(terms),
             "replayed_ops": applied_ops,
             "registered_cards": registered_cards,
             "skipped_tombstoned": skipped_tombstoned,
             "errors": errors,
-            "history_recorded": history_recorded,
+            "history_recorded": not errors,
         }
 
     def export_course_markdown(

@@ -18,15 +18,30 @@
 ## Operator backups and retention
 
 `layered-memory-backup` reads complete SQLite files outside the `Access` model.
-Archives are **unencrypted** and can contain every owner's private fields, hidden
-point text, study notes, answers, logs and residual data in unused SQLite pages.
-Keep the archive and staging directories on trusted storage with restricted access.
-Backups survive later erasure. Include old copies in retention and deletion policies.
+Archives may include every owner's private fields, hidden point text, notes,
+answers, logs and data in unused SQLite pages. Use `--encrypt` for a hidden
+prompt or `--password-file` with a protected file or stdin. Omitting both
+options keeps the legacy plaintext format. The optional `[backup]` extra uses
+the cryptography library. A request for encryption always fails closed.
 
-Restore only trusted archives into a fresh directory. SHA-256 and integrity checks
-detect damage but cannot authenticate the sender. Pause StudyLedger writes and let
-outstanding operations finish before backup. Each database can commit separately.
-See the [operator guide](docs/OPERATIONS.md) for a recovery drill.
+Envelope v1 has an eight-byte magic/version header (`LMBENC`, byte 1, LF),
+a random 16-byte salt and 12-byte nonce. Argon2id uses 64 MiB, three iterations
+and four lanes to derive a 32-byte key. AES-256-GCM authenticates the header,
+salt and nonce as associated data, encrypts the entire ZIP and appends a
+16-byte tag. No archive-supplied KDF cost is accepted. An encrypted restore
+authenticates the full stream before parsing ZIP metadata or opening SQLite.
+Keep passwords separate. There is no password reset or key escrow.
+
+Use protected local temporary storage. Online SQLite copies, decrypted
+verification scratch space and restored databases contain plaintext. Include
+old copies in deletion policies. Restore only trusted data into fresh directories.
+A password authenticates possession of the shared secret, without identifying
+a specific sender. Plaintext archive checksums detect accidental corruption.
+
+StudyLedger writes attach the sidecar to the primary transaction. A matching
+commit marker in each file detects interrupted WAL commits or mixed copies.
+WAL crash atomicity remains per file. Legacy writers and direct SQL can bypass
+this protocol. See the [operator guide](docs/OPERATIONS.md) for recovery steps.
 
 Decay previews expose memory IDs and field keys to holders of `memory:decay_owner`.
 Protect the plan as sensitive metadata. Confirmation rechecks this permission, then

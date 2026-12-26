@@ -16,7 +16,7 @@ SERVICE_SHA="${EXPECTED_SERVICE_SHA:-$SERVICE_SHA}"
 if [[ ! -x .venv/bin/python ]]; then
   python3 -m venv .venv
   .venv/bin/pip install -U pip setuptools wheel
-  .venv/bin/pip install -e . --no-deps
+  .venv/bin/pip install -e ".[backup]"
 fi
 
 echo "== upstream baseline intact =="

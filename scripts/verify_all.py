@@ -87,6 +87,8 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "src" / "layered_memory" / "__init__.py",
         root / "src" / "layered_memory" / "__main__.py",
         root / "src" / "layered_memory" / "backup.py",
+        root / "src" / "layered_memory" / "backup_crypto.py",
+        root / "src" / "layered_memory" / "study_transaction.py",
         root / "src" / "layered_memory" / "batch.py",
         root / "src" / "layered_memory" / "cli.py",
         root / "examples" / "api_optin_042.py",
@@ -431,6 +433,15 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
         "--question", "q", "--answer", "a", "--source-key", "example", "--summary", "snapshot",
     )
     mid = seeded["admission"]["memory_id"]
+    # This venv deliberately has no extras. Never allow a missing encryption
+    # dependency to silently downgrade a backup to a plaintext archive.
+    unavailable = subprocess.run(
+        [str(backup), "create", "--db", "source.db", "-o", "sealed.lmb", "--password-file", "-"],
+        input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+    )
+    if (unavailable.returncode != 2 or b"layered-memory[backup]" not in unavailable.stderr
+            or (scratch / "sealed.lmb").exists()):
+        raise RuntimeError("Missing encryption support did not fail safely")
     created = run(backup, "create", "--db", "source.db", "-o", "backup.lmb")
     checked = run(backup, "verify", "backup.lmb")
     restored = run(backup, "restore", "backup.lmb", "--to", "restored")
@@ -516,6 +527,8 @@ def check_packaging(
                 "examples/api_optin_042.py",
                 "src/layered_memory/py.typed",
                 "src/layered_memory/backup.py",
+                "src/layered_memory/backup_crypto.py",
+                "src/layered_memory/study_transaction.py",
                 "src/layered_memory/snapshots.py",
                 "src/layered_memory/ingest.py",
                 "src/layered_memory/timeline.py",

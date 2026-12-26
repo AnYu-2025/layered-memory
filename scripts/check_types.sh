@@ -12,9 +12,9 @@ if [[ ! -x .venv/bin/python ]]; then
   .venv/bin/pip install -e . --no-deps -q
 fi
 
-if [[ ! -x .venv/bin/mypy ]]; then
-  echo "installing mypy into .venv (dev)..."
-  .venv/bin/pip install -q 'mypy>=1.8'
+if [[ ! -x .venv/bin/mypy ]] || ! .venv/bin/python -c 'from cryptography.hazmat.primitives.kdf.argon2 import Argon2id' 2>/dev/null; then
+  echo "installing development dependencies into .venv..."
+  .venv/bin/pip install -q -e '.[dev]'
 fi
 
 echo "== mypy (src/layered_memory) =="

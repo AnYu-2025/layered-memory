@@ -25,15 +25,15 @@ Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字�
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e .
+.venv/bin/pip install -e '.[dev]'
 ./run_tests.sh
 # 或：
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
+也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **527** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **561** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -252,19 +252,26 @@ layered-memory snapshot diff --a before.tar.gz --b after.tar.gz
 
 本地控制台提供 `GET /api/snapshots`、`POST /api/snapshots/create`、`POST /api/snapshots/verify`（需操作者令牌与同源校验）。包名不得含路径分隔符或 `..`，且只能落在服务器配置的 `snapshots_dir`（默认 `<db_parent>/snapshots`）。MCP 只读资源为 `memory://snapshot-readiness`，报告库大小、WAL 状态、companion 表与审计链头，不暴露任意路径。
 
+单库 `snapshot` 使用明文归档，仅保留主库。恢复学迹数据时需要同一次联合提交的旁路库。建议使用下方双库备份命令。
+
 ### 备份与衰减预演
 
-在已有的主库上，先暂停学迹写入，再创建并验证备份。归档是**所有用户的未加密原始数据**，请保存在受限目录。默认包含同目录下已有的 `memory.study.db`。
+主库与学迹旁路库可以在线一起备份。安装加密扩展后，使用 `--encrypt` 安全输入口令。归档包含所有用户的私密数据，包括已隐藏的对话。请把口令与归档分开保管。
 
 ```bash
-layered-memory-backup create --db memory.db -o before.lmb
-layered-memory-backup verify before.lmb
+python -m pip install -e '.[backup]'
+layered-memory-backup create --db memory.db -o before.lmb --encrypt
+layered-memory-backup verify before.lmb --encrypt
 layered-memory --db memory.db --owner u --session s decay --only-project p --dry-run
 ```
 
+自动化任务可改用 `--password-file /secure/backup.key` 或 `--password-file -`。为兼容旧脚本，两种口令选项都省略时仍创建明文归档并提示警告。要求加密时，缺少依赖、口令错误或认证失败都会中止操作。
+
+学迹采集、纠错、复习、遗忘及导入在一个 SQLite 事务中提交。双库的提交标记不一致时，工具会拒绝混用两份数据。可运行 `layered-memory doctor --db memory.db --json` 检查默认旁路库。
+
 核对操作列表后，用返回的 `now` 和 `plan_id`，保持范围不变，执行 `--now "$at" decay --only-project p --expect-plan "$plan"`。计划发生变化时整次拒绝。两套本地 Web 界面也支持预演、取消和确认。
 
-使用 `layered-memory-backup restore before.lmb --to recovered` 恢复到新目录。原库保持原样。完整演练和适用边界见[备份、恢复与衰减操作手册](docs/OPERATIONS.md)。
+使用 `layered-memory-backup restore before.lmb --to recovered --encrypt` 恢复到新目录。原库保持原样。完整演练和适用边界见[备份、恢复与衰减操作手册](docs/OPERATIONS.md)。
 
 ### 批量导入与预演
 

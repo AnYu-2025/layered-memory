@@ -1,7 +1,7 @@
 """Course glossary normalization, explainable hybrid search, and relay bundles.
 
 Stores course-scoped bilingual/domain terminology mappings in a separate sidecar
-SQLite database so MemoryService's Schema v4 database remains untouched.
+SQLite database. Course imports share a transaction marker with the primary.
 Hybrid search delegates strictly to MemoryService.search with the caller's
 Access object, preserving scope, permission checks, expiry, and L1 summary
 redaction (Hit.summary is None).
@@ -17,13 +17,13 @@ import json
 import re
 import sqlite3
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
 from layered_memory.batch import _audit_connect, export_memory, import_jsonl
 from layered_memory.service import DAY, Access, Hit, MemoryService, stamp
+from layered_memory.study_transaction import paired_transaction
 
 
 _CONCEPT_SPLIT_RE = re.compile(r"[\s,，。；;、:：()（）\[\]【】\"'“”‘’/\\+\-_=]+")
@@ -126,7 +126,10 @@ def _list_course_memory_ids(db_path: Path | str, owner: str, course_id: str | No
         db.close()
 
 
-def _validate_bundle_term(item: Any) -> tuple[str, str, list[str], str]:
+_Term = tuple[str, str, Iterable[str], str]
+
+
+def _validate_bundle_term(item: Any) -> _Term:
     if not isinstance(item, dict):
         raise ValueError("each glossary term must be an object")
     canonical_key = item.get("canonical_key")
@@ -168,6 +171,27 @@ def _validate_bundle_op(op: Any, expected_scope: str) -> dict[str, Any]:
     sanitized = dict(op)
     sanitized["scope"] = expected_scope
     return sanitized
+
+
+def _prepare_import(
+    payload: dict[str, Any], access: Access,
+) -> tuple[list[_Term], list[dict[str, Any]], io.StringIO]:
+    """Validate the whole transfer and serialize its record stream before locking."""
+    raw_terms = payload.get("glossary_terms")
+    if raw_terms is None:
+        raw_terms = []
+    if not isinstance(raw_terms, list):
+        raise ValueError("glossary_terms must be a list")
+    terms = [_validate_bundle_term(item) for item in raw_terms]
+
+    raw_ops = payload.get("import_ops")
+    if raw_ops is None:
+        raw_ops = []
+    if not isinstance(raw_ops, list):
+        raise ValueError("import_ops must be a list")
+    expected_scope = "project" if access.project else "user"
+    ops = [_validate_bundle_op(op, expected_scope) for op in raw_ops]
+    return terms, ops, io.StringIO("\n".join(json.dumps(op, ensure_ascii=False) for op in ops))
 
 
 GLOBAL_COURSE = "__global__"
@@ -218,6 +242,87 @@ def _dedupe_strs(values: Iterable[str]) -> tuple[str, ...]:
             seen.add(key)
             out.append(item)
     return tuple(out)
+
+
+def _write_terms(
+    conn: sqlite3.Connection, owner: str, course_id: str, terms: Iterable[_Term],
+    now: float, *, attached: bool,
+) -> None:
+    """Write validated terms without taking ownership of the caller's transaction."""
+    table = "study.study_terms" if attached else "study_terms"
+    for key, term, aliases, hint in terms:
+        clean_aliases = _dedupe_strs(a for a in aliases if str(a).strip().lower() != term.lower())
+        saved = conn.execute(
+            f"""INSERT INTO {table}
+                   (owner, course_id, canonical_key, term, aliases_json, definition_hint, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(owner, course_id, canonical_key) DO UPDATE SET
+                   term = excluded.term,
+                   aliases_json = excluded.aliases_json,
+                   definition_hint = excluded.definition_hint,
+                   updated_at = excluded.updated_at""",
+            (owner, course_id, key, term, json.dumps(clean_aliases, ensure_ascii=False), hint.strip(), now, now),
+        )
+        if saved.rowcount != 1:
+            raise sqlite3.IntegrityError("glossary term was not saved")
+
+
+def _register_imported_cards(
+    conn: sqlite3.Connection, access: Access, ops: list[dict[str, Any]],
+    results: list[dict[str, Any]], now: float, *, relay_ref: str | None = None,
+) -> int:
+    """Register the successful admissions on the attached StudyLedger sidecar."""
+    if relay_ref is None:
+        # StudyGlossary can be used independently, without the StudyLedger tables.
+        tables = conn.execute(
+            """SELECT name FROM study.sqlite_master WHERE type = 'table'
+               AND name IN ('study_cards', 'review_schedule')"""
+        ).fetchall()
+        if not tables:
+            return 0
+        if len(tables) != 2:
+            raise sqlite3.IntegrityError("incomplete StudyLedger card/schedule schema")
+
+    cid = _normalize_course_id(access.project)
+    source_type = "relay_import" if relay_ref else "bundle_import"
+    registered = 0
+    for result in results:
+        admission = result.get("admission")
+        if "error" in result or not admission or not admission.get("memory_id"):
+            continue
+        mid = admission["memory_id"]
+        op = ops[result["line"] - 1]
+        key = str(op.get("canonical_key") or mid[:12]).strip() or mid[:12]
+        summary = str(op["summary"])
+        concepts = json.dumps(_fallback_concepts_from_summary(summary), ensure_ascii=False)
+        inserted = conn.execute(
+            """INSERT INTO study.study_cards (
+                   memory_id, owner, session, project, course_id, lecture_id,
+                   canonical_key, point_id, source_key, source_type, source_ref,
+                   raw_question, raw_answer, key_concepts_json, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(memory_id) DO NOTHING""",
+            (mid, access.owner, access.session, access.project, cid, access.session,
+             key, result["point_id"], op["source_key"], source_type, relay_ref or source_type,
+             op["question"], summary, concepts, now, now),
+        )
+        registered += inserted.rowcount
+        scheduled = conn.execute(
+            """INSERT INTO study.review_schedule (memory_id, owner, course_id, stage_index, next_review_at)
+               VALUES (?, ?, ?, 0, ?) ON CONFLICT(memory_id) DO NOTHING""",
+            (mid, access.owner, cid, now + DAY),
+        )
+        # Only tolerate a skipped insert for an existing, matching card and schedule.
+        if not inserted.rowcount or not scheduled.rowcount:
+            pair = conn.execute(
+                """SELECT 1 FROM study.study_cards c JOIN study.review_schedule
+                   USING (memory_id, owner, course_id)
+                   WHERE c.memory_id = ? AND c.owner = ? AND c.course_id = ?""",
+                (mid, access.owner, cid),
+            ).fetchone()
+            if pair is None:
+                raise sqlite3.IntegrityError("missing or mismatched imported card and schedule")
+    return registered
 
 
 @dataclass(frozen=True)
@@ -371,47 +476,59 @@ class StudyGlossary:
         if not term_clean:
             raise ValueError("term must not be empty")
         cid = _normalize_course_id(course_id)
-        alias_tuple = _dedupe_strs([a for a in aliases if str(a).strip().lower() != term_clean.lower()])
-        ts = float(now if now is not None else time.time())
         conn = self._connect()
         try:
-            existing = conn.execute(
-                """SELECT created_at FROM study_terms
-                   WHERE owner = ? AND course_id = ? AND canonical_key = ?""",
-                (owner_clean, cid, ckey),
-            ).fetchone()
-            created_at = float(existing["created_at"]) if existing is not None else ts
-            conn.execute(
-                """INSERT INTO study_terms
-                       (owner, course_id, canonical_key, term, aliases_json, definition_hint, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(owner, course_id, canonical_key) DO UPDATE SET
-                       term = excluded.term,
-                       aliases_json = excluded.aliases_json,
-                       definition_hint = excluded.definition_hint,
-                       updated_at = excluded.updated_at""",
-                (
-                    owner_clean,
-                    cid,
-                    ckey,
-                    term_clean,
-                    json.dumps(list(alias_tuple), ensure_ascii=False),
-                    definition_hint.strip(),
-                    created_at,
-                    ts,
-                ),
+            _write_terms(
+                conn, owner_clean, cid, [(ckey, term_clean, aliases, definition_hint)],
+                stamp(now), attached=False,
             )
-            conn.commit()
             row = conn.execute(
                 """SELECT * FROM study_terms
                    WHERE owner = ? AND course_id = ? AND canonical_key = ?""",
                 (owner_clean, cid, ckey),
             ).fetchone()
+            conn.commit()
             assert row is not None
             self._invalidate_cache()
             return self._row_to_entry(row)
         finally:
             conn.close()
+
+    def _list_terms_on(
+        self,
+        conn: sqlite3.Connection,
+        owner: str,
+        course_id: str | None = None,
+        *,
+        include_global: bool = True,
+        attached: bool = False,
+    ) -> list[GlossaryEntry]:
+        """Read the caller's transaction snapshot without consulting the process cache."""
+        table = "study.study_terms" if attached else "study_terms"
+        if course_id is None:
+            rows = conn.execute(
+                f"""SELECT * FROM {table}
+                   WHERE owner = ?
+                   ORDER BY course_id, canonical_key""",
+                (owner,),
+            ).fetchall()
+        else:
+            cid = _normalize_course_id(course_id)
+            if include_global and cid != GLOBAL_COURSE:
+                rows = conn.execute(
+                    f"""SELECT * FROM {table}
+                       WHERE owner = ? AND course_id IN (?, ?)
+                       ORDER BY CASE WHEN course_id = ? THEN 0 ELSE 1 END, canonical_key""",
+                    (owner, cid, GLOBAL_COURSE, cid),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"""SELECT * FROM {table}
+                       WHERE owner = ? AND course_id = ?
+                       ORDER BY canonical_key""",
+                    (owner, cid),
+                ).fetchall()
+        return [self._row_to_entry(r) for r in rows]
 
     def list_terms(
         self,
@@ -428,34 +545,11 @@ class StudyGlossary:
                 return list(cached[1])
         conn = self._connect()
         try:
-            if course_id is None:
-                rows = conn.execute(
-                    """SELECT * FROM study_terms
-                       WHERE owner = ?
-                       ORDER BY course_id, canonical_key""",
-                    (owner,),
-                ).fetchall()
-            else:
-                cid = _normalize_course_id(course_id)
-                if include_global and cid != GLOBAL_COURSE:
-                    rows = conn.execute(
-                        """SELECT * FROM study_terms
-                           WHERE owner = ? AND course_id IN (?, ?)
-                           ORDER BY CASE WHEN course_id = ? THEN 0 ELSE 1 END, canonical_key""",
-                        (owner, cid, GLOBAL_COURSE, cid),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        """SELECT * FROM study_terms
-                           WHERE owner = ? AND course_id = ?
-                           ORDER BY canonical_key""",
-                        (owner, cid),
-                    ).fetchall()
-            entries = [self._row_to_entry(r) for r in rows]
+            entries = self._list_terms_on(conn, owner, course_id, include_global=include_global)
         finally:
             conn.close()
         sig_after = self._stat_sig()
-        if sig_after is not None:
+        if sig_after is not None and sig_before == sig_after:
             self._terms_cache[cache_key] = (sig_after, entries)
         return list(entries)
 
@@ -741,111 +835,18 @@ class StudyGlossary:
                     f"course bundle course_id mismatch: bundle={bundle_course!r}, target={access.project!r}"
                 )
 
-        raw_terms = bundle.get("glossary_terms")
-        if raw_terms is None:
-            raw_terms = []
-        if not isinstance(raw_terms, list):
-            raise ValueError("glossary_terms must be a list")
-        validated_terms = [_validate_bundle_term(item) for item in raw_terms]
-
-        raw_ops = bundle.get("import_ops")
-        if raw_ops is None:
-            raw_ops = []
-        if not isinstance(raw_ops, list):
-            raise ValueError("import_ops must be a list")
-        expected_scope = "project" if access.project else "user"
-        sanitized_ops = [_validate_bundle_op(op, expected_scope) for op in raw_ops]
-
-        imported_terms = 0
-        for ckey, term, aliases, hint in validated_terms:
-            self.upsert_term(
-                access.owner,
-                access.project,
-                ckey,
-                term,
-                aliases,
-                definition_hint=hint,
-                now=now,
-            )
-            imported_terms += 1
-
-        jsonl_text = "\n".join(json.dumps(op, ensure_ascii=False) for op in sanitized_ops)
-        replay_results = (
-            import_jsonl(svc, access, io.StringIO(jsonl_text), now=now, stop_on_error=False)
-            if jsonl_text
-            else []
-        )
-        errors = [r for r in replay_results if "error" in r]
-        eff_now = float(now if now is not None else time.time())
-        cid_norm = _normalize_course_id(access.project)
-        registered_cards = 0
-        card_inserts: list[tuple[Any, ...]] = []
-        sched_inserts: list[tuple[Any, ...]] = []
-        for idx, r in enumerate(replay_results):
-            if "error" in r:
-                continue
-            adm = r.get("admission")
-            if isinstance(adm, dict) and adm.get("memory_id"):
-                new_mid = str(adm["memory_id"])
-                line_idx = int(r.get("line", idx + 1)) - 1
-                src_op = sanitized_ops[line_idx] if 0 <= line_idx < len(sanitized_ops) else {}
-                ckey_val = str(src_op.get("canonical_key") or new_mid[:12]).strip() or new_mid[:12]
-                raw_q = str(src_op.get("question") or f"bundle:{new_mid[:8]}")
-                raw_a = str(src_op.get("summary") or src_op.get("answer") or "")
-                skey = str(src_op.get("source_key") or f"bundle-{idx}")
-                pid_val = int(r["point_id"]) if isinstance(r.get("point_id"), int) else 0
-                concepts_json = json.dumps(_fallback_concepts_from_summary(raw_a), ensure_ascii=False)
-                card_inserts.append((
-                    new_mid,
-                    access.owner,
-                    access.session,
-                    access.project,
-                    cid_norm,
-                    access.session,
-                    ckey_val,
-                    pid_val,
-                    skey,
-                    "bundle_import",
-                    "bundle_import",
-                    raw_q,
-                    raw_a,
-                    concepts_json,
-                    0,
-                    0,
-                    eff_now,
-                    eff_now,
-                ))
-                sched_inserts.append((new_mid, access.owner, cid_norm, eff_now + DAY))
-
-        if card_inserts:
-            conn_reg = self._connect()
-            try:
-                if _has_table(conn_reg, "study_cards"):
-                    for row_vals in card_inserts:
-                        cur = conn_reg.execute(
-                            """INSERT OR IGNORE INTO study_cards (
-                                   memory_id, owner, session, project, course_id, lecture_id,
-                                   canonical_key, point_id, source_key, source_type, source_ref,
-                                   raw_question, raw_answer, key_concepts_json,
-                                   has_sensitive_reflection, is_demo, created_at, updated_at
-                               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                            row_vals,
-                        )
-                        if cur.rowcount > 0:
-                            registered_cards += 1
-                    if _has_table(conn_reg, "review_schedule"):
-                        conn_reg.executemany(
-                            """INSERT OR IGNORE INTO review_schedule (
-                                   memory_id, owner, course_id, stage_index, next_review_at
-                               ) VALUES (?, ?, ?, 0, ?)""",
-                            sched_inserts,
-                        )
-                    conn_reg.commit()
-            finally:
-                conn_reg.close()
+        terms, ops, stream = _prepare_import(bundle, access)
+        at = stamp(now)
+        with paired_transaction(svc, self.path) as (tx, conn):
+            _write_terms(conn, access.owner, _normalize_course_id(access.project), terms, at, attached=True)
+            results = import_jsonl(tx, access, stream, now=at, stop_on_error=False)
+            registered_cards = _register_imported_cards(conn, access, ops, results, at)
+        if terms:
+            self._invalidate_cache()
+        errors = [r for r in results if "error" in r]
         return {
-            "imported_terms": imported_terms,
-            "replayed_ops": len(replay_results) - len(errors),
+            "imported_terms": len(terms),
+            "replayed_ops": len(results) - len(errors),
             "registered_cards": registered_cards,
             "errors": errors,
         }

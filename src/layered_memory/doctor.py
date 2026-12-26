@@ -33,6 +33,7 @@ from layered_memory.staging import PROPOSALS_INDEXES, PROPOSALS_TABLE, inspect_p
 from layered_memory.watch import WATCHES_INDEXES, WATCHES_TABLE, inspect_watch_counts
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
+from layered_memory.study_transaction import PAIR_TABLE, PairMismatch, check_pair, generation
 
 
 DEFAULT_WAL_WARN_BYTES = 32 * 1024 * 1024
@@ -277,6 +278,7 @@ def _empty_report(
 
 def _inspect_study_sidecar(
     db_path: Path,
+    primary: sqlite3.Connection,
     checks: list[CheckResult],
     files: dict[str, Any],
 ) -> dict[str, Any]:
@@ -302,10 +304,12 @@ def _inspect_study_sidecar(
             shm=orphan_shm,
         ))
     elif not sidecar.is_file():
+        paired = PAIR_TABLE in _table_names(primary)
         checks.append(_check(
             "study.sidecar",
-            "ok",
-            "StudyLedger sidecar is absent",
+            "warn" if paired else "ok",
+            "Paired StudyLedger file absent at default path. Check the configured sidecar."
+            if paired else "StudyLedger sidecar is absent",
             present=False,
         ))
         return info
@@ -332,7 +336,28 @@ def _inspect_study_sidecar(
         indexes = _index_names(study_db)
         missing_tables = sorted(EXPECTED_STUDY_TABLES - tables)
         missing_indexes = sorted(EXPECTED_STUDY_INDEXES - indexes)
-        extra_tables = sorted(tables - EXPECTED_STUDY_TABLES)
+        extra_tables = sorted(tables - EXPECTED_STUDY_TABLES - {PAIR_TABLE})
+        # The handles are read-only and in autocommit mode. A concurrent
+        # writer may commit between reads, so retry before reporting a split.
+        for attempt in range(3):
+            try:
+                marker = generation(primary)
+                check_pair(marker, generation(study_db))
+            except (PairMismatch, sqlite3.Error):
+                if attempt < 2:
+                    time.sleep(0.02)
+                    continue
+                checks.append(_check(
+                    "study.pair", "error",
+                    "Unexpected StudyLedger commit markers. Check the pair or restore a verified backup.",
+                ))
+            else:
+                checks.append(_check(
+                    "study.pair", "ok",
+                    "StudyLedger commit markers match" if marker else "No paired commit recorded yet",
+                    tracked=marker is not None,
+                ))
+            break
         info["tables"] = sorted(tables)
         info["missing_tables"] = missing_tables
         info["missing_indexes"] = missing_indexes
@@ -625,7 +650,7 @@ def run_doctor(
             missing_tables = sorted(EXPECTED_TABLES - tables)
             missing_indexes = sorted(EXPECTED_INDEXES - indexes)
             extra_tables = sorted(
-                tables - EXPECTED_TABLES - {GRAPH_TABLE, AUDIT_TABLE, PROPOSALS_TABLE, WATCHES_TABLE}
+                tables - EXPECTED_TABLES - {GRAPH_TABLE, AUDIT_TABLE, PROPOSALS_TABLE, WATCHES_TABLE, PAIR_TABLE}
             )
             extra_indexes = sorted(
                 name for name in (
@@ -1024,7 +1049,7 @@ def run_doctor(
                     f"audit chain verification failed: {type(exc).__name__}",
                 ))
 
-        _inspect_study_sidecar(path, checks, files)
+        _inspect_study_sidecar(path, db, checks, files)
     except sqlite3.Error as exc:
         checks.append(_check(
             "doctor.runtime",

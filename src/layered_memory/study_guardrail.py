@@ -1,9 +1,9 @@
 """StudyLedger pedagogical guardrail, dual-column correction, and errata module.
 
-Built strictly on top of MemoryService's public APIs without modifying service.py
-or MemoryService's Schema v4 SQLite schema. All StudyLedger study-workflow
-metadata (raw capture index, correction logs, 1d/3d/7d recall review schedule,
-and recall attempts) lives in a separate sidecar SQLite database.
+StudyLedger stores its capture index, corrections, 1d/3d/7d review schedule,
+and recall attempts in a separate SQLite sidecar. Paired operations attach
+the sidecar to a MemoryService transaction and maintain matching commit
+markers in both databases.
 
 Design grounding (documented in the Plan B StudyLedger proposal):
 - Roediger & Karpicke (2006): active retrieval practice before pinning permanent.
@@ -21,9 +21,10 @@ import math
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, nullcontext
+from copy import copy
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 
 from layered_memory.batch import _audit_connect
 from layered_memory.service import DAY, Access, Detail, Draft, MemoryService
@@ -33,6 +34,7 @@ from layered_memory.study_glossary import (
     _fallback_concepts_from_summary,
     default_sidecar_path,
 )
+from layered_memory.study_transaction import PairMismatch, generation, paired_reader, paired_transaction
 
 
 REVIEW_INTERVAL_DAYS: tuple[int, ...] = (1, 3, 7)
@@ -270,6 +272,12 @@ class StudyLedgerService:
         self.sidecar_path = Path(sidecar_path) if sidecar_path is not None else default_sidecar_path(memory_service.path)
         if self.sidecar_path.exists() and self.sidecar_path.samefile(memory_service.path):
             raise ValueError("StudyLedger needs a separate sidecar database")
+        if not self.sidecar_path.exists():
+            # A missing file after a paired commit must not silently become
+            # a new empty ledger, e.g. after restoring a primary-only snapshot.
+            with self.svc._transaction() as primary:
+                if generation(primary) is not None and not self.sidecar_path.exists():
+                    raise PairMismatch("Paired StudyLedger file missing. Restore both files or check the path.")
         self.sidecar_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
         self.glossary = StudyGlossary(self.sidecar_path)
@@ -281,14 +289,24 @@ class StudyLedgerService:
         return conn
 
     def _init_db(self) -> None:
+        def pending_migrations(db: sqlite3.Connection) -> tuple[bool, bool]:
+            attempts = {r[1] for r in db.execute("PRAGMA table_info(review_attempts)")}
+            cards = {r[1] for r in db.execute("PRAGMA table_info(study_cards)")}
+            return "memory_version" not in attempts, "concepts_auto" not in cards
+
         conn = self._connect()
         try:
             conn.executescript(_STUDY_SCHEMA)
+            # An outer service transaction may already own the sidecar write
+            # lock. Only take it for an actual migration, then check again.
+            if not any(pending_migrations(conn)):
+                return
             conn.execute("BEGIN IMMEDIATE")
-            if "memory_version" not in {r[1] for r in conn.execute("PRAGMA table_info(review_attempts)")}:
+            upgrade_attempts, upgrade_cards = pending_migrations(conn)
+            if upgrade_attempts:
                 # Historical attempts still count, but are not proof for any particular version.
                 conn.execute("ALTER TABLE review_attempts ADD COLUMN memory_version INTEGER")
-            if "concepts_auto" not in {r[1] for r in conn.execute("PRAGMA table_info(study_cards)")}:
+            if upgrade_cards:
                 conn.execute("ALTER TABLE study_cards ADD COLUMN concepts_auto INTEGER NOT NULL DEFAULT 1")
                 self._infer_legacy_concepts(conn)
             conn.commit()
@@ -322,64 +340,45 @@ class StudyLedgerService:
                         (json.dumps(_fallback_concepts_from_summary(current), ensure_ascii=False), mid),
                     )
 
-    @contextmanager
-    def _review_transaction(self) -> Iterator[sqlite3.Connection]:
-        """Serialize card corrections and read-modify-write updates to the review schedule."""
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+    @staticmethod
+    def _read_memory_row(db: sqlite3.Connection, owner: str, memory_id: str) -> sqlite3.Row | None:
+        return db.execute(
+            "SELECT * FROM main.memories WHERE owner = ? AND id = ?",
+            (owner, memory_id),
+        ).fetchone()
 
-    def _read_memory_row(self, owner: str, memory_id: str) -> sqlite3.Row | None:
-        db = _audit_connect(self.svc.path)
-        try:
-            row = db.execute(
-                "SELECT * FROM memories WHERE owner = ? AND id = ?",
-                (owner, memory_id),
-            ).fetchone()
-            return row
-        finally:
-            db.close()
-
-    def _read_memory_rows(self, owner: str, memory_ids: Iterable[str]) -> dict[str, sqlite3.Row]:
+    def _read_memory_rows(
+        self, owner: str, memory_ids: Iterable[str], *, conn: sqlite3.Connection | None = None
+    ) -> dict[str, sqlite3.Row]:
         ids = list(dict.fromkeys(str(m) for m in memory_ids if m))
         if not ids:
             return {}
         out: dict[str, sqlite3.Row] = {}
-        db = _audit_connect(self.svc.path)
-        try:
+        with (nullcontext(conn) if conn is not None else closing(_audit_connect(self.svc.path))) as db:
             for start in range(0, len(ids), 500):
                 chunk = ids[start : start + 500]
                 placeholders = ",".join("?" for _ in chunk)
                 rows = db.execute(
-                    f"SELECT * FROM memories WHERE owner = ? AND id IN ({placeholders})",
+                    f"SELECT * FROM main.memories WHERE owner = ? AND id IN ({placeholders})",
                     (owner, *chunk),
                 ).fetchall()
                 for row in rows:
                     out[str(row["id"])] = row
-            return out
-        finally:
-            db.close()
+        return out
 
-    def _read_field_meta(self, owner: str, memory_id: str, key: str) -> tuple[str | None, str | None]:
-        db = _audit_connect(self.svc.path)
-        try:
-            row = db.execute(
-                """SELECT f.value, f.permission FROM fields f
-                   JOIN memories m ON m.id = f.memory_id
-                   WHERE m.owner = ? AND f.memory_id = ? AND f.key = ? AND f.deleted IS NULL""",
-                (owner, memory_id, key),
-            ).fetchone()
-            if row is None:
-                return None, None
-            val = str(row["value"]) if row["value"] is not None else None
-            perm = str(row["permission"]) if row["permission"] is not None else None
-            return val, perm
-        finally:
-            db.close()
+    @staticmethod
+    def _read_field_meta(
+        db: sqlite3.Connection, owner: str, memory_id: str, key: str
+    ) -> tuple[str | None, str | None]:
+        row = db.execute(
+            """SELECT f.value, f.permission FROM main.fields f
+               JOIN main.memories m ON m.id = f.memory_id
+               WHERE m.owner = ? AND f.memory_id = ? AND f.key = ? AND f.deleted IS NULL""",
+            (owner, memory_id, key),
+        ).fetchone()
+        if row is None:
+            return None, None
+        return row["value"], row["permission"]
 
     def get_preferences(self, owner: str) -> dict[str, Any]:
         """Return persisted non-sensitive UI/study preferences merged onto defaults."""
@@ -527,16 +526,6 @@ class StudyLedgerService:
         is_demo: bool = False,
     ) -> dict[str, Any]:
         """Record raw OCR/ASR observation point + draft consolidated study card."""
-        canonical_key = str(canonical_key).strip()
-        question = str(question).strip()
-        summary = str(summary).strip()
-        source_key = str(source_key).strip()
-        if not canonical_key:
-            raise ValueError("canonical_key must not be empty")
-        if not question:
-            raise ValueError("question must not be empty")
-        if not summary:
-            raise ValueError("summary must not be empty")
         eff_now = float(now if now is not None else time.time())
         detail_list = list(details)
         has_reflection = bool(reflection and reflection.strip())
@@ -555,85 +544,139 @@ class StudyLedgerService:
                 )
             )
 
-        supplied = _clean_concepts(key_concepts)
-        with self.svc.atomic() as tx:
-            point_id = tx.record_point(
-                access,
-                question,
-                raw_transcript,
+        with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
+            return self._capture_note(
+                tx, conn, access,
+                question=question,
+                raw_transcript=raw_transcript,
                 source_key=source_key,
-                now=eff_now,
-            )
-            scope = "project" if access.project else "user"
-            draft = Draft(
                 summary=summary,
-                fact_key=canonical_key,
-                scope=scope,
-                kind="fact",
                 canonical_key=canonical_key,
+                source_type=source_type,
+                source_ref=source_ref,
+                key_concepts=key_concepts,
+                details=detail_list,
+                has_reflection=has_reflection,
+                observed_at=observed_at,
                 expires_at=expires_at,
-                details=tuple(detail_list),
-                observed_at=observed_at if observed_at is not None else eff_now,
+                now=eff_now,
+                is_demo=is_demo,
             )
-            adm = tx.consolidate(access, point_id, draft, admission_score=1.0, now=eff_now)
-            if adm.memory_id is None or adm.version is None:
-                raise RuntimeError(f"Consolidation rejected note: status={adm.status}")
+
+    @staticmethod
+    def _capture_note(
+        tx: MemoryService,
+        conn: sqlite3.Connection,
+        access: Access,
+        *,
+        question: str,
+        raw_transcript: str,
+        source_key: str,
+        summary: str,
+        canonical_key: str,
+        source_type: str,
+        source_ref: str,
+        key_concepts: Iterable[str],
+        details: Iterable[Detail],
+        observed_at: float | None,
+        now: float,
+        is_demo: bool,
+        has_reflection: bool = False,
+        expires_at: float | None = None,
+    ) -> dict[str, Any]:
+        canonical_key = str(canonical_key).strip()
+        question = str(question).strip()
+        summary = str(summary).strip()
+        source_key = str(source_key).strip()
+        if not canonical_key:
+            raise ValueError("canonical_key must not be empty")
+        if not question:
+            raise ValueError("question must not be empty")
+        if not summary:
+            raise ValueError("summary must not be empty")
+        supplied = _clean_concepts(key_concepts)
+        point_id = tx.record_point(
+            access,
+            question,
+            raw_transcript,
+            source_key=source_key,
+            now=now,
+        )
+        scope = "project" if access.project else "user"
+        draft = Draft(
+            summary=summary,
+            fact_key=canonical_key,
+            scope=scope,
+            kind="fact",
+            canonical_key=canonical_key,
+            expires_at=expires_at,
+            details=tuple(details),
+            observed_at=observed_at if observed_at is not None else now,
+        )
+        adm = tx.consolidate(access, point_id, draft, admission_score=1.0, now=now)
+        if adm.memory_id is None or adm.version is None:
+            raise RuntimeError(f"Consolidation rejected note: status={adm.status}")
 
         concepts = supplied or _fallback_concepts_from_summary(summary)
         cid = _course_key(access.project)
-        next_due = eff_now + REVIEW_INTERVAL_DAYS[0] * DAY
+        next_due = now + REVIEW_INTERVAL_DAYS[0] * DAY
         deduplicated = False
-        conn = self._connect()
-        try:
-            existing = conn.execute(
-                "SELECT memory_id FROM study_cards WHERE owner = ? AND memory_id = ?",
-                (access.owner, adm.memory_id),
-            ).fetchone()
-            if existing is not None:
-                deduplicated = True
-                conn.execute(
-                    "UPDATE study_cards SET updated_at = ? WHERE owner = ? AND memory_id = ?",
-                    (eff_now, access.owner, adm.memory_id),
-                )
-            else:
-                conn.execute(
-                    """INSERT INTO study_cards (
-                           memory_id, owner, session, project, course_id, lecture_id,
-                           canonical_key, point_id, source_key, source_type, source_ref,
-                           raw_question, raw_answer, key_concepts_json, concepts_auto,
-                           has_sensitive_reflection, is_demo, created_at, updated_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        adm.memory_id,
-                        access.owner,
-                        access.session,
-                        access.project,
-                        cid,
-                        access.session,
-                        canonical_key,
-                        point_id,
-                        source_key,
-                        source_type,
-                        source_ref,
-                        question,
-                        raw_transcript,
-                        json.dumps(concepts, ensure_ascii=False),
-                        int(not supplied),
-                        1 if has_reflection else 0,
-                        1 if is_demo else 0,
-                        eff_now,
-                        eff_now,
-                    ),
-                )
+        existing = conn.execute(
+            "SELECT memory_id FROM study.study_cards WHERE owner = ? AND memory_id = ?",
+            (access.owner, adm.memory_id),
+        ).fetchone()
+        if existing is not None:
+            deduplicated = True
             conn.execute(
-                """INSERT OR IGNORE INTO review_schedule (
-                       memory_id, owner, course_id, stage_index, next_review_at
-                   ) VALUES (?, ?, ?, 0, ?)""",
-                (adm.memory_id, access.owner, cid, next_due),
+                "UPDATE study.study_cards SET updated_at = ? WHERE owner = ? AND memory_id = ?",
+                (now, access.owner, adm.memory_id),
             )
-            conn.commit()
-        finally:
-            conn.close()
+        else:
+            conn.execute(
+                """INSERT INTO study.study_cards (
+                       memory_id, owner, session, project, course_id, lecture_id,
+                       canonical_key, point_id, source_key, source_type, source_ref,
+                       raw_question, raw_answer, key_concepts_json, concepts_auto,
+                       has_sensitive_reflection, is_demo, created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    adm.memory_id,
+                    access.owner,
+                    access.session,
+                    access.project,
+                    cid,
+                    access.session,
+                    canonical_key,
+                    point_id,
+                    source_key,
+                    source_type,
+                    source_ref,
+                    question,
+                    raw_transcript,
+                    json.dumps(concepts, ensure_ascii=False),
+                    int(not supplied),
+                    1 if has_reflection else 0,
+                    1 if is_demo else 0,
+                    now,
+                    now,
+                ),
+            )
+        conn.execute(
+            """INSERT INTO study.review_schedule (
+                   memory_id, owner, course_id, stage_index, next_review_at
+               ) VALUES (?, ?, ?, 0, ?) ON CONFLICT(memory_id) DO NOTHING""",
+            (adm.memory_id, access.owner, cid, next_due),
+        )
+        # Triggers can silently skip inserts. A retry may reuse an existing
+        # schedule only if both rows belong to this memory, owner and course.
+        pair = conn.execute(
+            """SELECT r.next_review_at FROM study.study_cards c
+               JOIN study.review_schedule r USING (memory_id, owner, course_id)
+               WHERE c.memory_id = ? AND c.owner = ? AND c.course_id = ?""",
+            (adm.memory_id, access.owner, cid),
+        ).fetchone()
+        if pair is None:
+            raise sqlite3.IntegrityError("missing or mismatched study card and schedule")
 
         return {
             "memory_id": adm.memory_id,
@@ -646,7 +689,7 @@ class StudyLedgerService:
             "canonical_key": canonical_key,
             "key_concepts": concepts,
             "has_sensitive_reflection": has_reflection,
-            "next_review_at": next_due,
+            "next_review_at": float(pair["next_review_at"]),
             "is_demo": is_demo,
         }
 
@@ -672,8 +715,8 @@ class StudyLedgerService:
         if supplied is not None and new_summary is None:
             raise ValueError("key_concepts requires a summary correction")
         eff_now = float(now if now is not None else time.time())
-        with self._review_transaction() as conn, self.svc.atomic() as tx:
-            before_mem = self._read_memory_row(access.owner, memory_id)
+        with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
+            before_mem = self._read_memory_row(conn, access.owner, memory_id)
             if before_mem is None:
                 return {"updated": False, "memory_id": memory_id, "version": None, "reason": "memory_not_found"}
 
@@ -720,7 +763,7 @@ class StudyLedgerService:
             partial_error: str | None = None
             if detail_updates:
                 for key, value in detail_updates.items():
-                    old_raw, field_perm = self._read_field_meta(access.owner, memory_id, str(key))
+                    old_raw, field_perm = self._read_field_meta(conn, access.owner, memory_id, str(key))
                     old_val = old_raw or ""
                     new_v = tx.correct_detail(
                         access,
@@ -753,7 +796,7 @@ class StudyLedgerService:
 
             for entry in logs_to_write:
                 conn.execute(
-                    """INSERT INTO correction_logs (
+                    """INSERT INTO study.correction_logs (
                            owner, memory_id, old_version, new_version, field_name,
                            old_value, new_value, reason, observed_preserved, created_at
                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -763,7 +806,7 @@ class StudyLedgerService:
                 # SQL defaults make imported bundle and relay cards automatic too.
                 concepts = supplied or _fallback_concepts_from_summary(new_summary.strip())
                 conn.execute(
-                    """UPDATE study_cards SET key_concepts_json = ?, concepts_auto = ?
+                    """UPDATE study.study_cards SET key_concepts_json = ?, concepts_auto = ?
                        WHERE owner = ? AND memory_id = ? AND text_erased = 0
                          AND (concepts_auto = 1 OR ?)""",
                     (json.dumps(concepts, ensure_ascii=False), int(not supplied),
@@ -771,17 +814,17 @@ class StudyLedgerService:
                 )
             if updated_any:
                 conn.execute(
-                    "UPDATE study_cards SET updated_at = ? WHERE owner = ? AND memory_id = ?",
+                    "UPDATE study.study_cards SET updated_at = ? WHERE owner = ? AND memory_id = ?",
                     (eff_now, access.owner, memory_id),
                 )
                 conn.execute(
-                    """UPDATE review_schedule SET stage_index = 0, mastered = 0, next_review_at = ?,
+                    """UPDATE study.review_schedule SET stage_index = 0, mastered = 0, next_review_at = ?,
                               last_attempt_at = NULL, last_passed = NULL, last_score = NULL
                        WHERE owner = ? AND memory_id = ?""",
                     (eff_now + REVIEW_INTERVAL_DAYS[0] * DAY, access.owner, memory_id),
                 )
 
-        after_mem = self._read_memory_row(access.owner, memory_id)
+            after_mem = self._read_memory_row(conn, access.owner, memory_id)
         result_dict: dict[str, Any] = {
             "updated": updated_any,
             "memory_id": memory_id,
@@ -818,61 +861,58 @@ class StudyLedgerService:
         eff_verified = float(verified_at if verified_at is not None else eff_now)
         cid = _course_key(access.project)
 
-        conn = self._connect()
-        try:
+        with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
             prev_rows = conn.execute(
-                """SELECT * FROM study_cards
+                """SELECT * FROM study.study_cards
                    WHERE owner = ? AND course_id = ? AND canonical_key = ? AND forgotten = 0
                    ORDER BY created_at DESC""",
                 (access.owner, cid, canonical_key),
             ).fetchall()
-        finally:
-            conn.close()
 
-        mem_map = self._read_memory_rows(access.owner, (str(pr["memory_id"]) for pr in prev_rows))
-        previous_cards: list[dict[str, Any]] = []
-        for pr in prev_rows:
-            mr = mem_map.get(str(pr["memory_id"]))
-            previous_cards.append(self._build_card_dict(pr, mem_row=mr))
+            mem_map = self._read_memory_rows(access.owner, (str(pr["memory_id"]) for pr in prev_rows), conn=conn)
+            previous_cards: list[dict[str, Any]] = []
+            for pr in prev_rows:
+                mr = mem_map.get(str(pr["memory_id"]))
+                previous_cards.append(self._build_card_dict(pr, mem_row=mr))
 
-        errata_card = self.capture_note(
-            access,
-            question=question,
-            raw_transcript=raw_errata_text,
-            source_key=source_key,
-            summary=new_summary,
-            canonical_key=canonical_key,
-            source_type="errata",
-            source_ref=source_ref,
-            key_concepts=key_concepts,
-            details=details,
-            observed_at=eff_verified,
-            now=eff_now,
-            is_demo=is_demo,
-        )
-        attest_error: str | None = None
-        try:
-            attested = bool(
-                self.svc.attest(
-                    access,
-                    errata_card["memory_id"],
-                    errata_card["version"],
-                    evidence_key=evidence_key,
-                    observed_at=eff_verified,
-                    now=eff_now,
-                )
+            errata_card = self._capture_note(
+                tx, conn, access,
+                question=question,
+                raw_transcript=raw_errata_text,
+                source_key=source_key,
+                summary=new_summary,
+                canonical_key=canonical_key,
+                source_type="errata",
+                source_ref=source_ref,
+                key_concepts=key_concepts,
+                details=details,
+                observed_at=eff_verified,
+                now=eff_now,
+                is_demo=is_demo,
             )
-        except PermissionError as exc:
-            attested = False
-            attest_error = str(exc)
+            attest_error: str | None = None
+            try:
+                attested = bool(
+                    tx.attest(
+                        access,
+                        errata_card["memory_id"],
+                        errata_card["version"],
+                        evidence_key=evidence_key,
+                        observed_at=eff_verified,
+                        now=eff_now,
+                    )
+                )
+            except PermissionError as exc:
+                attested = False
+                attest_error = str(exc)
 
-        group_ids = {errata_card["memory_id"]} | {c["memory_id"] for c in previous_cards}
-        search_res = self.svc.search(access, new_summary, limit=20, now=eff_now)
-        active_winner_id: str | None = None
-        for hit in search_res.hits:
-            if hit.memory_id in group_ids:
-                active_winner_id = hit.memory_id
-                break
+            group_ids = {errata_card["memory_id"]} | {c["memory_id"] for c in previous_cards}
+            search_res = tx.search(access, new_summary, limit=20, now=eff_now)
+            active_winner_id: str | None = None
+            for hit in search_res.hits:
+                if hit.memory_id in group_ids:
+                    active_winner_id = hit.memory_id
+                    break
 
         return {
             "errata_card": errata_card,
@@ -894,22 +934,23 @@ class StudyLedgerService:
     ) -> dict[str, Any] | None:
         """Return a spoiler-free pedagogical guardrail prompt (never leaks full summary)."""
         eff_now = float(now if now is not None else time.time())
-        live = self.svc.get_memory(access, memory_id, now=eff_now)
-        if live is None:
-            return None
-
-        conn = self._connect()
-        try:
+        with paired_reader(self.svc, self.sidecar_path) as conn:
+            # Reuse MemoryService's visibility checks against this snapshot
+            # without rebinding the shared service or opening a new reader.
+            reader = copy(self.svc)
+            reader._bound_db = conn
+            reader._read_only = True
+            live = reader.get_memory(access, memory_id, now=eff_now)
+            if live is None:
+                return None
             card_row = conn.execute(
-                "SELECT * FROM study_cards WHERE owner = ? AND memory_id = ?",
+                "SELECT * FROM study.study_cards WHERE owner = ? AND memory_id = ?",
                 (access.owner, memory_id),
             ).fetchone()
             sched_row = conn.execute(
-                "SELECT * FROM review_schedule WHERE owner = ? AND memory_id = ?",
+                "SELECT * FROM study.review_schedule WHERE owner = ? AND memory_id = ?",
                 (access.owner, memory_id),
             ).fetchone()
-        finally:
-            conn.close()
 
         if card_row is None:
             return None
@@ -964,19 +1005,19 @@ class StudyLedgerService:
         if not math.isfinite(thr) or thr < 0.0 or thr > 1.0:
             raise ValueError(f"pass_threshold must be within [0.0, 1.0]; got {pass_threshold!r}")
         eff_now = float(now if now is not None else time.time())
-        with self._review_transaction() as conn:
-            live = self.svc.get_memory(access, memory_id, now=eff_now)
+        with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
+            live = tx.get_memory(access, memory_id, now=eff_now)
             if live is None:
                 raise ValueError(f"Memory {memory_id!r} is not live for this access")
 
             if version is not None and (isinstance(version, bool) or version != live.version):
                 raise ValueError("Quiz version changed. Restart the quiz before submitting.")
             card_row = conn.execute(
-                "SELECT * FROM study_cards WHERE owner = ? AND memory_id = ?",
+                "SELECT * FROM study.study_cards WHERE owner = ? AND memory_id = ?",
                 (access.owner, memory_id),
             ).fetchone()
             sched_row = conn.execute(
-                "SELECT * FROM review_schedule WHERE owner = ? AND memory_id = ?",
+                "SELECT * FROM study.review_schedule WHERE owner = ? AND memory_id = ?",
                 (access.owner, memory_id),
             ).fetchone()
 
@@ -1013,7 +1054,7 @@ class StudyLedgerService:
                 next_review_at = eff_now + REVIEW_INTERVAL_DAYS[0] * DAY
 
             conn.execute(
-                """INSERT INTO review_attempts (
+                """INSERT INTO study.review_attempts (
                        owner, memory_id, memory_version, response_text, score, passed,
                        matched_concepts_json, missing_concepts_json, grader, created_at
                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
@@ -1031,7 +1072,7 @@ class StudyLedgerService:
                 ),
             )
             conn.execute(
-                """INSERT INTO review_schedule (
+                """INSERT INTO study.review_schedule (
                        memory_id, owner, course_id, stage_index, next_review_at,
                        last_attempt_at, last_passed, last_score, mastered, attempt_count, pass_count
                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1059,25 +1100,25 @@ class StudyLedgerService:
                 ),
             )
 
-        confirmed = False
-        new_version = live.version
-        blocked_reason: str | None = None
-        if auto_confirm:
-            if passed:
-                v = self.svc.confirm_memory(
-                    access,
-                    memory_id,
-                    live.version,
-                    include_summary=True,
-                    now=eff_now,
-                )
-                if v is not None:
-                    confirmed = True
-                    new_version = int(v)
+            confirmed = False
+            new_version = live.version
+            blocked_reason: str | None = None
+            if auto_confirm:
+                if passed:
+                    v = tx.confirm_memory(
+                        access,
+                        memory_id,
+                        live.version,
+                        include_summary=True,
+                        now=eff_now,
+                    )
+                    if v is not None:
+                        confirmed = True
+                        new_version = int(v)
+                    else:
+                        blocked_reason = "confirm_rejected_by_service"
                 else:
-                    blocked_reason = "confirm_rejected_by_service"
-            else:
-                blocked_reason = "recall_check_not_passed"
+                    blocked_reason = "recall_check_not_passed"
 
         return {
             "memory_id": memory_id,
@@ -1114,34 +1155,31 @@ class StudyLedgerService:
     ) -> dict[str, Any]:
         """Confirm a memory as permanent only after a passing recall check (unless forced)."""
         eff_now = float(now if now is not None else time.time())
-        conn = self._connect()
-        try:
+        with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
             passed_row = conn.execute(
-                """SELECT id FROM review_attempts
+                """SELECT id FROM study.review_attempts
                    WHERE owner = ? AND memory_id = ? AND memory_version = ? AND passed = 1
                    LIMIT 1""",
                 (access.owner, memory_id, int(version)),
             ).fetchone()
-        finally:
-            conn.close()
 
-        has_passed = passed_row is not None
-        if not has_passed and not force_unverified:
-            return {
-                "confirmed": False,
-                "memory_id": memory_id,
-                "version": None,
-                "recall_verified": False,
-                "confirm_blocked_reason": "recall_check_not_passed",
-            }
-        new_v = self.svc.confirm_memory(
-            access,
-            memory_id,
-            int(version),
-            include_summary=True,
-            field_keys=tuple(field_keys),
-            now=eff_now,
-        )
+            has_passed = passed_row is not None
+            if not has_passed and not force_unverified:
+                return {
+                    "confirmed": False,
+                    "memory_id": memory_id,
+                    "version": None,
+                    "recall_verified": False,
+                    "confirm_blocked_reason": "recall_check_not_passed",
+                }
+            new_v = tx.confirm_memory(
+                access,
+                memory_id,
+                int(version),
+                include_summary=True,
+                field_keys=tuple(field_keys),
+                now=eff_now,
+            )
         return {
             "confirmed": new_v is not None,
             "memory_id": memory_id,
@@ -1214,65 +1252,67 @@ class StudyLedgerService:
     ) -> list[dict[str, Any]]:
         """Read-only forecast against MemoryService's 30/45/60/75/90d decay ladder."""
         eff_now = float(now if now is not None else time.time())
-        db = _audit_connect(self.svc.path)
-        try:
-            if access.project:
-                rows = db.execute(
-                    """SELECT * FROM memories
-                       WHERE owner = ? AND forgotten = 0
-                         AND ((scope = 'project' AND scope_ref = ?) OR scope = 'user')
-                       ORDER BY started ASC, id ASC""",
-                    (access.owner, access.project),
-                ).fetchall()
-            else:
-                rows = db.execute(
-                    """SELECT * FROM memories
-                       WHERE owner = ? AND forgotten = 0 AND scope = 'user'
-                       ORDER BY started ASC, id ASC""",
-                    (access.owner,),
-                ).fetchall()
-            mids = [str(r["id"]) for r in rows]
-            non_perm_counts: dict[str, int] = {}
-            for start in range(0, len(mids), 500):
-                chunk = mids[start : start + 500]
-                placeholders = ",".join("?" for _ in chunk)
-                for f_row in db.execute(
-                    f"""SELECT memory_id, COUNT(*) AS cnt FROM fields
-                        WHERE memory_id IN ({placeholders}) AND deleted IS NULL AND permanent = 0
-                        GROUP BY memory_id""",
-                    chunk,
-                ).fetchall():
-                    non_perm_counts[str(f_row["memory_id"])] = int(f_row["cnt"])
-            out: list[dict[str, Any]] = []
-            for r in rows:
-                mid = str(r["id"])
-                started = float(r["started"])
-                age_days = max(0.0, (eff_now - started) / DAY)
-                next_m: int | None = None
-                for mark in DECAY_MILESTONE_DAYS:
-                    if age_days < mark:
-                        next_m = mark
-                        break
-                non_perm_fields = non_perm_counts.get(mid, 0)
-                perm = bool(r["permanent"])
-                summary_live = bool(r["summary"])
-                status = "permanent_pinned" if perm else ("summary_cleared" if not summary_live else "aging")
-                out.append({
-                    "memory_id": mid,
-                    "scope": str(r["scope"]),
-                    "canonical_key": str(r["canonical_key"] or r["fact_key"] or ""),
-                    "summary_preview": (str(r["summary"])[:48] if r["summary"] else None),
-                    "age_days": round(age_days, 1),
-                    "next_milestone_day": next_m,
-                    "days_until_next": round(next_m - age_days, 1) if next_m is not None else None,
-                    "non_permanent_fields": non_perm_fields,
-                    "permanent": perm,
-                    "status": status,
-                    "forecast_only": True,
-                })
-            return out
-        finally:
-            db.close()
+        with closing(_audit_connect(self.svc.path)) as db:
+            db.execute("BEGIN")
+            return self._forecast_decay(db, access, eff_now)
+
+    @staticmethod
+    def _forecast_decay(db: sqlite3.Connection, access: Access, eff_now: float) -> list[dict[str, Any]]:
+        if access.project:
+            rows = db.execute(
+                """SELECT * FROM main.memories
+                   WHERE owner = ? AND forgotten = 0
+                     AND ((scope = 'project' AND scope_ref = ?) OR scope = 'user')
+                   ORDER BY started ASC, id ASC""",
+                (access.owner, access.project),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT * FROM main.memories
+                   WHERE owner = ? AND forgotten = 0 AND scope = 'user'
+                   ORDER BY started ASC, id ASC""",
+                (access.owner,),
+            ).fetchall()
+        mids = [str(r["id"]) for r in rows]
+        non_perm_counts: dict[str, int] = {}
+        for start in range(0, len(mids), 500):
+            chunk = mids[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            for f_row in db.execute(
+                f"""SELECT memory_id, COUNT(*) AS cnt FROM main.fields
+                    WHERE memory_id IN ({placeholders}) AND deleted IS NULL AND permanent = 0
+                    GROUP BY memory_id""",
+                chunk,
+            ).fetchall():
+                non_perm_counts[str(f_row["memory_id"])] = int(f_row["cnt"])
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            mid = str(r["id"])
+            started = float(r["started"])
+            age_days = max(0.0, (eff_now - started) / DAY)
+            next_m: int | None = None
+            for mark in DECAY_MILESTONE_DAYS:
+                if age_days < mark:
+                    next_m = mark
+                    break
+            non_perm_fields = non_perm_counts.get(mid, 0)
+            perm = bool(r["permanent"])
+            summary_live = bool(r["summary"])
+            status = "permanent_pinned" if perm else ("summary_cleared" if not summary_live else "aging")
+            out.append({
+                "memory_id": mid,
+                "scope": str(r["scope"]),
+                "canonical_key": str(r["canonical_key"] or r["fact_key"] or ""),
+                "summary_preview": (str(r["summary"])[:48] if r["summary"] else None),
+                "age_days": round(age_days, 1),
+                "next_milestone_day": next_m,
+                "days_until_next": round(next_m - age_days, 1) if next_m is not None else None,
+                "non_permanent_fields": non_perm_fields,
+                "permanent": perm,
+                "status": status,
+                "forecast_only": True,
+            })
+        return out
 
     def forget_note(
         self,
@@ -1284,20 +1324,19 @@ class StudyLedgerService:
     ) -> dict[str, Any]:
         """Forget a study note via MemoryService and scrub sidecar text on erase_text=True."""
         eff_now = float(now if now is not None else time.time())
-        ok = self.svc.forget_memory(access, memory_id, now=eff_now, erase_text=erase_text)
-        if not ok:
-            return {
-                "forgotten": False,
-                "memory_id": memory_id,
-                "erase_text": erase_text,
-                "sidecar_erased": False,
-            }
+        with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
+            ok = tx.forget_memory(access, memory_id, now=eff_now, erase_text=erase_text)
+            if not ok:
+                return {
+                    "forgotten": False,
+                    "memory_id": memory_id,
+                    "erase_text": erase_text,
+                    "sidecar_erased": False,
+                }
 
-        conn = self._connect()
-        try:
             if erase_text:
                 conn.execute(
-                    """UPDATE study_cards
+                    """UPDATE study.study_cards
                        SET forgotten = 1, text_erased = 1,
                            raw_question = '', raw_answer = '',
                            key_concepts_json = '[]', source_ref = '',
@@ -1306,13 +1345,13 @@ class StudyLedgerService:
                     (eff_now, access.owner, memory_id),
                 )
                 conn.execute(
-                    """UPDATE correction_logs
+                    """UPDATE study.correction_logs
                        SET old_value = '', new_value = '', reason = ''
                        WHERE owner = ? AND memory_id = ?""",
                     (access.owner, memory_id),
                 )
                 conn.execute(
-                    """UPDATE review_attempts
+                    """UPDATE study.review_attempts
                        SET response_text = '',
                            matched_concepts_json = '[]',
                            missing_concepts_json = '[]'
@@ -1321,14 +1360,11 @@ class StudyLedgerService:
                 )
             else:
                 conn.execute(
-                    """UPDATE study_cards
+                    """UPDATE study.study_cards
                        SET forgotten = 1, updated_at = ?
                        WHERE owner = ? AND memory_id = ?""",
                     (eff_now, access.owner, memory_id),
                 )
-            conn.commit()
-        finally:
-            conn.close()
 
         return {
             "forgotten": True,
@@ -1346,36 +1382,35 @@ class StudyLedgerService:
         """Strictly read-only workspace snapshot for the StudyLedger frontend."""
         eff_now = float(now if now is not None else time.time())
         cid = _course_key(access.project)
-        conn = self._connect()
-        try:
+        with paired_reader(self.svc, self.sidecar_path) as conn:
             course_rows = conn.execute(
-                """SELECT DISTINCT course_id FROM study_cards
+                """SELECT DISTINCT course_id FROM study.study_cards
                    WHERE owner = ?
                    ORDER BY course_id""",
                 (access.owner,),
             ).fetchall()
             card_rows = conn.execute(
-                """SELECT * FROM study_cards
+                """SELECT * FROM study.study_cards
                    WHERE owner = ? AND course_id = ?
                    ORDER BY created_at DESC""",
                 (access.owner, cid),
             ).fetchall()
             sched_rows = conn.execute(
-                "SELECT * FROM review_schedule WHERE owner = ? AND course_id = ?",
+                "SELECT * FROM study.review_schedule WHERE owner = ? AND course_id = ?",
                 (access.owner, cid),
             ).fetchall()
             log_rows = conn.execute(
-                """SELECT c.* FROM correction_logs c
-                   JOIN study_cards s ON s.memory_id = c.memory_id
+                """SELECT c.* FROM study.correction_logs c
+                   JOIN study.study_cards s ON s.memory_id = c.memory_id
                    WHERE c.owner = ? AND s.course_id = ? AND s.text_erased = 0
                    ORDER BY c.id DESC LIMIT 50""",
                 (access.owner, cid),
             ).fetchall()
-        finally:
-            conn.close()
+            mem_map = self._read_memory_rows(access.owner, (str(row["memory_id"]) for row in card_rows), conn=conn)
+            terms = self.glossary._list_terms_on(conn, access.owner, access.project, attached=True)
+            forecasts = self._forecast_decay(conn, access, eff_now)
 
         sched_map = {str(r["memory_id"]): r for r in sched_rows}
-        mem_map = self._read_memory_rows(access.owner, (str(row["memory_id"]) for row in card_rows))
         cards: list[dict[str, Any]] = []
         due_reviews: list[dict[str, Any]] = []
         for row in card_rows:
@@ -1428,7 +1463,7 @@ class StudyLedgerService:
             "cards": cards,
             "due_reviews": due_reviews,
             "correction_logs": logs,
-            "glossary_terms": [e.to_dict() for e in self.glossary.list_terms(access.owner, access.project)],
-            "decay_forecasts": self.forecast_decay(access, now=eff_now),
+            "glossary_terms": [e.to_dict() for e in terms],
+            "decay_forecasts": forecasts,
             "read_only_snapshot": True,
         }

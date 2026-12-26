@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**527 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**561 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -100,6 +100,10 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 8 | `tests/test_staging.py`（受保护记忆暂存/变更提案/批量审阅：新库只读 list/doctor 零建表、幂等去重、密钥金丝雀默认拦截且不回显、create/correct_summary/forget/link 全生命周期、dry-run 零写入、批量审阅、跨 owner/project/session 隔离、非有限 `now` 拒绝、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 10 | `tests/test_federation.py`（只读多库联邦召回/打包：RRF 与 weighted 融合、权重与确定性并列打破、跨源去重 `also_in_sources`、Windows 盘符路径解析、主库与副库只读指纹/缺失副库永不建文件、`strict` 降级与失败、跨 owner/project/session/过期/遗忘/L2 隔离、token 预算打包与 XML 逃逸/来源标注、非有限 `now` 与非法权重拒绝、CLI/Web/MCP 别名白名单/路径不泄露/`--read-only` 与提权拒绝） |
 | 6 | `tests/test_watch.py`（确定性记忆监视列表/保存查询/主动告警：新库只读 list/evaluate/doctor 零建表、五类规则与密钥金丝雀不回显、add/upsert/remove 生命周期与元数据审计、跨 owner/project/session/过期/遗忘/L2 隔离、非有限 `now` 与非法阈值拒绝、CLI/Web/MCP `--read-only` 与提权拒绝） |
+| 7 | `tests/test_backup_pairing.py`（双库备份并发快照、文件错配、旧库升级及诊断） |
+| 10 | `tests/test_encrypted_backup.py`（加密归档、口令、篡改检测与恢复） |
+| 6 | `tests/test_study_import_atomic.py`（全量课程、增量接力与历史记录联合提交） |
+| 11 | `tests/test_study_paired.py`（学迹联合事务、并发读写和故障回滚） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -179,7 +183,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **527 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **561 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

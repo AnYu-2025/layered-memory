@@ -1,7 +1,7 @@
 """Local, whole-database backups for a trusted operator.
 
-The archive contains raw SQLite data for every owner. Checksums detect
-corruption, not authorship. Only restore archives from a trusted source.
+The archive contains raw SQLite data for every owner. Pass a password to
+authenticate and encrypt it. Only restore backups from a trusted source.
 """
 
 # SPDX-License-Identifier: MIT
@@ -9,6 +9,7 @@ corruption, not authorship. Only restore archives from a trusted source.
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import stat
 import sys
 import tempfile
 import time
+import warnings
 import zipfile
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
@@ -25,6 +27,8 @@ from pathlib import Path
 from typing import IO, Any
 
 from layered_memory import APP_ID, SCHEMA, SCHEMA_VERSION, __version__
+from layered_memory.backup_crypto import MAX_PASSWORD_BYTES, archive_reader, archive_writer
+from layered_memory.study_transaction import PAIR_TABLE, PairMismatch, check_pair, generation
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
 
@@ -69,16 +73,30 @@ def _copy_snapshots(sources: dict[str, Path], folder: Path) -> None:
     """
     with ExitStack() as stack:
         readers = {key: stack.enter_context(closing(_read_only(path))) for key, path in sources.items()}
-        observer = stack.enter_context(closing(_read_only(sources[PRIMARY])))
-        for _ in range(3):
-            before = observer.execute("PRAGMA data_version").fetchone()
+        # In rollback-journal mode the first shared lock already prevents
+        # commits. Opening another reader after a writer begins committing
+        # can block that reader on our own shared lock. Only WAL needs it.
+        observer = None
+        if STUDY in sources and readers[PRIMARY].execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+            observer = stack.enter_context(closing(_read_only(sources[PRIMARY])))
+        for attempt in range(3):
+            before = observer.execute("PRAGMA data_version").fetchone() if observer else None
             for reader in readers.values():
                 reader.execute("BEGIN")
                 reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
-            if before == observer.execute("PRAGMA data_version").fetchone():
-                break
+            if not observer or before == observer.execute("PRAGMA data_version").fetchone():
+                try:
+                    if STUDY in readers:
+                        check_pair(generation(readers[PRIMARY]), generation(readers[STUDY]))
+                except PairMismatch:
+                    if attempt == 2:
+                        raise
+                else:
+                    break
             for reader in readers.values():
                 reader.rollback()
+            # Allow a concurrent commit to finish before pinning both again.
+            time.sleep(0.02)
         else:
             raise BackupError("Concurrent writes prevented a stable snapshot. Retry when idle.")
 
@@ -129,9 +147,12 @@ def _validate_snapshots(folder: Path, with_study: bool) -> None:
         _check_schema(primary, SCHEMA, PRIMARY)
         _check_sqlite(primary, PRIMARY)
         if not with_study:
+            if generation(primary) is not None:
+                raise BackupError("Missing paired StudyLedger database")
             return
         with closing(_read_only(folder / STUDY, snapshot=True)) as study:
             _check_sqlite(study, STUDY)
+            check_pair(generation(primary), generation(study))
             tables = {row[0] for row in study.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "study_terms" in tables:
                 _check_schema(study, _GLOSSARY_SCHEMA, STUDY)
@@ -147,6 +168,15 @@ def _validate_snapshots(folder: Path, with_study: bool) -> None:
                 ).fetchone()
                 if orphan:
                     raise BackupError("StudyLedger cards do not match the primary database")
+                missing = study.execute(
+                    """SELECT 1 FROM study_cards c LEFT JOIN review_schedule s
+                       USING(memory_id, owner, course_id) WHERE s.memory_id IS NULL
+                       UNION ALL
+                       SELECT 1 FROM review_schedule s LEFT JOIN study_cards c
+                       USING(memory_id, owner, course_id) WHERE c.memory_id IS NULL LIMIT 1"""
+                ).fetchone()
+                if missing:
+                    raise BackupError("StudyLedger cards and review schedules do not match")
             elif "study_terms" not in tables:
                 raise BackupError("Not a StudyLedger sidecar database")
 
@@ -175,8 +205,9 @@ def create_backup(
     *,
     sidecar_path: str | Path | None = None,
     include_study: bool = True,
+    password: str | bytes | None = None,
 ) -> dict[str, Any]:
-    """Publish a new, unencrypted snapshot. Pause multi-database writes first."""
+    """Publish a new snapshot. A supplied password always requires encryption."""
     db, target = Path(db_path).resolve(), Path(archive_path)
     _require_new_target(target)
     sources = {PRIMARY: db}
@@ -196,9 +227,23 @@ def create_backup(
         if any(destination == Path(str(resolved) + suffix) for suffix in ("", "-wal", "-shm", "-journal")):
             raise BackupError(f"Reserved SQLite path: {target}")
 
-    with _backup_errors(), tempfile.TemporaryDirectory(dir=target.parent, prefix=".lm-create-") as tmp:
+    # Plain SQLite snapshots stay in private system scratch space, even when
+    # exporting an encrypted archive to removable or shared storage.
+    with (_backup_errors(), tempfile.TemporaryDirectory(prefix="lm-snapshot-") as tmp,
+          tempfile.TemporaryDirectory(dir=target.parent, prefix=".lm-create-") as out):
         folder = Path(tmp)
         _copy_snapshots(sources, folder)
+        if STUDY not in sources:
+            with closing(_read_only(folder / PRIMARY, snapshot=True)) as snapshot:
+                paired = generation(snapshot) is not None
+            if paired and include_study:
+                raise BackupError("Paired StudyLedger database missing. Supply --sidecar or --primary-only")
+            if paired:
+                # Explicit single-file restores must be able to start a new
+                # ledger. Detach the marker on the disposable copy only.
+                with closing(sqlite3.connect(folder / PRIMARY)) as standalone:
+                    standalone.execute(f"DROP TABLE main.{PAIR_TABLE}")
+                    standalone.commit()
         _validate_snapshots(folder, STUDY in sources)
         files = {}
         for name in sources:
@@ -211,10 +256,11 @@ def create_backup(
             "schema_version": SCHEMA_VERSION,
             "files": files,
         }
-        staged = folder / "snapshot.zip"
+        staged = Path(out) / "snapshot.lmb"
         with staged.open("xb") as output:
             os.chmod(staged, 0o600)
-            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED) as archive:
+            with (archive_writer(output, password) as stream_out,
+                  zipfile.ZipFile(stream_out, "w", compression=zipfile.ZIP_STORED) as archive):
                 archive.writestr(MANIFEST, json.dumps(manifest, sort_keys=True))
                 for name in sources:
                     archive.write(folder / name, arcname=name)
@@ -263,12 +309,13 @@ def _manifest(archive: zipfile.ZipFile) -> dict[str, Any]:
     return data
 
 
-def _unpack_checked(archive_path: Path, folder: Path) -> dict[str, Any]:
+def _unpack_checked(archive_path: Path, folder: Path, password: str | bytes | None) -> dict[str, Any]:
     # Use a single open archive and the same bytes for validation and restore.
     # Only write fixed names. Never extract paths from ZIP metadata.
     if not archive_path.is_file():
         raise BackupError(f"Archive file not found: {archive_path}")
-    with zipfile.ZipFile(archive_path) as archive:
+    with (archive_path.open("rb") as source, archive_reader(source, password) as stream,
+          zipfile.ZipFile(stream) as archive):
         manifest = _manifest(archive)
         for name, expected in manifest["files"].items():
             target = folder / name
@@ -282,35 +329,62 @@ def _unpack_checked(archive_path: Path, folder: Path) -> dict[str, Any]:
     return manifest
 
 
-def verify_backup(archive_path: str | Path) -> dict[str, Any]:
+def verify_backup(archive_path: str | Path, *, password: str | bytes | None = None) -> dict[str, Any]:
     """Check archive structure, file digests, SQLite integrity and database pairing."""
     with _backup_errors(), tempfile.TemporaryDirectory(prefix="lm-verify-") as tmp:
-        return _unpack_checked(Path(archive_path), Path(tmp))
+        return _unpack_checked(Path(archive_path), Path(tmp), password)
 
 
-def restore_backup(archive_path: str | Path, target_dir: str | Path) -> dict[str, Any]:
+def restore_backup(
+    archive_path: str | Path, target_dir: str | Path, *, password: str | bytes | None = None,
+) -> dict[str, Any]:
     """Validate in a private sibling directory, then publish the complete pair."""
     target = Path(target_dir)
     _require_new_target(target)
     with _backup_errors(), tempfile.TemporaryDirectory(dir=target.parent, prefix=".lm-restore-") as tmp:
         stage = Path(tmp) / "restored"
         stage.mkdir(mode=0o700)
-        manifest = _unpack_checked(Path(archive_path), stage)
+        manifest = _unpack_checked(Path(archive_path), stage, password)
         _require_new_target(target)
         stage.rename(target)
         return manifest
 
 
+def _password(ns: argparse.Namespace) -> str | bytes | None:
+    if ns.password_file is not None:
+        if str(ns.password_file) == "-":
+            data = sys.stdin.buffer.read(MAX_PASSWORD_BYTES + 3)
+        else:
+            with ns.password_file.open("rb") as source:
+                data = source.read(MAX_PASSWORD_BYTES + 3)
+        data = data.removesuffix(b"\n").removesuffix(b"\r")
+        if b"\n" in data or b"\r" in data or len(data) > MAX_PASSWORD_BYTES or not data.strip():
+            raise BackupError("Password file must contain one nonblank line of at most 4096 bytes")
+        return data
+    if not ns.encrypt:
+        return None
+    # getpass normally falls back to echoing on stdin. Fail closed instead.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            password = getpass.getpass("Backup password: ")
+            if ns.command == "create" and password != getpass.getpass("Repeat backup password: "):
+                raise BackupError("Passwords do not match")
+        except (getpass.GetPassWarning, EOFError) as exc:
+            raise BackupError("No secure terminal available. Use --password-file") from exc
+    return password
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="layered-memory-backup",
-        description="Full, unencrypted SQLite backups for trusted operators. Includes all owners and private text.",
+        description="Full SQLite backups of all owners and private text. Use --encrypt "
+                    "or --password-file for authenticated encryption.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     create = sub.add_parser(
         "create", help="Back up the primary and any existing StudyLedger sidecar",
-        description="Unencrypted backup of all owners. Pause StudyLedger writes first because "
-                    "a single operation can commit separately to the primary and the sidecar.",
+        description="Back up all owners. Without --encrypt or --password-file, the archive is plaintext.",
     )
     create.add_argument("--db", type=Path, required=True)
     create.add_argument("-o", "--output", type=Path, required=True, help="New archive path")
@@ -322,14 +396,25 @@ def main(argv: list[str] | None = None) -> int:
     restore = sub.add_parser("restore", help="Restore trusted data into a new directory")
     restore.add_argument("archive", type=Path)
     restore.add_argument("--to", type=Path, required=True, help="New destination directory")
+    for command in (create, verify, restore):
+        command.allow_abbrev = False
+        credentials = command.add_mutually_exclusive_group()
+        credentials.add_argument("--encrypt", action="store_true", help="Prompt securely for a password")
+        credentials.add_argument("--password-file", type=Path, metavar="PATH",
+                                 help="Use encryption with a single-line password file ('-' reads stdin)")
     ns = parser.parse_args(argv)
     try:
+        password = _password(ns)
         if ns.command == "create":
-            result = create_backup(ns.db, ns.output, sidecar_path=ns.sidecar, include_study=not ns.primary_only)
+            if password is None:
+                print("Warning: unencrypted archive of all owners. Use --encrypt or --password-file.",
+                      file=sys.stderr)
+            result = create_backup(ns.db, ns.output, sidecar_path=ns.sidecar,
+                                   include_study=not ns.primary_only, password=password)
         elif ns.command == "verify":
-            result = verify_backup(ns.archive)
+            result = verify_backup(ns.archive, password=password)
         else:
-            result = restore_backup(ns.archive, ns.to)
+            result = restore_backup(ns.archive, ns.to, password=password)
     except (BackupError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -51,7 +51,8 @@ Documentation = "README.md"
 layered_memory = ["py.typed", "web_ui.html", "study_ui.html"]
 
 [project.optional-dependencies]
-dev = ["mypy>=1.8", "build"]
+backup = ["cryptography>=44.0.1"]
+dev = ["mypy>=1.8", "build", "cryptography>=44.0.1"]
 
 [tool.mypy]
 python_version = "3.10"
