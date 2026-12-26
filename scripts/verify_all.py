@@ -245,6 +245,23 @@ def check_py_compile(root: Path = ROOT) -> None:
     print(f"  compiled {len(targets)} Python files OK")
 
 
+def _annotate_test_failures(stderr: str) -> None:
+    """Publish test identifiers and source locations without raw failure data."""
+    for block in re.split(r"(?m)^={60,}$", stderr):
+        header = re.match(r"\s*(FAIL|ERROR): (\w+) \(([\w.]+)\)", block, re.ASCII)
+        if not header:
+            continue
+        kind, method, test = header.groups()
+        frames = re.findall(r'File "[^"\n]*[/\\]tests[/\\](test_\w+\.py)", line (\d+)', block, re.ASCII)
+        location = ""
+        if frames:
+            # Select the individual test call site before shared assertion helpers.
+            module, line = frames[0]
+            location = f" file=tests/{module},line={line}"
+        identifier = test if test.endswith("." + method) else f"{test}.{method}"
+        print(f"::error{location}::{kind} {identifier}", flush=True)
+
+
 def check_unit_tests(root: Path = ROOT) -> None:
     print("== [7/9] unit test suite ==")
     env = os.environ.copy()
@@ -263,6 +280,8 @@ def check_unit_tests(root: Path = ROOT) -> None:
     )
     if proc.returncode != 0:
         sys.stderr.write(proc.stdout + "\n" + proc.stderr + "\n")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            _annotate_test_failures(proc.stderr)
         raise RuntimeError(f"unittest exited with code {proc.returncode}")
     # unittest writes its summary to stderr. Tests may print unrelated
     # diagnostics to stdout, including the output of the repository gates.

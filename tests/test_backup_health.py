@@ -209,7 +209,9 @@ class HealthArchiveTests(unittest.TestCase):
         for target in (self.old, self.index):
             def replace_after_read(*args, **kwargs):
                 result = inspect(*args, **kwargs)
-                if args[0] == self.latest:
+                # The lock resolves parent aliases (including Windows short
+                # paths) before inspection. Compare files, not path spellings.
+                if args[0].samefile(self.latest):
                     moved = target.rename(self.root / target.name)
                     shutil.copy2(moved, target)
                 return result
@@ -219,6 +221,7 @@ class HealthArchiveTests(unittest.TestCase):
                     self.assertEqual(self.check("archive_changed")["verified"], 2)
                 else:
                     self.assertEqual(self.check("repository_changed", "insufficient_copies")["verified"], 0)
+                self.assertFalse(target.samefile(self.root / target.name))
 
     def test_drill_must_match_the_latest_verified_name_and_digest_under_lock(self):
         self.check("drill_required", require_drill=True)

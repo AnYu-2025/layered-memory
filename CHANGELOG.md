@@ -6,7 +6,7 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 - Added `health` to verify the managed backup inventory and enforce thresholds for freshness, valid copies, free space, StudyLedger coverage and recovery drills.
 - Added `drill` and `auto --drill` for isolated restores, deep diagnostics and rollback tests before automatic pruning. Interrupted drills are retried without waiting for the next backup.
-- Added structured backup failure events on stderr with optional private JSON files and opt-in HTTPS delivery. Added 53 regression tests for a total of 718. See the [operator guide](docs/OPERATIONS.md).
+- Added structured backup failure events on stderr with optional private JSON files and opt-in HTTPS delivery. The Windows verification gate now identifies failed tests without including private subtest values in annotations. Added 54 regression tests for a total of 719. See the [operator guide](docs/OPERATIONS.md).
 
 - Added due-aware encrypted backups via `auto`, foreground scheduling via `--watch`, and opt-in automatic pruning after a verified backup. Retention combines recent, daily, weekly, monthly and minimum-age rules.
 - Added `prune` for registered archives and `retire` for manual originals after verified rekey. Both preview by default and recheck the reviewed plan before removal. Added 59 regression tests for a total of 665. See the [operator guide](docs/OPERATIONS.md).

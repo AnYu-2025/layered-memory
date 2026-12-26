@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib.util
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 
@@ -49,6 +51,20 @@ class VerifyAllGateTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "inside the project tree"):
             verify_mod.assert_safe_scratch_dir("WHEEL_DIR", fake_inside, root=fake_proj, temp_root=tmp)
+
+    def test_unittest_annotations_identify_failure_without_subtest_values(self):
+        verify_mod = _load_verify_module()
+        output = ("=" * 70 + "\nFAIL: test_switch (test_backup.Case.test_switch) (file='PRIVATE')\n"
+                  '  File "C:\\PRIVATE\\tests\\test_backup.py", line 142, in test_switch\n'
+                  '  File "/private/tests/test_backup.py", line 43, in common_check\n'
+                  "AssertionError: PRIVATE\n" + "=" * 70 + "\nERROR: test_save (test_api.Case.test_save)\n"
+                  '  File "/private/tests/test_api.py", line 12, in test_save\n')
+        with redirect_stdout(StringIO()) as stream:
+            verify_mod._annotate_test_failures(output)
+        self.assertEqual(stream.getvalue().splitlines(), [
+            "::error file=tests/test_backup.py,line=142::FAIL test_backup.Case.test_switch",
+            "::error file=tests/test_api.py,line=12::ERROR test_api.Case.test_save",
+        ])
 
     def test_verify_all_gates_pass_on_current_tree(self) -> None:
         verify_mod = _load_verify_module()
