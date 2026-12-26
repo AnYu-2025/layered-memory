@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -19,7 +20,7 @@ from http.client import HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from layered_memory.backup_files import identity, reject_link, sync_directory
+from layered_memory.backup_files import fingerprint, identity, reject_link, sync_directory
 
 
 _OPERATIONS = {"auto", "health", "drill", "prune", "create", "verify", "restore", "retire", "rekey", "plan"}
@@ -38,7 +39,7 @@ def _private(info: os.stat_result) -> None:
         raise PermissionError
 
 
-def _spool(directory: Path, payload: bytes) -> None:
+def _spool(directory: Path, payload: bytes, *, event_id: str | None = None) -> None:
     reject_link(directory.parent.lstat())
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.lstat()
@@ -47,7 +48,17 @@ def _spool(directory: Path, payload: bytes) -> None:
     if not stat.S_ISDIR(info.st_mode):
         raise NotADirectoryError
     root = directory.resolve(strict=True)
-    target = root / f"lm-alert-{secrets.token_hex(16)}.json"
+    if event_id is not None and not re.fullmatch("[a-f0-9]{32}", event_id):
+        raise ValueError("Invalid event ID")
+    target = root / f"lm-alert-{event_id or secrets.token_hex(16)}.json"
+    if event_id is not None and os.path.lexists(target):
+        # A crash between publishing and saving the receipt may replay this ID.
+        info = target.lstat()
+        _private(info)
+        if info.st_size != len(payload) or fingerprint(target)["sha256"] != hashlib.sha256(payload).hexdigest():
+            raise ValueError("Alert destination already taken")
+        sync_directory(root)
+        return
     with tempfile.TemporaryDirectory(prefix=".lm-alert-", dir=root) as tmp:
         stage = Path(tmp) / "event"
         with stage.open("xb") as stream:
@@ -86,7 +97,7 @@ def _webhook_url(path: Path) -> str:
     return raw.decode("ascii")
 
 
-def _post(path: Path, payload: bytes) -> None:
+def _post(path: Path, payload: bytes, *, event_id: str | None = None) -> None:
     url = urlsplit(_webhook_url(path))
     if (url.scheme != "https" or not url.hostname or url.port == 0
             or not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]{1,5})?", url.netloc)):
@@ -99,7 +110,12 @@ def _post(path: Path, payload: bytes) -> None:
         url.hostname, port=url.port or 443, timeout=5, context=ssl.create_default_context(),
     )) as conn:
         conn.set_debuglevel(0)
-        conn.request("POST", resource, body=payload, headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if event_id is not None:
+            if not re.fullmatch("[a-f0-9]{32}", event_id):
+                raise ValueError("Invalid event ID")
+            headers["Idempotency-Key"] = event_id
+        conn.request("POST", resource, body=payload, headers=headers)
         with closing(conn.getresponse()) as response:
             if not 200 <= response.status < 300:
                 raise ValueError

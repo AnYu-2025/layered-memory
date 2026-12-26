@@ -4,6 +4,10 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added `monitor` for scheduled or continuous backup health checks. Persistent incident state suppresses transient failures and supports reminders and confirmed recovery notices. Use `monitor-status` to inspect the last check and outstanding deliveries offline.
+- Failed deliveries retry independently in order, including after a restart. Each event has a stable ID for local file and HTTPS receiver deduplication.
+- Added optional `auto --lock-wait-seconds` for brief contention with monitoring. Added 67 regression tests for a total of 786. See the [operator guide](docs/OPERATIONS.md).
+
 - Added `health` to verify the managed backup inventory and enforce thresholds for freshness, valid copies, free space, StudyLedger coverage and recovery drills.
 - Added `drill` and `auto --drill` for isolated restores, deep diagnostics and rollback tests before automatic pruning. Interrupted drills are retried without waiting for the next backup.
 - Added structured backup failure events on stderr with optional private JSON files and opt-in HTTPS delivery. The Windows verification gate now identifies failed tests without including private subtest values in annotations. Added 54 regression tests for a total of 719. See the [operator guide](docs/OPERATIONS.md).

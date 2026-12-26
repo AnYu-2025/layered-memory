@@ -42,6 +42,8 @@ coverage-report/html/
 .lm-auto.lock
 .lm-auto.json
 .lm-drill.json
+.lm-monitor.lock
+.lm-monitor.json
 .lm-alert-*/
 lm-alert-*.json
 *.webhook

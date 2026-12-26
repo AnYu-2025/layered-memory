@@ -73,6 +73,16 @@ category and the sender's network address. No webhook is enabled by default.
 Monitor failures of the alert channel separately and schedule independent
 freshness checks to detect a stopped backup process.
 
+The optional `monitor` command persists health counts, timestamps, a
+configuration fingerprint and outstanding notifications. Protect its local
+state separately from backup data and credentials. Notifications include
+issue codes and random event IDs. Webhook receivers should deduplicate by
+`Idempotency-Key` because an interrupted acknowledgement can lead to replay.
+The monitor binds the webhook file path. Changing its contents changes the
+destination for pending events too. Drain the queue before changing receivers.
+Use an independent check of `monitor-status` timestamps to detect a stopped
+monitor. A compromised account can tamper with local state and receipts.
+
 An older backup can reintroduce erased content or remove tombstones. When
 a current database is available, inspect `plan --against` and supply both
 `--against` and `--expect-plan` to `restore`. The guard recomputes the comparison,

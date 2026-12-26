@@ -601,7 +601,8 @@ def _run_schedule(ns: argparse.Namespace) -> int:
         else:
             result = auto_backup(ns.db, ns.dir, password=key, policy=policy, prune=ns.prune,
                                  sidecar_path=ns.sidecar, include_study=not ns.primary_only,
-                                 interval_hours=ns.interval_hours, drill=ns.drill)
+                                 interval_hours=ns.interval_hours, drill=ns.drill,
+                                 lock_wait_seconds=ns.lock_wait_seconds)
         del key
         _print_result(result, compact=True)
         if ns.command == "health" and result["status"] != "ok":
@@ -610,6 +611,34 @@ def _run_schedule(ns: argparse.Namespace) -> int:
         if ns.command != "auto" or not ns.watch:
             return 0
         time.sleep(max(1, min(86400, result["due_in_seconds"])))
+
+
+def _run_monitor(ns: argparse.Namespace) -> int:
+    from layered_memory.backup_incident import IncidentPolicy
+    from layered_memory.backup_monitor import monitor_backups, monitor_status
+
+    if ns.command == "monitor-status":
+        _print_result(monitor_status(ns.state_dir))
+        return 0
+    with _backup_errors(alert_code="configuration_failed"):
+        if ns.watch and str(ns.password_file) == "-":
+            raise BackupError("--watch requires a reusable password file")
+        if ns.check_minutes is not None and (not ns.watch or not 1 <= ns.check_minutes <= 1440):
+            raise BackupError("--check-minutes requires --watch and an interval of 1 to 1440 minutes")
+        policy = IncidentPolicy(ns.fail_after, ns.recover_after, ns.remind_hours)
+    while True:
+        result = monitor_backups(
+            ns.dir, ns.state_dir, password_file=ns.password_file, policy=policy,
+            max_age_hours=ns.max_age_hours, min_copies=ns.min_copies, min_free_mib=ns.min_free_mib,
+            require_study=ns.require_study, require_drill=ns.require_drill,
+            alert_dir=ns.alert_dir, webhook_file=ns.alert_webhook_file,
+        )
+        _print_result(result, compact=True)
+        if not ns.watch:
+            if result["pending"]:
+                return 2
+            return 0 if result["status"] == "ok" else 1
+        time.sleep((ns.check_minutes or 60) * 60)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -631,6 +660,8 @@ def main(argv: list[str] | None = None) -> int:
         mode.add_argument("--sidecar", type=Path, help="Explicit StudyLedger database to include")
         mode.add_argument("--primary-only", action="store_true", help="Omit the StudyLedger sidecar")
     auto.add_argument("--interval-hours", default=24, type=int, help="Minimum interval in hours (default 24)")
+    auto.add_argument("--lock-wait-seconds", type=int, default=0,
+                      help="Wait up to 300 seconds for the backup directory lock (default 0)")
     auto.add_argument("--watch", action="store_true", help="Run in the foreground, rechecking when due")
     auto.add_argument("--prune", action="store_true",
                       help="Apply retention after each new verified backup. Deletes expired managed files")
@@ -638,11 +669,22 @@ def main(argv: list[str] | None = None) -> int:
                       help="Rehearse each new backup before pruning and retry unfinished drills")
     health = sub.add_parser("health", allow_abbrev=False,
                             help="Verify every managed backup and check recovery readiness")
-    health.add_argument("--max-age-hours", type=int, default=30, help="Maximum age of newest valid copy (default 30)")
-    health.add_argument("--min-copies", type=int, default=1, help="Minimum verified copies (default 1)")
-    health.add_argument("--min-free-mib", type=int, default=0, help="Minimum free MiB on the backup volume")
-    health.add_argument("--require-study", action="store_true", help="Require verified copies including StudyLedger")
-    health.add_argument("--require-drill", action="store_true", help="Require a successful drill of the latest copy")
+    monitor = sub.add_parser("monitor", allow_abbrev=False,
+                             help="Track health across checks and deliver failure and recovery notifications")
+    status = sub.add_parser("monitor-status", allow_abbrev=False, help="Read the last check and delivery backlog")
+    for command in (monitor, status):
+        command.add_argument("--state-dir", type=Path, required=True, help="Separate private monitor directory")
+    monitor.add_argument("--fail-after", type=int, default=2, help="Consecutive failures to open an incident (2)")
+    monitor.add_argument("--recover-after", type=int, default=2, help="Consecutive healthy checks to close it (2)")
+    monitor.add_argument("--remind-hours", type=int, default=24, help="Reminder interval (24 hours, 0 disables)")
+    monitor.add_argument("--watch", action="store_true", help="Run repeat checks in the foreground")
+    monitor.add_argument("--check-minutes", type=int, help="With --watch, wait 1 to 1440 minutes between checks (60)")
+    for command in (health, monitor):
+        command.add_argument("--max-age-hours", type=int, default=30, help="Maximum age of newest valid copy (default 30)")
+        command.add_argument("--min-copies", type=int, default=1, help="Minimum verified copies (default 1)")
+        command.add_argument("--min-free-mib", type=int, default=0, help="Minimum free MiB on the backup volume")
+        command.add_argument("--require-study", action="store_true", help="Require verified copies including StudyLedger")
+        command.add_argument("--require-drill", action="store_true", help="Require a successful drill of the latest copy")
     drill = sub.add_parser("drill", allow_abbrev=False, help="Rehearse an encrypted restore in private scratch space")
     target = drill.add_mutually_exclusive_group(required=True)
     target.add_argument("--dir", type=Path, help="Rehearse the newest managed backup and record success")
@@ -655,9 +697,9 @@ def main(argv: list[str] | None = None) -> int:
         "keep_monthly": "Keep one per occupied UTC month, newest first",
         "min_age_hours": "Protect all backups younger than this many hours",
     }
-    for command in (auto, prune, health):
+    for command in (auto, prune, health, monitor):
         command.add_argument("--dir", type=Path, required=True, help="Dedicated automatic backup directory")
-    for command in (auto, prune, health, drill):
+    for command in (auto, prune, health, drill, monitor):
         command.add_argument("--password-file", type=Path, required=True,
                              help="One-line password file ('-' for stdin except with --watch)")
     for command in (auto, prune):
@@ -699,12 +741,14 @@ def main(argv: list[str] | None = None) -> int:
         credentials.add_argument("--encrypt", action="store_true", help="Prompt securely for a password")
         credentials.add_argument("--password-file", type=Path, metavar="PATH",
                                  help="Use encryption with a single-line password file ('-' reads stdin)")
-    for command in (create, verify, restore, plan, rekey, retire, auto, prune, health, drill):
-        command.add_argument("--alert-dir", type=Path, help="Write private JSON failure events to this directory")
+    for command in (create, verify, restore, plan, rekey, retire, auto, prune, health, drill, monitor):
+        command.add_argument("--alert-dir", type=Path, help="Write private JSON notifications to this directory")
         command.add_argument("--alert-webhook-file", type=Path,
-                             help="Private file containing the HTTPS destination for failure alerts")
+                             help="Private file containing the HTTPS destination for notifications")
     ns = parser.parse_args(argv)
     try:
+        if ns.command in {"monitor", "monitor-status"}:
+            return _run_monitor(ns)
         if ns.command in {"auto", "prune", "health", "drill"}:
             return _run_schedule(ns)
         if ns.command in {"rekey", "retire"} and str(ns.password_file) == str(ns.new_password_file) == "-":
@@ -742,6 +786,16 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
+        if ns.command in {"monitor", "monitor-status"}:
+            # Invalid state or configuration must never trigger an unreviewed
+            # network delivery or recursively enqueue another monitor event.
+            from layered_memory.backup_alerts import _stderr
+            code = getattr(exc, "alert_code", None)
+            if code not in ("clock_rollback", "configuration_changed", "configuration_failed",
+                            "queue_full", "output_failed"):
+                code = "state_unavailable"
+            _stderr(json.dumps({"event": "monitor_failed", "operation": ns.command, "code": code}))
+            return 2
         # A scheduled failure must remain visible even if the exception
         # contains secret material. Never forward free-form text to a sink.
         failure = {

@@ -139,7 +139,7 @@ layered-memory-backup health --dir /srv/memory/backups --password-file /secure/b
 
 - `--alert-dir /srv/memory/alerts` 每次失败写入独立的 `lm-alert-*.json`，可由本地监控读取。父目录必须存在，目录与数据库、备份目录、恢复目标和凭据路径分开。POSIX 上使用当前用户专有目录（700），新文件权限为 600。请另行安排告警记录的保留周期。
 - `--alert-webhook-file /secure/backup.webhook` 从私有单行文件读取 HTTPS 地址（ASCII，最多 4096 字节）。不要把包含令牌的地址放在命令行。POSIX 文件应归当前用户所有、权限为 600。Windows 依赖目录和文件的访问控制列表。该选项会向指定地址直接 POST 相同的 JSON，校验证书，套接字超时 5 秒，不读取代理配置、不跟随重定向，仅接受 2xx。未配置时不会联网。
-- 两个选项可以同时使用。每个通道尝试一次，失败时会向标准错误报告 `alert_delivery_failed` 和通道名，原任务的失败退出码保持不变。建议把本地告警目录放在独立可用的卷，避免备份盘满时同时失去本地告警。若需重试或去重，可由监控程序消费本地文件。
+- 两个选项可以同时使用。每个通道尝试一次，失败时会向标准错误报告 `alert_delivery_failed` 和通道名，原任务的失败退出码保持不变。建议把本地告警目录放在独立可用的卷，避免备份盘满时同时失去本地告警。需要跨轮次重试和去重时可使用下方的持续监控命令。
 - 退出码 0 表示成功或正常跳过，1 表示健康检查发现问题，2 表示命令执行或配置失败，130 表示用户中断。参数语法错误在解析阶段退出，不触发投递。原有的 `plan --fail-on-risk` 仍用 1 表示预检发现风险。进程未启动、被强杀或主机离线时不能自行告警，需由独立监控检查任务是否按时完成。
 
 下例每两小时独立检查一次，适合默认 24 小时间隔的备份任务。请替换实际路径。初次接入告警时，可先在临时测试目录中提高 `--min-copies`，验证不健康报告及本地事件，确认后再添加外部通道。
@@ -147,6 +147,48 @@ layered-memory-backup health --dir /srv/memory/backups --password-file /secure/b
 ```cron
 40 */2 * * * /opt/layered-memory/.venv/bin/layered-memory-backup health --dir /srv/memory/backups --password-file /secure/backup.key --require-drill --alert-dir /srv/memory/alerts
 ```
+
+## 持续监控与恢复通知
+
+日常巡检可以把定时任务中的 `health` 换成 `monitor`。两者使用同样的归档验证和健康阈值。`health` 适合即时诊断。`monitor` 跨进程保存检查结果，根据连续异常和正常次数决定何时通知。建议为一个备份目录只运行一套持续监控，避免重复计数。
+
+```bash
+# 每小时检查一次，确认最近一份备份通过了恢复演练
+layered-memory-backup monitor --dir /srv/memory/backups \
+  --state-dir /srv/memory/monitor --password-file /secure/backup.key \
+  --alert-dir /srv/memory/notices --require-drill --max-age-hours 30 \
+  --fail-after 2 --recover-after 2 --remind-hours 24 --watch --check-minutes 60
+
+# 只读查看上一次检查和积压通知，不读口令，不检查备份，也不投递
+layered-memory-backup monitor-status --state-dir /srv/memory/monitor
+```
+
+使用 cron 或任务计划程序时，删去 `--watch --check-minutes 60`，每次触发检查一轮。常驻模式每轮结束后等待 1 到 1440 分钟，默认 60 分钟，每次重新读取口令文件。监控进程与备份任务分开运行，避开集中读写时段。如果自动备份可能与检查重叠，可给 `auto` 加上 `--lock-wait-seconds 60`，允许它等待目录锁，范围 0 到 300 秒，默认 0。监控本身遇到备份目录正忙时记作一次 `lock_unavailable`。
+
+### 如何判断是否需要处理
+
+| `phase` | 含义 | 默认通知行为 |
+| --- | --- | --- |
+| `healthy` | 当前正常，未处于故障中 | 首次正常时静默。已确认故障连续两次检查正常后发出一次 `backup_recovered` |
+| `failing` | 检查异常，尚未达到故障阈值 | 暂不通知。下一次正常就清零 |
+| `open` | 故障已确认 | 连续两次异常产生 `backup_failure`，持续异常时每 24 小时至多产生一次 `backup_reminder` |
+| `recovering` | 检查恢复正常，仍需后续确认 | 再次异常会回到原故障，沿用原来的提醒时间，不重复发送首次故障通知 |
+
+`--fail-after` 和 `--recover-after` 各接受 1 到 1000，单位是检查次数。设为 1 可在首次发现异常或恢复时立即通知。`--remind-hours` 范围为 0 到 876000，0 关闭提醒。检查延迟不会一次补发多条提醒。口令文件缺失或格式错误也会计入连续异常，问题代码为 `credentials_failed`。时钟回退到上次检查之前时，监控会停止更新并报告 `clock_rollback`。
+
+输出为 JSON。`health` 反映本轮实际检查，`phase` 反映历史状态，`event` 是本轮新产生的通知类型，无新通知时为 `null`。`pending` 是尚未完成全部投递的事件数，`pending_by_channel` 分别显示标准错误、本地目录和 Webhook 的积压。`last_check`、`opened_at`、`last_alert` 和 `oldest_pending_at` 使用 UTC Unix 秒，没有对应时间时为 `null`。可用独立调度器检查 `last_check` 是否停止更新。
+
+- 单次 `monitor` 返回 0 表示正常且无积压。返回 1 表示本轮异常或仍在确认恢复。返回 2 表示有投递积压，或监控配置、时钟、状态存储出现错误。常驻模式在健康异常和一般投递失败后继续检查。遇到无法安全继续的错误则输出 `monitor_failed` 并退出。Ctrl+C 返回 130。
+- `monitor-status` 成功读取时返回 0，故障情况见 JSON。无状态、状态损坏或正在被另一进程更新时返回 2。
+
+### 通知重试与状态安全
+
+`monitor` 先把事件写入私有状态目录，随后按通道独立投递。默认只写标准错误。可加 `--alert-dir` 和 `--alert-webhook-file`，权限要求同上。每个事件仅含固定的 `operation`、`event`、`event_id`、UTC `timestamp` 和问题代码列表 `issues`。其他子命令的即时告警仍按原方式单次投递，不会加入此队列。
+
+- 失败的通道在下一轮按顺序补发。每个通道每轮最多尝试 8 条，遇到失败就暂停该通道，其他通道继续。通知投递时会释放备份目录锁，只持有监控状态锁。队列最多保留 512 条未完成事件。达到上限会先尝试补发，仍无法保存新事件时报 `queue_full`，不会覆盖旧通知。
+- 交付后、保存回执前若进程崩溃，可能重复投递同一个 ID。本地文件使用固定的 `lm-alert-<event_id>.json`，只认可内容一致的已有文件。Webhook 会发送同值的 `Idempotency-Key` 请求头。请在接收端按此键去重。更新同一配置文件中的 Webhook 地址后，积压事件也会发往新地址，切换目标前请先核对积压。
+- 状态、备份和告警目录须彼此独立，凭据文件放在这些目录以外。父目录需预先存在。状态目录仅供当前操作者使用，POSIX 权限 700，Windows 使用受保护的 ACL。保留 `.lm-monitor.json` 和 `.lm-monitor.lock`。状态文件中保存故障计数、时间、配置指纹和未完成通知，不包含口令、Webhook 地址和数据库正文。不要手工修改或删除，丢失状态也会丢失积压通知与去重记录。
+- 同一状态目录绑定备份目录、阈值、通知策略及通知目标路径。更换这些配置会报 `configuration_changed`。先用原配置完成积压投递，再为新配置选择新的状态目录。遇到 `state_unavailable` 时检查占用、权限和文件完整性。故障排查期间不要把原状态替换为空文件。
 
 ## 旧归档加密与口令轮换
 

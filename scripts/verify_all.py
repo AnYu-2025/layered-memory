@@ -92,6 +92,9 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "src" / "layered_memory" / "backup_auto.py",
         root / "src" / "layered_memory" / "backup_drill.py",
         root / "src" / "layered_memory" / "backup_health.py",
+        root / "src" / "layered_memory" / "backup_incident.py",
+        root / "src" / "layered_memory" / "backup_monitor.py",
+        root / "src" / "layered_memory" / "backup_monitor_store.py",
         root / "src" / "layered_memory" / "backup_files.py",
         root / "src" / "layered_memory" / "backup_retention.py",
         root / "src" / "layered_memory" / "backup_retire.py",
@@ -489,6 +492,22 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
             or len(alerts) != 1 or json.loads(alerts[0].read_bytes())["code"] != "unhealthy"
             or b"packaging-smoke" in check.stdout + check.stderr + alerts[0].read_bytes()):
         raise RuntimeError("Installed health check or private failure notification failed")
+    # Run separate processes against a missing repository. Consecutive
+    # failures must publish exactly one incident without needing any extras.
+    for phase in ("failing", "open", "open"):
+        observed = subprocess.run(
+            [str(backup), "monitor", "--dir", "missing", "--state-dir", "monitor",
+             "--password-file", "-", "--alert-dir", "notices"],
+            input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+        )
+        if observed.returncode != 1 or json.loads(observed.stdout)["phase"] != phase:
+            raise RuntimeError("Installed backup monitor did not persist its incident")
+    state = run(backup, "monitor-status", "--state-dir", "monitor")
+    notices = list((scratch / "notices").glob("lm-alert-*.json"))
+    if (state["failures"] != 3 or state["pending"] or (scratch / "missing").exists()
+            or len(notices) != 1 or json.loads(notices[0].read_bytes())["event"] != "backup_failure"
+            or b"packaging-smoke" in (scratch / "monitor/.lm-monitor.json").read_bytes()):
+        raise RuntimeError("Installed backup monitor delivery or status check failed")
     created = run(backup, "create", "--db", "source.db", "-o", "backup.lmb")
     drill = subprocess.run(
         [str(backup), "drill", "--archive", "backup.lmb", "--password-file", "-"],
@@ -601,6 +620,9 @@ def check_packaging(
                 "src/layered_memory/backup_auto.py",
                 "src/layered_memory/backup_drill.py",
                 "src/layered_memory/backup_health.py",
+                "src/layered_memory/backup_incident.py",
+                "src/layered_memory/backup_monitor.py",
+                "src/layered_memory/backup_monitor_store.py",
                 "src/layered_memory/backup_files.py",
                 "src/layered_memory/backup_retention.py",
                 "src/layered_memory/backup_retire.py",

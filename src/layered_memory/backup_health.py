@@ -126,6 +126,27 @@ def _scan(root: Path, key: bytes, max_age: timedelta, report: dict[str, Any], is
                 issues.add("stale")
 
 
+def _validate_thresholds(
+    max_age_hours: int, min_copies: int, min_free_mib: int, require_study: bool, require_drill: bool,
+) -> None:
+    if type(max_age_hours) is not int or not 1 <= max_age_hours <= 876_000:
+        raise ValueError("max_age_hours must be an integer in [1, 876000]")
+    if type(min_copies) is not int or not 1 <= min_copies <= 100_000:
+        raise ValueError("min_copies must be an integer in [1, 100000]")
+    if type(min_free_mib) is not int or min_free_mib < 0:
+        raise ValueError("min_free_mib must be a nonnegative integer")
+    if type(require_study) is not bool or type(require_drill) is not bool:
+        raise ValueError("require_study and require_drill must be booleans")
+
+
+def _empty_report() -> dict[str, Any]:
+    return {
+        "registered": 0, "verified": 0, "verified_with_study": 0,
+        "latest_verified_at": None, "latest_age_seconds": None, "latest_has_study": None,
+        "drill_current": False, "free_mib": None, "unregistered": 0, "temporary_entries": 0,
+    }
+
+
 def check_backup_health(
     directory: str | Path, *, password: str | bytes, max_age_hours: int = 30,
     min_copies: int = 1, min_free_mib: int = 0, require_study: bool = False,
@@ -140,21 +161,9 @@ def check_backup_health(
     if not isinstance(directory, (str, Path)) or not str(directory).strip() or "\0" in str(directory):
         raise ValueError("directory must be a nonempty path")
     key = password_bytes(password)
-    if type(max_age_hours) is not int or not 1 <= max_age_hours <= 876_000:
-        raise ValueError("max_age_hours must be an integer in [1, 876000]")
-    if type(min_copies) is not int or not 1 <= min_copies <= 100_000:
-        raise ValueError("min_copies must be an integer in [1, 100000]")
-    if type(min_free_mib) is not int or min_free_mib < 0:
-        raise ValueError("min_free_mib must be a nonnegative integer")
-    if type(require_study) is not bool or type(require_drill) is not bool:
-        raise ValueError("require_study and require_drill must be booleans")
-
+    _validate_thresholds(max_age_hours, min_copies, min_free_mib, require_study, require_drill)
     issues: set[str] = set()
-    report: dict[str, Any] = {
-        "registered": 0, "verified": 0, "verified_with_study": 0,
-        "latest_verified_at": None, "latest_age_seconds": None, "latest_has_study": None,
-        "drill_current": False, "free_mib": None, "unregistered": 0, "temporary_entries": 0,
-    }
+    report = _empty_report()
     try:
         with backup_auto._locked(Path(directory), create=False) as root:
             try:

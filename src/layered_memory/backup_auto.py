@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -11,7 +12,8 @@ import re
 import secrets
 import sys
 import tempfile
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -42,30 +44,76 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _validate_lock_wait(seconds: int) -> None:
+    if type(seconds) is not int or not 0 <= seconds <= 300:
+        raise BackupError("lock_wait_seconds must be an integer in [0, 300]")
+
+
+def _lock_once(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _lock_busy(exc: OSError) -> bool:
+    if sys.platform == "win32":
+        # msvcrt usually exposes the C runtime's EACCES for a lock violation.
+        winerror = getattr(exc, "winerror", None)
+        return winerror == 33 if winerror is not None else exc.errno in (errno.EACCES, errno.EDEADLK)
+    return exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
+
+
 @contextmanager
-def _locked(directory: Path, *, create: bool) -> Iterator[Path]:
+def _locked(
+    directory: Path, *, create: bool, lock_name: str = _LOCK, wait_seconds: int = 0,
+) -> Iterator[Path]:
     """An OS lock survives neither a crash nor process exit. Never unlink the lock."""
+    _validate_lock_wait(wait_seconds)
     if create:
         directory.mkdir(mode=0o700, exist_ok=True)
-    reject_link(directory.lstat())
+    directory_state = directory.lstat()
+    reject_link(directory_state)
     root = directory.resolve(strict=True)
-    lock = root / _LOCK
-    if os.path.lexists(lock) and identity(lock.lstat())["size"]:
+    lock = root / lock_name
+    before = identity(lock.lstat()) if os.path.lexists(lock) else None
+    if before is not None and before["size"]:
         raise BackupError("Unexpected backup lock file")
     flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | (os.O_CREAT if create else 0)
     fd = os.open(lock, flags, 0o600)
     try:
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise BackupError("Backup directory busy or locking unavailable") from exc
-        if identity(os.fstat(fd)) != identity(lock.lstat()):
+        opened = identity(os.fstat(fd))
+        if opened["size"] or (before is not None and before != opened):
             raise BackupError("Backup lock changed")
+
+        def check_lock() -> None:
+            try:
+                if not os.path.samestat(directory_state, directory.lstat()) or identity(lock.lstat()) != opened:
+                    raise BackupError("Backup lock changed")
+            except OSError as exc:
+                raise BackupError("Backup lock unavailable") from exc
+
+        deadline = time.monotonic() + wait_seconds if wait_seconds else 0.0
+        check_lock()
+        while True:
+            try:
+                _lock_once(fd)
+                break
+            except OSError as exc:
+                if not wait_seconds or not _lock_busy(exc):
+                    raise BackupError("Backup directory busy or locking unavailable") from exc
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BackupError("Timed out waiting for the backup directory lock") from exc
+            time.sleep(min(0.1, remaining))
+            # Keep the original descriptor and reject a new directory entry
+            # even if the previous owner released the old lock in the meantime.
+            check_lock()
+            if time.monotonic() >= deadline:
+                raise BackupError("Timed out waiting for the backup directory lock")
+        check_lock()
         yield root
     finally:
         os.close(fd)
@@ -89,7 +137,10 @@ def _write_index(root: Path, index: dict[str, Any], *, initial: bool = False) ->
     _write_metadata(root, _INDEX, index, initial=initial)
 
 
-def _write_metadata(root: Path, name: str, data: dict[str, Any], *, initial: bool) -> None:
+def _write_metadata(
+    root: Path, name: str, data: dict[str, Any], *, initial: bool,
+    before_publish: Callable[[], None] | None = None,
+) -> None:
     path = root / name
     with tempfile.TemporaryDirectory(dir=root, prefix=".lm-index-") as tmp:
         stage = Path(tmp) / "index"
@@ -98,6 +149,8 @@ def _write_metadata(root: Path, name: str, data: dict[str, Any], *, initial: boo
             json.dump(data, stream, sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
+        if before_publish is not None:
+            before_publish()
         if initial:
             os.link(stage, path)
         else:
@@ -308,10 +361,11 @@ def auto_backup(
     db_path: str | Path, directory: str | Path, *, password: str | bytes,
     sidecar_path: str | Path | None = None, include_study: bool = True,
     interval_hours: int = 24, prune: bool = False, policy: RetentionPolicy = RetentionPolicy(),
-    drill: bool = False,
+    drill: bool = False, lock_wait_seconds: int = 0,
 ) -> dict[str, Any]:
     """Run one scheduler tick. A skipped or failed creation never invokes cleanup."""
     with _backup_errors():
+        _validate_lock_wait(lock_wait_seconds)
         key = password_bytes(password)
         if type(interval_hours) is not int or not 1 <= interval_hours <= 876_000:
             raise BackupError("interval_hours must be an integer in [1, 876000]")
@@ -329,8 +383,16 @@ def auto_backup(
         if include_study:
             sidecar = Path(sidecar_path) if sidecar_path is not None else default_sidecar_path(db)
         interval = timedelta(hours=interval_hours)
-        with _locked(folder, create=True) as root:
-            source = _source_id(db, sidecar, STUDY in sources)
+        source = _source_id(db, sidecar, STUDY in sources)
+
+        def sources_changed() -> bool:
+            return (Path(db_path).resolve(strict=True) != db
+                    or _source_files(db, sidecar_path, include_study) != sources
+                    or _source_id(db, sidecar, STUDY in sources) != source)
+
+        with _locked(folder, create=True, wait_seconds=lock_wait_seconds) as root:
+            if sources_changed():
+                raise BackupError("Database or sidecar changed while acquiring the backup lock")
             if os.path.lexists(root / _INDEX):
                 index = _read_index(root)
             else:
@@ -358,9 +420,7 @@ def auto_backup(
                     manifest = create_backup(db, staged, sidecar_path=sidecar_path,
                                              include_study=include_study, password=key)
                     if (verify_backup(staged, password=key) != manifest or set(manifest["files"]) != set(sources)
-                            or Path(db_path).resolve(strict=True) != db
-                            or _source_files(db, sidecar_path, include_study) != sources
-                            or _source_id(db, sidecar, STUDY in sources) != source):
+                            or sources_changed()):
                         raise BackupError("Backup changed or database set changed during creation")
                     created = datetime.fromisoformat(manifest["created_at"])
                     if created > _now() or (previous is not None and created <= previous):
