@@ -554,3 +554,27 @@ class ExplainSurfaceTests(ExplainTestCase):
             denied = self._call(writer, tool, args)
             self.assertTrue(denied["result"]["isError"])
             self.assertIn("cannot override", denied["result"]["content"][0]["text"])
+
+    def test_superseded_ids_handles_over_500_visible_ids(self) -> None:
+        from layered_memory.explain import RecallExplainer
+
+        explainer = RecallExplainer(self.svc)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                f"""CREATE TABLE IF NOT EXISTS {GRAPH_TABLE} (
+                    owner TEXT NOT NULL, src_id TEXT NOT NULL, dst_id TEXT NOT NULL,
+                    relation TEXT NOT NULL, weight REAL NOT NULL, note TEXT NOT NULL,
+                    created REAL NOT NULL, PRIMARY KEY (owner, src_id, dst_id, relation)
+                )"""
+            )
+            conn.execute(
+                f"INSERT INTO {GRAPH_TABLE} VALUES (?, ?, ?, 'supersedes', 1.0, '', ?)",
+                ("u", "m-0001", "m-0520", NOW),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        many_ids = {f"m-{i:04d}" for i in range(550)}
+        superseded = explainer._superseded_ids("u", many_ids)
+        self.assertEqual(superseded, {"m-0520"})

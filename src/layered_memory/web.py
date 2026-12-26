@@ -258,10 +258,10 @@ def _parse_details(items: Any) -> tuple[Detail, ...]:
         key = str(raw["key"])
         value = str(raw["value"])
         label = str(raw.get("label") or key)
-        depth = int(raw.get("depth", 1))
+        depth = _require_int(raw.get("depth", 1), "depth")
         perm = str(raw["permission"]) if raw.get("permission") not in (None, "") else None
         exp_raw = raw.get("expires_at") if "expires_at" in raw else raw.get("expires")
-        expires_at = float(exp_raw) if exp_raw not in (None, "") else None
+        expires_at = _opt_float(exp_raw)
         out.append(Detail(key=key, label=label, value=value, depth=depth, permission=perm, expires_at=expires_at))
     return tuple(out)
 
@@ -275,6 +275,30 @@ def _opt_float(val: Any) -> float | None:
     if not math.isfinite(num):
         raise ValueError("numeric parameter must be finite")
     return num
+
+
+def _require_float(val: Any, name: str) -> float:
+    if isinstance(val, bool):
+        raise ValueError(f"{name} must be a finite number, not a boolean")
+    if not isinstance(val, (int, float, str)):
+        raise TypeError(f"{name} must be a finite number")
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be a finite number")
+    return num
+
+
+def _require_int(val: Any, name: str) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"{name} must be an integer, not a boolean")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        raw = val.strip()
+        if not raw:
+            raise ValueError(f"{name} must be an integer")
+        return int(raw)
+    raise TypeError(f"{name} must be an integer")
 
 
 def _opt_str(val: Any) -> str | None:
@@ -348,19 +372,21 @@ class MemoryWebApp:
         )
         Access(self.owner, self.default_session, self.default_project, self.allowed_permissions)
         self.operator_token = operator_token or secrets.token_urlsafe(24)
-        self.current_now = float(initial_now)
+        self.current_now = _require_float(initial_now, "initial_now")
         self.allow_reset = allow_reset
         self.allowed_hosts = (
             frozenset(_normalize_host_label(h) for h in allowed_hosts)
             if allowed_hosts is not None
             else LOOPBACK_HOSTS
         )
-        if max_body_bytes < 1:
+        max_bytes = _require_int(max_body_bytes, "max_body_bytes")
+        if max_bytes < 1:
             raise ValueError("max_body_bytes must be >= 1")
-        self.max_body_bytes = int(max_body_bytes)
-        if request_timeout_sec <= 0:
+        self.max_body_bytes = max_bytes
+        timeout_sec = _require_float(request_timeout_sec, "request_timeout_sec")
+        if timeout_sec <= 0:
             raise ValueError("request_timeout_sec must be > 0")
-        self.request_timeout_sec = float(request_timeout_sec)
+        self.request_timeout_sec = timeout_sec
         self._lock = threading.RLock()
         self.read_only = bool(read_only)
         self.service = MemoryService(self.db_path, read_only=self.read_only)
@@ -615,6 +641,8 @@ class MemoryWebApp:
                 return {"ok": True, "now": now_val, "day_index": round(now_val / DAY, 2)}
 
             if path == "/api/reset-demo":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 if not self.allow_reset:
                     raise PermissionError("Database reset is disabled unless started with --allow-reset or --ephemeral")
                 for suffix in ("", "-wal", "-shm", "-journal"):
@@ -632,6 +660,8 @@ class MemoryWebApp:
             if path == "/api/scenarios/run":
                 scenario_id = str(payload.get("scenario") or "all")
                 target = str(payload.get("target") or "isolated")
+                if self.read_only and target == "live":
+                    raise PermissionError("server is read-only")
                 return self.run_scenarios(scenario_id, target=target)
 
             access, dropped = self.resolve_access(payload)
@@ -693,6 +723,8 @@ class MemoryWebApp:
                 return self._dispatch_federation_pack(payload)
 
             if path == "/api/decay":
+                if self.read_only and payload.get("dry_run", False) is False:
+                    raise PermissionError("server is read-only")
                 at = _opt_float(payload.get("now"))
                 decay = _decay_request(
                     self.service, access, payload,
@@ -720,6 +752,8 @@ class MemoryWebApp:
             now_val = self._resolve_now(payload)
 
             if path == "/api/record":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 with self.service.atomic() as tx:
                     point_id = tx.record_point(
                         access,
@@ -748,11 +782,12 @@ class MemoryWebApp:
                             observed_at=_opt_float(payload.get("observed_at")),
                             details=details,
                         )
+                        adm_score = _opt_float(payload.get("admission_score"))
                         adm = tx.consolidate(
                             access,
                             point_id,
                             draft,
-                            admission_score=float(payload.get("admission_score", 1.0)),
+                            admission_score=1.0 if adm_score is None else adm_score,
                             now=now_val,
                         )
                         result["admission"] = {
@@ -768,7 +803,7 @@ class MemoryWebApp:
                 res = self.service.search(
                     access,
                     str(payload.get("query") or ""),
-                    limit=int(payload.get("limit", 10)),
+                    limit=_require_int(payload.get("limit", 10), "limit"),
                     now=now_val,
                 )
                 return {
@@ -784,8 +819,8 @@ class MemoryWebApp:
 
             if path == "/api/catalog":
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
-                max_depth = int(payload.get("max_depth", 10))
+                ver = _require_int(payload["version"], "version")
+                max_depth = _require_int(payload.get("max_depth", 10), "max_depth")
                 q_str = str(payload.get("query") or "")
                 cat_res = self.service.field_catalog(
                     access, q_str, mid, ver, max_depth=max_depth, now=now_val
@@ -829,17 +864,19 @@ class MemoryWebApp:
 
             if path == "/api/read-permanent":
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 keys = [str(k) for k in (payload.get("keys") or [])]
-                p_depth = int(payload.get("max_depth", 10))
+                p_depth = _require_int(payload.get("max_depth", 10), "max_depth")
                 values = self.service.read_permanent_details(
                     access, mid, ver, keys, max_depth=p_depth, now=now_val
                 )
                 return {"ok": True, "values": values}
 
             if path == "/api/confirm":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 keys_raw = payload.get("keys")
                 field_keys = tuple(str(k) for k in keys_raw) if keys_raw else ()
                 include_summary = bool(payload.get("include_summary", True))
@@ -854,22 +891,26 @@ class MemoryWebApp:
                 return {"ok": True, "confirmed": new_ver is not None, "version": new_ver}
 
             if path == "/api/append-details":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 details = _parse_details(payload.get("details"))
                 new_ver = self.service.append_details(access, mid, ver, details, now=now_val)
                 return {"ok": True, "updated": new_ver is not None, "version": new_ver}
 
             if path == "/api/classify-details":
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 details = _parse_details(payload.get("details"))
                 cls_res = self.service.classify_details(access, mid, ver, details, now=now_val)
                 return {"ok": True, "classification": cls_res}
 
             if path == "/api/correct-detail":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 new_ver = self.service.correct_detail(
                     access,
                     mid,
@@ -881,8 +922,10 @@ class MemoryWebApp:
                 return {"ok": True, "updated": new_ver is not None, "version": new_ver}
 
             if path == "/api/correct-summary":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 obs = _opt_float(payload.get("observed_at"))
                 new_ver = self.service.correct_summary(
                     access,
@@ -900,41 +943,50 @@ class MemoryWebApp:
                 }
 
             if path == "/api/attest":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 ev_key = str(payload.get("evidence_key") or payload.get("evidence") or "evidence")
+                obs_at = _opt_float(payload.get("observed_at"))
                 ok = self.service.attest(
                     access,
                     mid,
                     ver,
                     evidence_key=ev_key,
-                    observed_at=float(payload.get("observed_at", now_val)),
+                    observed_at=now_val if obs_at is None else obs_at,
                     now=now_val,
                 )
                 return {"ok": True, "attested": ok}
 
             if path == "/api/adopt":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 ok = self.service.record_adoption(
-                    access, mid, ver, int(payload["point_id"]), now=now_val
+                    access, mid, ver, _require_int(payload["point_id"], "point_id"), now=now_val
                 )
                 return {"ok": True, "adopted": ok}
 
             if path == "/api/forget":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
                 erase = bool(payload.get("erase_text", False))
                 ok = self.service.forget_memory(access, mid, now=now_val, erase_text=erase)
                 return {"ok": True, "forgotten": ok, "erase_text": erase}
 
             if path == "/api/erase-point":
-                ok = self.service.erase_point_text(access, int(payload["point_id"]), now=now_val)
+                if self.read_only:
+                    raise PermissionError("server is read-only")
+                ok = self.service.erase_point_text(access, _require_int(payload["point_id"], "point_id"), now=now_val)
                 return {"ok": True, "erased": ok}
 
             if path == "/api/audit":
                 mid_opt = _opt_str(payload.get("memory_id"))
                 pid_raw = payload.get("point_id")
-                pid_opt = int(pid_raw) if pid_raw not in (None, "") else None
+                pid_opt = _require_int(pid_raw, "point_id") if pid_raw not in (None, "") else None
                 if mid_opt is None and pid_opt is None:
                     raise ValueError("audit requires memory_id or point_id")
                 db = _audit_connect(self.db_path)
@@ -973,6 +1025,8 @@ class MemoryWebApp:
                         raise ValueError(f"{key} must be a boolean")
                 atomic = payload.get("atomic", False)
                 dry_run = payload.get("dry_run", False)
+                if self.read_only and dry_run is False:
+                    raise PermissionError("server is read-only")
                 results = import_jsonl(
                     self.service, access, io.StringIO(jsonl_src), now=now_val,
                     stop_on_error=not payload.get("continue_on_error", False),
@@ -981,6 +1035,8 @@ class MemoryWebApp:
                 return {"ok": True, **import_report(results, atomic=atomic, dry_run=dry_run)}
 
             if path == "/api/graph/link":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 result = self.graph.link(
                     access,
                     str(payload["src_id"]),
@@ -993,6 +1049,8 @@ class MemoryWebApp:
                 return {"ok": True, "dropped_permissions": dropped, **result}
 
             if path == "/api/graph/unlink":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 relation = payload.get("relation")
                 result = self.graph.unlink(
                     access,
@@ -1150,6 +1208,8 @@ class MemoryWebApp:
                 if scope is not None and not isinstance(scope, str):
                     raise ValueError("scope must be a string")
                 if dry_run is False:
+                    if self.read_only:
+                        raise PermissionError("server is read-only")
                     if "memory:write" not in access.permissions:
                         raise PermissionError("memory:write is required")
                     if "conversation:write" not in access.permissions:
@@ -1194,6 +1254,8 @@ class MemoryWebApp:
                 if "dry_run" in payload and not isinstance(payload["dry_run"], bool):
                     raise ValueError("dry_run must be a boolean")
                 dry_run = payload.get("dry_run", True)
+                if self.read_only and dry_run is False:
+                    raise PermissionError("server is read-only")
                 scope = payload.get("scope")
                 if scope is not None and not isinstance(scope, str):
                     raise ValueError("scope must be a string")
@@ -1349,11 +1411,12 @@ class MemoryWebApp:
                     if key in payload and not isinstance(payload[key], bool):
                         raise ValueError(f"{key} must be a boolean")
                 dry_run = payload.get("dry_run", True)
+                if self.read_only and dry_run is False:
+                    raise PermissionError("server is read-only")
                 link_supersedes = payload.get("link_supersedes", True)
                 forget_duplicates = payload.get("forget_duplicates", False)
                 threshold = payload.get("threshold", payload.get("similarity_threshold", 0.75))
-                if isinstance(threshold, bool):
-                    raise ValueError("threshold must be a finite number")
+                threshold_val = _require_float(threshold, "threshold")
                 limit_raw = payload.get("limit", 50)
                 if isinstance(limit_raw, bool) or not isinstance(limit_raw, int):
                     raise ValueError("limit must be an integer")
@@ -1364,7 +1427,7 @@ class MemoryWebApp:
                     dry_run=bool(dry_run),
                     link_supersedes=bool(link_supersedes),
                     forget_duplicates=bool(forget_duplicates),
-                    similarity_threshold=float(threshold),
+                    similarity_threshold=threshold_val,
                     now=at,
                     limit=int(limit_raw),
                     surface="web",
@@ -1446,6 +1509,8 @@ class MemoryWebApp:
 
     def create_snapshot_bundle(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            if self.read_only:
+                raise PermissionError("server is read-only")
             blocked = sorted(
                 key for key in payload if key in {"owner", "permissions", "db", "access", "path", "out"}
             )
@@ -1595,6 +1660,8 @@ class MemoryWebApp:
         *,
         outcome: str,
     ) -> None:
+        if self.read_only:
+            return
         action = _WEB_MUTATING_ACTIONS.get(path)
         if action is None:
             return
@@ -3377,13 +3444,16 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 payload["project"] = qs["project"][0]
             if qs.get("now"):
                 try:
-                    payload["now"] = float(qs["now"][0])
+                    parsed_now = float(qs["now"][0])
                 except ValueError:
+                    parsed_now = math.nan
+                if not math.isfinite(parsed_now):
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
                         {"ok": False, "error": "now must be a finite number", "type": "ValueError"},
                     )
                     return
+                payload["now"] = parsed_now
             try:
                 self._send_json(HTTPStatus.OK, app.dispatch_watches_remove(payload))
             except PermissionError as exc:

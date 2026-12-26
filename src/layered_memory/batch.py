@@ -14,7 +14,9 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import tempfile
+import time
 from collections import ChainMap
 from collections.abc import Mapping, MutableMapping
 from contextlib import nullcontext
@@ -615,6 +617,20 @@ def import_report(
     }
 
 
+def _replace_atomic(src: Path, dst: Path) -> None:
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+
+
 def write_jsonl(path: Path | str, rows: Iterable[dict[str, Any]]) -> int:
     """Publish complete UTF-8 JSONL atomically, retaining existing file permissions."""
     target = Path(path).absolute()
@@ -643,7 +659,7 @@ def write_jsonl(path: Path | str, rows: Iterable[dict[str, Any]]) -> int:
             if previous is not None:
                 os.chmod(temporary, previous.st_mode & 0o777)
             os.fsync(handle.fileno())
-        os.replace(temporary, target)
+        _replace_atomic(temporary, target)
         temporary = None
     finally:
         if temporary is not None:

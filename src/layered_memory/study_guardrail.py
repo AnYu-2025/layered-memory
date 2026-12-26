@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from layered_memory.batch import _audit_connect
-from layered_memory.service import DAY, Access, Detail, Draft, MemoryService
+from layered_memory.service import DAY, Access, Detail, Draft, MemoryService, stamp
 from layered_memory.study_glossary import (
     StudyGlossary,
     _clean_concepts,
@@ -414,7 +414,7 @@ class StudyLedgerService:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Validate and persist a partial user preference update in the sidecar DB."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         current = self.get_preferences(owner)
         updated = validate_user_prefs(patch, base=current)
         conn = self._connect()
@@ -434,7 +434,7 @@ class StudyLedgerService:
 
     def reset_preferences(self, owner: str, *, now: float | None = None) -> dict[str, Any]:
         """Reset an owner's persisted preferences back to defaults."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         defaults = dict(DEFAULT_USER_PREFS)
         conn = self._connect()
         try:
@@ -526,7 +526,7 @@ class StudyLedgerService:
         is_demo: bool = False,
     ) -> dict[str, Any]:
         """Record raw OCR/ASR observation point + draft consolidated study card."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         detail_list = list(details)
         has_reflection = bool(reflection and reflection.strip())
         if has_reflection and reflection is not None:
@@ -714,7 +714,7 @@ class StudyLedgerService:
         supplied = _clean_concepts(key_concepts) if key_concepts is not None else None
         if supplied is not None and new_summary is None:
             raise ValueError("key_concepts requires a summary correction")
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
             before_mem = self._read_memory_row(conn, access.owner, memory_id)
             if before_mem is None:
@@ -857,7 +857,7 @@ class StudyLedgerService:
         is_demo: bool = False,
     ) -> dict[str, Any]:
         """Record an errata card under the same canonical_key and attach newer evidence."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         eff_verified = float(verified_at if verified_at is not None else eff_now)
         cid = _course_key(access.project)
 
@@ -933,7 +933,7 @@ class StudyLedgerService:
         now: float | None = None,
     ) -> dict[str, Any] | None:
         """Return a spoiler-free pedagogical guardrail prompt (never leaks full summary)."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         with paired_reader(self.svc, self.sidecar_path) as conn:
             # Reuse MemoryService's visibility checks against this snapshot
             # without rebinding the shared service or opening a new reader.
@@ -1004,7 +1004,7 @@ class StudyLedgerService:
         thr = float(pass_threshold)
         if not math.isfinite(thr) or thr < 0.0 or thr > 1.0:
             raise ValueError(f"pass_threshold must be within [0.0, 1.0]; got {pass_threshold!r}")
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
             live = tx.get_memory(access, memory_id, now=eff_now)
             if live is None:
@@ -1154,7 +1154,7 @@ class StudyLedgerService:
         force_unverified: bool = False,
     ) -> dict[str, Any]:
         """Confirm a memory as permanent only after a passing recall check (unless forced)."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
             passed_row = conn.execute(
                 """SELECT id FROM study.review_attempts
@@ -1200,7 +1200,7 @@ class StudyLedgerService:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Issue an in-process 5s monotonic ticket and open sensitive reflection fields."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         keys = [str(k) for k in field_keys if str(k).strip()]
         if not keys:
             return {"issued": False, "reason": "no_field_keys", "values": {}}
@@ -1251,7 +1251,7 @@ class StudyLedgerService:
         now: float | None = None,
     ) -> list[dict[str, Any]]:
         """Read-only forecast against MemoryService's 30/45/60/75/90d decay ladder."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         with closing(_audit_connect(self.svc.path)) as db:
             db.execute("BEGIN")
             return self._forecast_decay(db, access, eff_now)
@@ -1323,7 +1323,7 @@ class StudyLedgerService:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Forget a study note via MemoryService and scrub sidecar text on erase_text=True."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
             ok = tx.forget_memory(access, memory_id, now=eff_now, erase_text=erase_text)
             if not ok:
@@ -1380,7 +1380,7 @@ class StudyLedgerService:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Strictly read-only workspace snapshot for the StudyLedger frontend."""
-        eff_now = float(now if now is not None else time.time())
+        eff_now = stamp(now)
         cid = _course_key(access.project)
         with paired_reader(self.svc, self.sidecar_path) as conn:
             course_rows = conn.execute(

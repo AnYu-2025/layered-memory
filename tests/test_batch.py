@@ -612,3 +612,26 @@ class BatchMissBranchTests(unittest.TestCase):
         self.assertIsNone(row["score"])
         self.assertEqual(row["permanent_fields"]["address"], "新港西路")
 
+    def test_write_jsonl_retries_transient_replace_permission_error_on_win32(self):
+        from unittest import mock
+        from layered_memory import batch as batch_mod
+
+        target = Path(self.temp.name) / "retry.jsonl"
+        attempts = 0
+        real_replace = batch_mod.os.replace
+
+        def flaky_replace(src, dst):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 2:
+                raise PermissionError("simulated NTFS lock")
+            real_replace(src, dst)
+
+        with mock.patch.object(batch_mod.sys, "platform", "win32"), mock.patch.object(
+            batch_mod.os, "replace", side_effect=flaky_replace
+        ):
+            count = write_jsonl(target, [{"ok": True}])
+        self.assertEqual(count, 1)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"ok": True})
+

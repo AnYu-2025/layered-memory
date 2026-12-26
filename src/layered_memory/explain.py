@@ -552,15 +552,19 @@ class RecallExplainer:
             if not _table_exists(conn, GRAPH_TABLE):
                 return set()
             ids = sorted(visible_ids)
-            placeholders = ",".join("?" for _ in ids)
-            rows = conn.execute(
-                f"""SELECT src_id, dst_id FROM memory_links
-                    WHERE owner = ? AND relation = 'supersedes'
-                      AND src_id IN ({placeholders})
-                      AND dst_id IN ({placeholders})
-                    ORDER BY src_id, dst_id""",
-                (owner, *ids, *ids),
-            ).fetchall()
+            rows = []
+            for start in range(0, len(ids), 400):
+                chunk = ids[start : start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows.extend(
+                    conn.execute(
+                        f"""SELECT src_id, dst_id FROM memory_links
+                            WHERE owner = ? AND relation = 'supersedes'
+                              AND src_id IN ({placeholders})
+                            ORDER BY src_id, dst_id""",
+                        (owner, *chunk),
+                    ).fetchall()
+                )
         finally:
             conn.close()
         superseded: set[str] = set()

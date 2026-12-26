@@ -481,6 +481,51 @@ class FederationCoreTests(FederationTestCase):
         )
         self.assertIn("# Federated recall", markdown)
 
+    def test_l1_redacted_summary_preserved_across_recall_dedup_pack_markdown(self) -> None:
+        # Score = 0.70 * r + 0.15 * 0.2 + 0.15. With r = 0.3333 (1/3 token overlap),
+        # score = 0.4133 < 0.50 -> level == "L1" and Hit.summary is None.
+        self.make("l1-a", "alpha beta pork")
+        secondary, sec_svc = self._secondary("l1-sec.db")
+        self.make("l1-b", "gamma delta pork", service=sec_svc)
+        aged_now = NOW + 80 * DAY
+        direct = self.svc.search(self.access, "pork rice noodle", now=aged_now)
+        self.assertTrue(direct.hits)
+        self.assertEqual(direct.hits[0].level, "L1")
+        self.assertIsNone(direct.hits[0].summary)
+
+        sources = (FederatedSource("sec", secondary, weight=1.0),)
+        recalled = federated_recall(
+            self.db,
+            self.access,
+            "pork rice noodle",
+            sources,
+            dedup=True,
+            now=aged_now,
+        )
+        self.assertEqual(len(recalled["results"]), 2)
+        for item in recalled["results"]:
+            self.assertEqual(item["level"], "L1")
+            self.assertIsNone(item["summary"])
+            self.assertEqual(item["also_in_sources"], [])
+
+        packed = federated_pack(
+            self.db,
+            self.access,
+            "pork rice noodle",
+            sources,
+            budget_tokens=800,
+            format="markdown",
+            now=aged_now,
+        )
+        self.assertEqual(packed["included"], [])
+        self.assertNotIn("alpha beta pork", packed["rendered"])
+        self.assertNotIn("gamma delta pork", packed["rendered"])
+
+        md = render_federated_markdown(recalled)
+        self.assertEqual(md.count("[L1 summary redacted]"), 2)
+        self.assertNotIn("alpha beta pork", md)
+        self.assertNotIn("gamma delta pork", md)
+
 
 class FederationSurfaceTests(FederationTestCase):
     def test_cli_federated_recall_and_pack_read_only(self) -> None:

@@ -649,6 +649,88 @@ class WebConsoleSecurityAndApiTests(unittest.TestCase):
             self.assertEqual(res["type"], "ValueError")
         self.assertEqual(app.current_now, orig_now)
 
+    def test_read_only_blocks_reset_and_all_mutations_without_touching_db(self) -> None:
+        from layered_memory.service import MemoryService
+
+        MemoryService(self.db_path)
+        before_bytes = self.db_path.read_bytes()
+        app = MemoryWebApp(
+            self.db_path,
+            owner="alice",
+            allow_reset=True,
+            read_only=True,
+            initial_now=float(100 * DAY),
+        )
+        host, port, _ = self._start_http(app)
+        tok = app.operator_token
+
+        for endpoint, payload in (
+            ("/api/reset-demo", {}),
+            ("/api/scenarios/run", {"scenario": "l1_search", "target": "live"}),
+            ("/api/decay", {"dry_run": False}),
+            ("/api/record", {"question": "q", "answer": "a", "source_key": "k"}),
+            ("/api/graph/link", {"src_id": "a", "dst_id": "b", "relation": "related"}),
+            ("/api/graph/unlink", {"src_id": "a", "dst_id": "b"}),
+            ("/api/snapshots/create", {"label": "blocked"}),
+            ("/api/consolidate/apply", {"dry_run": False}),
+            ("/api/handoff/import", {"packet": {}, "dry_run": False}),
+            ("/api/ingest", {"content": "# note", "dry_run": False}),
+        ):
+            code, res = self._http_json(
+                host, port, endpoint, method="POST", token=tok, payload=payload
+            )
+            self.assertEqual(code, 403, msg=(endpoint, res))
+            self.assertEqual(res["type"], "PermissionError")
+
+        self.assertTrue(self.db_path.exists())
+        self.assertEqual(self.db_path.read_bytes(), before_bytes)
+
+    def test_web_rejects_bool_and_non_finite_numeric_inputs(self) -> None:
+        import math
+        from layered_memory.web import _parse_details
+
+        with self.assertRaises(ValueError):
+            MemoryWebApp(self.db_path, initial_now=math.nan)
+        with self.assertRaises(ValueError):
+            _parse_details([{"key": "k", "value": "v", "depth": True}])
+        with self.assertRaises(ValueError):
+            _parse_details([{"key": "k", "value": "v", "expires_at": math.inf}])
+
+        app = MemoryWebApp(self.db_path, owner="alice", initial_now=float(100 * DAY))
+        host, port, _ = self._start_http(app)
+        tok = app.operator_token
+
+        for endpoint, payload in (
+            ("/api/search", {"query": "q", "limit": True}),
+            (
+                "/api/record",
+                {"question": "q", "answer": "a", "source_key": "s1", "summary": "sum", "admission_score": "nan"},
+            ),
+            (
+                "/api/attest",
+                {"memory_id": "m1", "version": 1, "observed_at": True},
+            ),
+            (
+                "/api/consolidate/apply",
+                {"dry_run": True, "threshold": "inf"},
+            ),
+        ):
+            code, res = self._http_json(
+                host, port, endpoint, method="POST", token=tok, payload=payload
+            )
+            self.assertEqual(code, 400, msg=(endpoint, payload, res))
+            self.assertEqual(res["type"], "ValueError")
+
+        conn = http.client.HTTPConnection(host, port, timeout=10)
+        try:
+            conn.request("DELETE", "/api/watches?name=w1&now=nan", headers={"X-LM-Operator-Token": tok})
+            resp = conn.getresponse()
+            body = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 400)
+            self.assertEqual(body["type"], "ValueError")
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

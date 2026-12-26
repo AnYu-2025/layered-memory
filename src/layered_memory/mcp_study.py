@@ -11,6 +11,7 @@ private fields never leave this module.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from typing import Any, Callable, Mapping
 from urllib.parse import unquote, urlparse
@@ -256,6 +257,8 @@ def _details_from_fields(raw: Any) -> tuple[Detail, ...]:
             if type(expires_at) not in (int, float) or isinstance(expires_at, bool):
                 raise ValueError(f"fields[{index}].expires_at must be a finite number")
             expires_at = float(expires_at)
+            if not math.isfinite(expires_at):
+                raise ValueError(f"fields[{index}].expires_at must be a finite number")
         items.append(Detail(key, label, value, depth=depth, expires_at=expires_at))
     return tuple(items)
 

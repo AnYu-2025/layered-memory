@@ -589,6 +589,34 @@ class SnapshotSurfaceTests(SnapshotTestCase):
         self.assertTrue(ready["ready"])
         _assert_no_canaries(self, json.dumps(ready, ensure_ascii=False))
 
+    def test_restore_snapshot_uses_private_stage_and_retries_replace(self) -> None:
+        from unittest import mock
+        from layered_memory import snapshots as snap_mod
+
+        bundle = self.root / "retry.tar.gz"
+        target = self.root / "restored.db"
+        MemoryService(self.db)
+        create_snapshot(self.db, bundle, label="retry", now=NOW)
+        attempts = 0
+        real_replace = snap_mod.os.replace
+
+        def flaky_replace(src: Path, dst: Path) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise PermissionError("simulated AV lock")
+            real_replace(src, dst)
+
+        with mock.patch.object(snap_mod.sys, "platform", "win32"), mock.patch.object(
+            snap_mod.os, "replace", side_effect=flaky_replace
+        ):
+            res = restore_snapshot(bundle, target, now=NOW)
+        self.assertTrue(res.ok)
+        self.assertEqual(attempts, 3)
+        self.assertTrue(target.is_file())
+        leftovers = list(self.root.glob(".lm-snap-restore-*"))
+        self.assertEqual(leftovers, [])
+
 
 if __name__ == "__main__":
     unittest.main()
