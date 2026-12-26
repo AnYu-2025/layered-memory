@@ -11,6 +11,7 @@ for f in src/layered_memory/__init__.py src/layered_memory/__main__.py \
          src/layered_memory/backup_alerts.py src/layered_memory/backup_drill.py src/layered_memory/backup_health.py \
          src/layered_memory/backup_incident.py src/layered_memory/backup_monitor.py src/layered_memory/backup_monitor_store.py \
          src/layered_memory/backup_auto.py src/layered_memory/backup_files.py src/layered_memory/backup_metrics.py \
+         src/layered_memory/backup_points.py src/layered_memory/backup_publish.py src/layered_memory/backup_recover.py \
          src/layered_memory/backup_retention.py src/layered_memory/backup_retire.py \
          src/layered_memory/backup.py src/layered_memory/batch.py src/layered_memory/cli.py \
          src/layered_memory/web.py src/layered_memory/web_ui.py \

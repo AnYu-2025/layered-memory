@@ -263,6 +263,60 @@ layered-memory-backup retire original.lmb --replacement replacement.lmb --new-pa
 
 原件已加密时，三条命令都加上 `--password-file /secure/old.key` 或 `--encrypt`。新旧口令必须不同。两份文件必须相互独立，清单完全一致，替代件必须能以新口令解密且通过数据库验证。工具拒绝 `lm-auto-` 前缀的托管名称、软链接和多重硬链接。请单独保护替代件，勿在执行期间移动或改写两份文件。
 
+## 选择和恢复托管备份
+
+自动备份保存在专用目录中。需要恢复时，先列出恢复点，再针对一份归档预演。以下命令均需要加密扩展和备份口令文件，支持 `--password-file -` 从标准输入读取口令。可用 `--lock-wait-seconds 30` 等待自动备份释放目录锁，范围 0 到 300 秒，默认 0。
+
+### 找到故障前的恢复点
+
+```bash
+layered-memory-backup points --dir /srv/memory/backups \
+  --password-file /secure/backup.key --limit 5
+```
+
+`points` 按时间从新到旧列出已经登记的归档。默认检查 20 份，`--limit` 允许 1 到 1000。指定 `--at-or-before '2026-12-18T09:30:00+08:00'` 可以查看该时刻及以前的恢复点。请用实际时间替换示例值，保留秒和时区，可带 1 到 6 位小数秒，UTC 可写为 `Z`。选择粒度是一整份备份，两次备份之间的写入无法逐笔回放。
+
+| 输出 | 如何判断 |
+| --- | --- |
+| `registered`、`matching`、`verified` | 目录登记总数、符合截止时间的总数、本次展示且验证通过的数量。全目录健康检查请使用 `health` |
+| `point_id`、`created_at` | 恢复点 ID 和登记的 UTC 时间。验证通过时，时间已和解密后的清单核对 |
+| `has_study`、`drill_current` | 是否包含学迹旁库、是否有匹配最新登记点的有效演练回执。旧点不继承最新点的回执 |
+| `status`、`issue` | 单行成功时为 `ok` 和 `null`。失败行保留在原位，`has_study` 为 `null`。检查 `archive_missing`、`archive_invalid`、`archive_changed` 或 `clock_rollback` |
+
+口令错误也可能导致 `archive_invalid`。先核对口令、目录及文件，再判断是否损坏。缺少加密扩展时报告 `encryption_unavailable`。只读取已登记的文件，未登记归档请单独处理。目录索引丢失时可对可信的单个归档使用 `verify`、`plan` 和 `restore`。
+
+### 预演与执行
+
+下例从列表中复制一项 `point_id`，对照现用库预演，要求包含学迹旁库。默认旁库路径会自动发现；自定义旁库需加 `--sidecar`。
+
+```bash
+layered-memory-backup recover --dir /srv/memory/backups --password-file /secure/backup.key \
+  --point-id '<point_id>' --against /srv/memory/memory.db --require-study \
+  --to /srv/memory/recovered
+```
+
+- 不指定恢复点时选最新登记点。也可把 `--point-id '<point_id>'` 换成 `--at-or-before '<带时区的时间>'`。两种选择方式互斥。若选中的归档缺失、损坏、时间异常或不满足要求，命令会停止。需要改用旧点时，请重新选点并预演。
+- 查看 `created_at`、`is_latest`、`database_bytes`、`has_study` 和 `drill_current`。如需强制要求当前有效的演练回执，预演和执行都加 `--require-drill`。没有有效回执时会报告 `drill_required`。
+- 查看 `comparison.changes`、`comparison.risks` 及顶层 `blockers`，核对受影响的记录和删除请求。发现会恢复已遗忘的记忆、丢失删除标记或逆转权限等风险时，执行会被阻止。现用库确已丢失时可省略 `--against` 和 `--sidecar`。此时 `comparison` 为 `null`，**无法自动检测备份之后的删除、擦除和权限变更**，切换前必须另行核对。
+
+确认 `blocked` 为 `false` 后，使用同一组参数和本次报告的**顶层** `plan_id`，不要使用 `comparison.plan_id`。执行时会重新验证归档和现用库。
+
+```bash
+layered-memory-backup recover --dir /srv/memory/backups --password-file /secure/backup.key \
+  --point-id '<point_id>' --against /srv/memory/memory.db --require-study \
+  --to /srv/memory/recovered --execute --expect-plan '<顶层 plan_id>'
+```
+
+恢复计划绑定目录索引、选点条件、归档文件、演练回执、目标路径及父目录、检查要求和现用库比较结果。新增自动备份、清理旧点、替换归档或更换目标等操作可能使计划失效。遇到 `recovery_plan_changed` 时重新预演。执行成功后 `executed` 为 `true`。先检查新目录中的副本，核对应用数据，再自行切换服务。命令不会切换正在运行的应用，也不会覆盖现用库。
+
+两条命令的退出码 0 表示所列点全部验证通过、预演无阻断或执行成功。退出码 1 表示列表无匹配、存在失败行或预演发现阻断。退出码 2 表示无法完成操作，例如目录不可用、没有可选点、计划过期或执行被拦截。运行期错误会向标准错误输出脱敏事件，可加 `--alert-dir` 和 `--alert-webhook-file`。命令语法错误只报告 `invalid_arguments`，可用对应的 `--help` 检查选项。
+
+### 恢复目录与空间
+
+`recover` 要求备份目录之外的新目标，父目录必须已存在且不能是符号链接。预演在私有系统临时目录校验，执行会在目标父目录下的私有临时目录暂存密文和解包后的数据库。另需在系统临时目录给解密后的 ZIP 和可选的现用库快照预留空间。
+
+`recover` 和 `restore` 都使用同一文件系统上的排他重命名，遇到已有目标（包括空目录）会停止。Linux 需要支持 `renameat2(RENAME_NOREPLACE)` 的系统库、内核和文件系统，macOS 需要 `renamex_np(RENAME_EXCL)`，Windows 使用系统重命名。缺少支持时会停止。请保持父目录私有、稳定并暂停同步工具。Linux 在 procfs 可用时通过打开的目录描述符定位暂存目录和清理文件。进程被强杀或目录被移动后，请检查原位置和移动后的目录是否遗留含明文的 `.lm-restore-*` 临时文件。
+
 ## 恢复前检查
 
 如果仍有可读取的现用库，建议使用 `plan` 对比归档和现用库，再以 `--against` 和 `--expect-plan` 进行受保护的恢复。两次操作都需要提供归档的口令选项。自定义现用旁路库路径时，两次都传入同一 `--sidecar`。只需从灾难中恢复且没有可用的参照库时，原有的 `restore --to` 仍可使用，它仅检查归档本身，无法识别之后的删除请求。

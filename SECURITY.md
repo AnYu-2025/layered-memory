@@ -103,6 +103,19 @@ authenticate lineage, or prevent writes after the comparison. Pause writers
 before an actual cutover and reconcile any external deletion requests.
 Restoring without a reference is still supported for disaster recovery.
 
+For managed backups, `points` verifies only the displayed selection. Use
+`health` to check the whole inventory. `recover` verifies the selected
+encrypted archive again and requires an approved plan for publication.
+Include `--against` when a live reference is available. A recovery point ID
+identifies registered bytes. It cannot authenticate the operator or establish
+that the local index is trustworthy. Keep the index and drill receipt private.
+
+Both restore commands require a trusted, stable destination parent on a
+filesystem with exclusive directory rename support. Linux with procfs also
+pins that parent for staging and cleanup. On other systems, moving the parent
+can strand plaintext staging files. Check for private temporary copies after
+an interruption. Do not let untrusted processes write to the staging area.
+
 StudyLedger writes attach the sidecar to the primary transaction. A matching
 commit marker in each file detects interrupted WAL commits or mixed copies.
 WAL crash atomicity remains per file. Legacy writers and direct SQL can bypass

@@ -4,6 +4,10 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added `points` to list and verify registered encrypted recovery points. Select a point by ID or an inclusive time limit. A damaged selection never silently falls back to an older copy.
+- Added preview-first `recover` with a reviewed plan bound to the selected archive, inventory, destination and optional live reference. Operators can require a StudyLedger sidecar or current drill receipt.
+- Both restore paths now recheck staged files and publish through an exclusive directory rename. Linux systems with procfs retain the original staging parent during cleanup. Added 65 regression tests for a total of 895. See the [recovery guide](docs/OPERATIONS.md).
+
 - Added independent check and delivery age limits to `monitor-status`, an opt-in strict exit code and Prometheus text output. Read-only probes use saved state without opening backups or sending notifications.
 - Added `monitor-retry` to preview and resume pending deliveries without a backup password. It verifies the original configuration, preserves event IDs and never advances the health check timestamp.
 - Monitor commands can wait for the state lock. The foreground watcher defers a check on lock contention and rejects inconsistent notification histories. Added 44 regression tests for a total of 830. See the [operator guide](docs/OPERATIONS.md).

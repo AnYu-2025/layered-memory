@@ -15,7 +15,7 @@ from typing import Any
 
 from layered_memory.backup import PRIMARY, STUDY, BackupError, _digest, _validate_snapshots, restore_backup
 from layered_memory.backup_crypto import password_bytes
-from layered_memory.backup_files import check_identity, fingerprint, identity, reject_link
+from layered_memory.backup_files import check_identity, fingerprint, identity, verify_restored_files
 from layered_memory.doctor import run_doctor
 
 
@@ -32,19 +32,6 @@ def _stage_archive(path: Path, target: Path, expected_sha256: str | None) -> dic
             raise BackupError("Archive changed during staging")
     check_identity(path, state)
     return state
-
-
-def _check_restored(folder: Path, files: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    reject_link(folder.lstat())
-    if set(files) not in ({PRIMARY}, {PRIMARY, STUDY}) or {p.name for p in folder.iterdir()} != set(files):
-        raise BackupError("Unexpected restored files")
-    states = {}
-    for name, expected in files.items():
-        state = fingerprint(folder / name)
-        if {"size": state["size"], "sha256": state["sha256"]} != expected:
-            raise BackupError("Restored bytes differ from manifest")
-        states[name] = state
-    return states
 
 
 def _rollback_probe(folder: Path, has_study: bool) -> None:
@@ -91,7 +78,7 @@ def drill_backup(
             phase = "restored file validation"
             files = manifest["files"]
             has_study = STUDY in files
-            restored_states = _check_restored(restored, files)
+            check_restored = verify_restored_files(restored, files, for_drill=True)
             _validate_snapshots(restored, has_study)
             phase = "deep diagnostics"
             doctor = run_doctor(restored / PRIMARY, deep=True)
@@ -99,9 +86,7 @@ def drill_backup(
                 raise BackupError("Restored health checks failed")
             phase = "write and rollback"
             # Deep diagnostics can take time. Do not open a replaced copy for writes.
-            reject_link(restored.lstat())
-            for name, expected in restored_states.items():
-                check_identity(restored / name, expected)
+            check_restored()
             _rollback_probe(restored, has_study)
             phase = "temporary cleanup"
         phase = "final archive validation"

@@ -190,16 +190,23 @@ def _read_drill(root: Path) -> dict[str, Any]:
     return data
 
 
-def _drill_current(root: Path, name: str, digest: str) -> bool:
+def _current_drill_receipt(root: Path, name: str, digest: str) -> dict[str, Any] | None:
+    """Return precisely the receipt we validated, or None for an unfinished or invalid drill."""
     try:
         receipt = _read_drill(root)
         if (receipt["archive"] != name or receipt["sha256"] != digest
                 or receipt["completed_at"] is None):
-            return False
+            return None
         completed = datetime.fromisoformat(receipt["completed_at"])
-        return completed <= _now() and _stamp(completed) >= name.removeprefix("lm-auto-").split("-")[0]
+        if completed <= _now() and _stamp(completed) >= name.removeprefix("lm-auto-").split("-")[0]:
+            return receipt
     except (OSError, ValueError, RecursionError):
-        return False
+        return None
+    return None
+
+
+def _drill_current(root: Path, name: str, digest: str) -> bool:
+    return _current_drill_receipt(root, name, digest) is not None
 
 
 def _run_drill(root: Path, index: dict[str, Any], key: bytes) -> dict[str, Any]:

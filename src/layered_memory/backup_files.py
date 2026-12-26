@@ -1,4 +1,4 @@
-"""Checks shared by automatic retention and explicit retirement of a rekeyed backup."""
+"""Checks shared by backup retention, retirement, verification and recovery."""
 
 # SPDX-License-Identifier: MIT
 
@@ -14,7 +14,7 @@ from errno import EEXIST, ENOTEMPTY
 from pathlib import Path
 from typing import Any
 
-from layered_memory.backup import BackupError, _digest
+from layered_memory.backup import PRIMARY, STUDY, BackupError, _digest
 
 
 def sync_directory(path: Path) -> None:
@@ -54,6 +54,48 @@ def fingerprint(path: Path) -> dict[str, Any]:
 def check_identity(path: Path, expected: dict[str, Any]) -> None:
     if identity(path.lstat()) != {k: v for k, v in expected.items() if k != "sha256"}:
         raise BackupError("Archive changed after verification")
+
+
+def verify_restored_files(
+    folder: Path, files: dict[str, Any], *, for_drill: bool = False,
+) -> Callable[[], None]:
+    """Check restored bytes and retain a cheap final guard for both databases."""
+    directory = folder.lstat()
+    reject_link(directory)
+    if not stat.S_ISDIR(directory.st_mode) or set(files) not in ({PRIMARY}, {PRIMARY, STUDY}):
+        raise BackupError("Unexpected restored files")
+    states = {name: identity((folder / name).lstat()) for name in files}
+
+    allowed_logs: set[str] = set()
+
+    def recheck() -> None:
+        current = folder.lstat()
+        reject_link(current)
+        if not os.path.samestat(current, directory):
+            raise BackupError("Restored directory changed")
+        for entry in folder.iterdir():
+            if entry.name in files:
+                continue
+            if entry.name not in allowed_logs:
+                raise BackupError("Unexpected restored directory member")
+            info = identity(entry.lstat())
+            if entry.name.endswith("-wal") and info["size"]:
+                raise BackupError("Unexpected WAL contents in recovery drill")
+        for name, expected in states.items():
+            check_identity(folder / name, expected)
+
+    recheck()
+    for name, spec in files.items():
+        state = fingerprint(folder / name)
+        if state != {**states[name], "sha256": spec["sha256"]} or state["size"] != spec["size"]:
+            raise BackupError("Restored bytes differ from manifest")
+    # Hashing the sidecar may take long enough for the primary to change.
+    recheck()
+    if for_drill:
+        # Read-only diagnostics on a disposable WAL-mode copy can leave
+        # shared memory and an empty WAL. Publication never allows these.
+        allowed_logs = {name + suffix for name in files for suffix in ("-shm", "-wal")}
+    return recheck
 
 
 def plan_id(payload: dict[str, Any]) -> str:

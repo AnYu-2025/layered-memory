@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **830** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **895** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -293,6 +293,16 @@ layered-memory-backup prune --dir backups --password-file /secure/backup.key
 ```
 
 默认每 24 小时备份一次，保留最近 7 份、最近 7 个有备份的日、4 个周和 6 个月各自的最新一份，以及不足 24 小时的全部备份。按 UTC 计算，取并集。默认不删除。手动执行 `prune` 要求同时提供 `--execute --expect-plan <plan_id>`。也可显式使用 `auto --prune`，在新备份成功后自动清理。手工旧归档需用 `retire` 核验加密替代件。详见[调度、保留和清理指南](docs/OPERATIONS.md#自动备份与保留策略)。
+
+### 选择自动备份恢复点
+
+```bash
+layered-memory-backup points --dir backups --password-file /secure/backup.key --limit 5
+layered-memory-backup recover --dir backups --password-file /secure/backup.key \
+  --against memory.db --to recovered
+```
+
+`points` 逐份验证列出的归档，保留缺失或损坏的记录。`recover` 默认预演恢复最新登记点。也可用 `--point-id` 指定一份，或用 `--at-or-before` 选择指定时刻及以前的最新一份。选中点无法验证时停止。核对报告后以相同参数加上 `--execute --expect-plan '<顶层 plan_id>'`，只会发布到新目录。详见[选择和恢复托管备份](docs/OPERATIONS.md#选择和恢复托管备份)。
 
 ### 备份健康检查、恢复演练与告警
 

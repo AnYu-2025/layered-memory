@@ -97,6 +97,9 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "src" / "layered_memory" / "backup_monitor.py",
         root / "src" / "layered_memory" / "backup_monitor_store.py",
         root / "src" / "layered_memory" / "backup_files.py",
+        root / "src" / "layered_memory" / "backup_points.py",
+        root / "src" / "layered_memory" / "backup_publish.py",
+        root / "src" / "layered_memory" / "backup_recover.py",
         root / "src" / "layered_memory" / "backup_retention.py",
         root / "src" / "layered_memory" / "backup_retire.py",
         root / "src" / "layered_memory" / "recovery.py",
@@ -480,6 +483,18 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
     if (scheduled.returncode != 2 or json.loads(scheduled.stderr)["code"] != "encryption_unavailable"
             or any((scratch / "scheduled").rglob("*.lmb")) or (scratch / "scheduled/.lm-auto.json").exists()):
         raise RuntimeError("Automatic backups must fail closed without encryption support")
+    # Both managed recovery commands must be present without extras. A typo
+    # in the repository path cannot create a source or an output directory.
+    for operation, options in (("points", []), ("recover", ["--to", "managed-copy"])):
+        attempt = subprocess.run(
+            [str(backup), operation, "--dir", "missing", "--password-file", "-", *options],
+            input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+        )
+        if (attempt.returncode != 2 or attempt.stdout or json.loads(attempt.stderr)["operation"] != operation
+                or (scratch / "missing").exists() or (scratch / "managed-copy").exists()
+                or b"packaging-smoke" in attempt.stderr):
+            raise RuntimeError("Installed recovery command failed to reject a missing repository")
+
     # An absent repository should be reported without initializing it.
     # The isolated CLI must be able to deliver a local event without extras.
     check = subprocess.run(
@@ -638,6 +653,9 @@ def check_packaging(
                 "src/layered_memory/backup_monitor.py",
                 "src/layered_memory/backup_monitor_store.py",
                 "src/layered_memory/backup_files.py",
+                "src/layered_memory/backup_points.py",
+                "src/layered_memory/backup_publish.py",
+                "src/layered_memory/backup_recover.py",
                 "src/layered_memory/backup_retention.py",
                 "src/layered_memory/backup_retire.py",
                 "src/layered_memory/recovery.py",

@@ -23,10 +23,12 @@ from urllib.parse import urlsplit
 from layered_memory.backup_files import fingerprint, identity, reject_link, sync_directory
 
 
-_OPERATIONS = {"auto", "health", "drill", "prune", "create", "verify", "restore", "retire", "rekey", "plan"}
+_OPERATIONS = {"auto", "health", "drill", "prune", "create", "verify", "restore", "retire", "rekey", "plan",
+               "points", "recover"}
 _CODES = {
     "operation_failed", "credentials_failed", "configuration_failed", "backup_failed",
     "drill_failed", "prune_failed", "health_failed", "unhealthy", "output_failed", "encryption_unavailable",
+    "points_unavailable", "recovery_failed", "recovery_blocked", "recovery_plan_changed",
 }
 _MAX_URL = 4096
 

@@ -27,7 +27,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, NoReturn
 
 from layered_memory import APP_ID, SCHEMA, SCHEMA_VERSION, __version__
 from layered_memory.backup_crypto import (
@@ -490,6 +490,9 @@ def restore_backup(
     expected_plan_id: str | None = None,
 ) -> dict[str, Any]:
     """Publish a verified copy into a new directory, optionally checking a prior plan."""
+    from layered_memory.backup_files import verify_restored_files
+    from layered_memory.backup_publish import publish_restored_directory, restore_workspace
+
     if against is None:
         if expected_plan_id is not None or sidecar_path is not None:
             raise BackupError("--expect-plan and --sidecar require --against")
@@ -497,13 +500,12 @@ def restore_backup(
         raise BackupError("Guarded restore requires --expect-plan from a previous plan")
     target = Path(target_dir)
     _require_new_target(target)
-    with (_backup_errors(), ExitStack() as stack,
-          tempfile.TemporaryDirectory(dir=target.parent, prefix=".lm-restore-") as tmp):
+    with _backup_errors(), ExitStack() as stack, restore_workspace(target.parent) as tmp:
         check_unchanged = None
         if against is not None:
             sources, check_unchanged = stack.enter_context(_watch_reference(against, sidecar_path))
             _guard_sqlite_paths(target, sources)
-        stage = Path(tmp) / "restored"
+        stage = tmp / "restored"
         stage.mkdir(mode=0o700)
         manifest = _unpack_checked(Path(archive_path), stage, password)
         if check_unchanged is not None:
@@ -512,10 +514,12 @@ def restore_backup(
                 raise BackupError("Restore plan changed or invalid. Run plan again")
             if report["blocked"]:
                 raise BackupError("Restore blocked by safety checks: " + ", ".join(report["blockers"]))
+        check_restored = verify_restored_files(stage, manifest["files"])
         _require_new_target(target)
         if check_unchanged is not None:
             check_unchanged()
-        stage.rename(target)
+        check_restored()
+        publish_restored_directory(stage, target)
         return manifest
 
 
@@ -569,6 +573,33 @@ def _alert(ns: argparse.Namespace, code: str) -> None:
 def _print_result(data: dict[str, Any], *, compact: bool = False) -> None:
     with _backup_errors(alert_code="output_failed"):
         print(json.dumps(data, indent=None if compact else 2), flush=True)
+
+
+def _run_recovery(ns: argparse.Namespace) -> int:
+    with _backup_errors(alert_code="credentials_failed"):
+        key = _password_file(ns.password_file)
+    if ns.command == "points":
+        from layered_memory.backup_points import list_recovery_points
+
+        result = list_recovery_points(ns.dir, password=key, at_or_before=ns.at_or_before,
+                                      limit=ns.limit, lock_wait_seconds=ns.lock_wait_seconds)
+        problem = "points_unavailable" if result["status"] != "ok" else None
+    else:
+        from layered_memory.backup_recover import recover_backup
+
+        result = recover_backup(
+            ns.dir, ns.to, password=key, point_id=ns.point_id, at_or_before=ns.at_or_before,
+            require_study=ns.require_study, require_drill=ns.require_drill, against=ns.against,
+            sidecar_path=ns.sidecar, execute=ns.execute, expected_plan_id=ns.expect_plan,
+            lock_wait_seconds=ns.lock_wait_seconds,
+        )
+        problem = "recovery_blocked" if result["blocked"] else None
+    del key
+    _print_result(result)
+    if problem:
+        _alert(ns, problem)
+        return 1
+    return 0
 
 
 def _run_schedule(ns: argparse.Namespace) -> int:
@@ -686,8 +717,20 @@ def _run_monitor(ns: argparse.Namespace) -> int:
         time.sleep((ns.check_minutes or 60) * 60)
 
 
+class _RecoveryParser(argparse.ArgumentParser):
+    """Malformed recovery options can contain sensitive paths or misplaced secrets."""
+
+    def error(self, message: str) -> NoReturn:
+        from layered_memory.backup_alerts import _stderr
+
+        _stderr(json.dumps({"event": "invalid_arguments", "code": "configuration_failed"}))
+        raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    args = sys.argv[1:] if argv is None else argv
+    parser_class = _RecoveryParser if args and args[0] in ("points", "recover") else argparse.ArgumentParser
+    parser = parser_class(
         prog="layered-memory-backup",
         description="Full SQLite backups of all owners and private text. Authenticated encryption requires "
                     "layered-memory[backup] and --encrypt or --password-file.",
@@ -748,6 +791,24 @@ def main(argv: list[str] | None = None) -> int:
     target = drill.add_mutually_exclusive_group(required=True)
     target.add_argument("--dir", type=Path, help="Rehearse the newest managed backup and record success")
     target.add_argument("--archive", type=Path, help="Rehearse a standalone backup without saving a receipt")
+    points = sub.add_parser("points", allow_abbrev=False, help="List and verify registered recovery points")
+    points.add_argument("--limit", type=int, default=20, help="Maximum points to verify, 1 to 1000 (default 20)")
+    recover = sub.add_parser("recover", allow_abbrev=False, help="Preview or restore one registered recovery point",
+                             description="Defaults to the newest registered point. Never falls back on failure. "
+                                         "Review the plan before restoring to a new directory.")
+    recover.add_argument("--to", type=Path, required=True, help="New destination directory outside the repository")
+    selection = recover.add_mutually_exclusive_group()
+    selection.add_argument("--point-id", help="Exact point ID from the points command")
+    cutoff_help = "Newest first, up to this ISO 8601 time including seconds and timezone"
+    selection.add_argument("--at-or-before", help=cutoff_help)
+    points.add_argument("--at-or-before", help=cutoff_help)
+    for command in (points, recover):
+        command.add_argument("--lock-wait-seconds", type=int, default=0,
+                             help="Wait up to 300 seconds for the backup directory lock (default 0)")
+    recover.add_argument("--require-study", action="store_true", help="Require a verified StudyLedger sidecar")
+    recover.add_argument("--require-drill", action="store_true", help="Require a current managed drill receipt")
+    recover.add_argument("--execute", action="store_true", help="Publish the selected point after checking the plan")
+    recover.add_argument("--expect-plan", metavar="PLAN_ID", help="Reviewed recover plan ID, required with --execute")
     prune = sub.add_parser("prune", allow_abbrev=False, help="Preview cleanup of managed encrypted backups")
     rule_help = {
         "keep_last": "Always keep at least this many recent copies (minimum 1)",
@@ -756,9 +817,9 @@ def main(argv: list[str] | None = None) -> int:
         "keep_monthly": "Keep one per occupied UTC month, newest first",
         "min_age_hours": "Protect all backups younger than this many hours",
     }
-    for command in (auto, prune, health, monitor, retry):
+    for command in (auto, prune, health, monitor, retry, points, recover):
         command.add_argument("--dir", type=Path, required=True, help="Dedicated automatic backup directory")
-    for command in (auto, prune, health, drill, monitor):
+    for command in (auto, prune, health, drill, monitor, points, recover):
         command.add_argument("--password-file", type=Path, required=True,
                              help="One-line password file ('-' for stdin except with --watch)")
     for command in (auto, prune):
@@ -774,7 +835,7 @@ def main(argv: list[str] | None = None) -> int:
     plan.add_argument("archive", type=Path)
     plan.add_argument("--fail-on-risk", action="store_true",
                       help="Emit the JSON report and exit 1 if the restore would be blocked")
-    for command in (plan, restore):
+    for command in (plan, restore, recover):
         command.add_argument("--against", type=Path, required=command is plan,
                              help="Current database to compare with the archive")
         command.add_argument("--sidecar", type=Path, help="Explicit sidecar of the current database")
@@ -800,12 +861,15 @@ def main(argv: list[str] | None = None) -> int:
         credentials.add_argument("--encrypt", action="store_true", help="Prompt securely for a password")
         credentials.add_argument("--password-file", type=Path, metavar="PATH",
                                  help="Use encryption with a single-line password file ('-' reads stdin)")
-    for command in (create, verify, restore, plan, rekey, retire, auto, prune, health, drill, monitor, retry):
+    for command in (create, verify, restore, plan, rekey, retire, auto, prune, health, drill, monitor, retry,
+                    points, recover):
         command.add_argument("--alert-dir", type=Path, help="Write private JSON notifications to this directory")
         command.add_argument("--alert-webhook-file", type=Path,
                              help="Private file containing the HTTPS destination for notifications")
-    ns = parser.parse_args(argv)
+    ns = parser.parse_args(args)
     try:
+        if ns.command in {"points", "recover"}:
+            return _run_recovery(ns)
         if ns.command in {"monitor", "monitor-status", "monitor-retry"}:
             return _run_monitor(ns)
         if ns.command in {"auto", "prune", "health", "drill"}:
@@ -860,6 +924,7 @@ def main(argv: list[str] | None = None) -> int:
         failure = {
             "create": "backup_failed", "auto": "backup_failed", "drill": "drill_failed",
             "prune": "prune_failed", "health": "health_failed",
+            "points": "points_unavailable", "recover": "recovery_failed",
         }
         configured = ns.alert_dir is not None or ns.alert_webhook_file is not None
         if configured or ns.command in failure:
