@@ -36,6 +36,7 @@ coverage-report/html/
 *.sqlite
 *.sqlite3
 *.lmb
+*.restore-plan.json
 .lm-create-*/
 .lm-restore-*/
 .lm-snap-*/

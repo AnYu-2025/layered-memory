@@ -88,6 +88,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "src" / "layered_memory" / "__main__.py",
         root / "src" / "layered_memory" / "backup.py",
         root / "src" / "layered_memory" / "backup_crypto.py",
+        root / "src" / "layered_memory" / "recovery.py",
         root / "src" / "layered_memory" / "study_transaction.py",
         root / "src" / "layered_memory" / "batch.py",
         root / "src" / "layered_memory" / "cli.py",
@@ -444,7 +445,11 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
         raise RuntimeError("Missing encryption support did not fail safely")
     created = run(backup, "create", "--db", "source.db", "-o", "backup.lmb")
     checked = run(backup, "verify", "backup.lmb")
-    restored = run(backup, "restore", "backup.lmb", "--to", "restored")
+    recovery = run(backup, "plan", "backup.lmb", "--against", "source.db")
+    if recovery["blocked"] or any(recovery["changes"].values()):
+        raise RuntimeError("Fresh backup differs from its source")
+    restored = run(backup, "restore", "backup.lmb", "--to", "restored",
+                   "--against", "source.db", "--expect-plan", recovery["plan_id"])
     if created["files"] != checked["files"] or restored["files"] != checked["files"]:
         raise RuntimeError("Installed backup commands returned inconsistent manifests")
 
@@ -457,6 +462,18 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
     applied = run(cli, *decay, "--expect-plan", preview["plan_id"])
     if not preview["actions"] or applied["actions"] != preview["actions"]:
         raise RuntimeError("Installed guarded decay did not apply the previewed actions")
+
+    # This archive would resurrect the forgotten memory in the restored copy.
+    current = str(Path("restored") / "memory.db")
+    blocked = run(backup, "plan", "backup.lmb", "--against", current)
+    if not blocked["blocked"] or "forgotten_memories" not in blocked["blockers"]:
+        raise RuntimeError("Restore preview did not detect a forgotten memory")
+    refused = subprocess.run(
+        [str(backup), "restore", "backup.lmb", "--to", "refused", "--against", current,
+         "--expect-plan", blocked["plan_id"]], cwd=scratch, env=env, capture_output=True,
+    )
+    if refused.returncode != 2 or (scratch / "refused").exists():
+        raise RuntimeError("Guarded restore failed to block a privacy regression")
 
 
 def check_packaging(
@@ -528,6 +545,7 @@ def check_packaging(
                 "src/layered_memory/py.typed",
                 "src/layered_memory/backup.py",
                 "src/layered_memory/backup_crypto.py",
+                "src/layered_memory/recovery.py",
                 "src/layered_memory/study_transaction.py",
                 "src/layered_memory/snapshots.py",
                 "src/layered_memory/ingest.py",
@@ -605,7 +623,7 @@ def check_packaging(
             raise RuntimeError(f"Unexpected smoke output: {smoke_out}")
 
         _check_installed_backup(venv_dir, wheel_dir)
-        print(f"  wheel={wheel_path.name} + sdist + isolated CLI/API, backup & guarded decay smoke OK")
+        print(f"  wheel={wheel_path.name} + sdist + isolated CLI/API, backup, guarded restore & decay smoke OK")
     finally:
         shutil.rmtree(wheel_dir, ignore_errors=True)
         shutil.rmtree(venv_dir, ignore_errors=True)

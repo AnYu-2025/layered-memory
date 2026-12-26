@@ -38,6 +38,19 @@ old copies in deletion policies. Restore only trusted data into fresh directorie
 A password authenticates possession of the shared secret, without identifying
 a specific sender. Plaintext archive checksums detect accidental corruption.
 
+Use `rekey` to encrypt a legacy archive or rotate its password. Only the new
+file uses the new password. The original archive and its copies remain readable
+with their original credentials. Keep temporary storage private during rotation.
+
+An older backup can reintroduce erased content or remove tombstones. When
+a current database is available, inspect `plan --against` and supply both
+`--against` and `--expect-plan` to `restore`. The guard recomputes the comparison,
+rejects stale plans and blocks detected privacy regressions. It compares all
+owners and exposes aggregate counts only. It cannot infer unrecorded deletions,
+authenticate lineage, or prevent writes after the comparison. Pause writers
+before an actual cutover and reconcile any external deletion requests.
+Restoring without a reference is still supported for disaster recovery.
+
 StudyLedger writes attach the sidecar to the primary transaction. A matching
 commit marker in each file detects interrupted WAL commits or mixed copies.
 WAL crash atomicity remains per file. Legacy writers and direct SQL can bypass

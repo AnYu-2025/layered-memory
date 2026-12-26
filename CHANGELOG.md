@@ -4,6 +4,9 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added `layered-memory-backup rekey` to upgrade plaintext backups or rotate passwords. The new encrypted copy is verified before publication and preserves the original manifest and SQLite bytes.
+- Added `plan --against` and guarded `restore --against --expect-plan`. Aggregate reports cover both databases. Stale plans and detected reversals of deletion or access restrictions stop publication. Added 45 regression tests for a total of 606. See the [recovery drill](docs/OPERATIONS.md).
+
 - Added authenticated encrypted `.lmb` archives via `layered-memory-backup --encrypt` or `--password-file` on each subcommand. Optional `[backup]` installs cryptography for Argon2id and AES-256-GCM. Old plaintext backups remain readable.
 - StudyLedger now commits paired changes in an attached SQLite transaction, including course imports and relay history. Workspace and quiz reads share a consistent snapshot. Paired commit markers detect divergent WAL files in writes, backup, restore and doctor. See [recovery instructions](docs/OPERATIONS.md). Added 34 tests for a total of 561.
 

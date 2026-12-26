@@ -24,11 +24,16 @@ _CHUNK = 1024 * 1024
 MAX_PASSWORD_BYTES = 4096
 
 
-def _cipher(password: str | bytes, header: bytes, tag: bytes | None = None) -> Any:
+def password_bytes(password: str | bytes) -> bytes:
     if isinstance(password, str):
         password = password.encode("utf-8")
     if not isinstance(password, bytes) or not password.strip() or len(password) > MAX_PASSWORD_BYTES:
         raise ValueError("Provide a nonblank backup password of at most 4096 bytes")
+    return password
+
+
+def _cipher(password: str | bytes, header: bytes, tag: bytes | None = None) -> Any:
+    password = password_bytes(password)
     try:
         from cryptography.exceptions import UnsupportedAlgorithm
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes

@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **561** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **606** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -271,7 +271,17 @@ layered-memory --db memory.db --owner u --session s decay --only-project p --dry
 
 核对操作列表后，用返回的 `now` 和 `plan_id`，保持范围不变，执行 `--now "$at" decay --only-project p --expect-plan "$plan"`。计划发生变化时整次拒绝。两套本地 Web 界面也支持预演、取消和确认。
 
-使用 `layered-memory-backup restore before.lmb --to recovered --encrypt` 恢复到新目录。原库保持原样。完整演练和适用边界见[备份、恢复与衰减操作手册](docs/OPERATIONS.md)。
+**恢复前核对删除与权限变化。** 当现用库仍可读取时，先对比两份数据库。预检只返回汇总数量和风险项。核对差异后，将报告中的 `plan_id` 赋给 `approved` 再执行恢复。
+
+```bash
+layered-memory-backup plan before.lmb --against memory.db --encrypt --fail-on-risk
+layered-memory-backup restore before.lmb --to recovered --encrypt \
+  --against memory.db --expect-plan "$approved"
+```
+
+两步之间数据发生变化，或者恢复会带回已遗忘的内容时，工具会拒绝发布。恢复只写入新目录。现用库已丢失时可使用 `restore before.lmb --to recovered --encrypt`，此时只能验证归档本身。
+
+使用 `layered-memory-backup rekey before.lmb --encrypt -o rotated.lmb` 轮换口令。为旧明文归档加密时省略 `--encrypt`，新归档始终使用加密。原归档保持不变。详见[备份、恢复与衰减操作手册](docs/OPERATIONS.md)。
 
 ### 批量导入与预演
 

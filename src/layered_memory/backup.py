@@ -13,6 +13,8 @@ import getpass
 import hashlib
 import json
 import os
+import re
+import secrets
 import sqlite3
 import stat
 import sys
@@ -20,14 +22,14 @@ import tempfile
 import time
 import warnings
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any
 
 from layered_memory import APP_ID, SCHEMA, SCHEMA_VERSION, __version__
-from layered_memory.backup_crypto import MAX_PASSWORD_BYTES, archive_reader, archive_writer
+from layered_memory.backup_crypto import MAX_PASSWORD_BYTES, archive_reader, archive_writer, password_bytes
 from layered_memory.study_transaction import PAIR_TABLE, PairMismatch, check_pair, generation
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
@@ -199,6 +201,77 @@ def _require_new_target(target: Path) -> None:
         raise BackupError(f"Target parent directory does not exist: {target.parent}")
 
 
+def _guard_sqlite_paths(target: Path, sources: dict[str, Path]) -> None:
+    db = sources[PRIMARY]
+    # SQLite can create these files on a later connection even when absent now.
+    destination = target.parent.resolve() / target.name
+    for path in (default_sidecar_path(db), *sources.values()):
+        resolved = path.resolve()
+        if any(destination == Path(str(resolved) + suffix) for suffix in ("", "-wal", "-shm", "-journal")):
+            raise BackupError(f"Reserved SQLite path: {target}")
+
+
+def _source_files(
+    db: Path, sidecar_path: str | Path | None, include_study: bool = True,
+) -> dict[str, Path]:
+    sources = {PRIMARY: db}
+    if not include_study and sidecar_path is not None:
+        raise BackupError("Cannot specify a sidecar in primary-only mode")
+    if include_study:
+        sidecar = Path(sidecar_path) if sidecar_path is not None else default_sidecar_path(db)
+        if sidecar_path is not None or os.path.lexists(sidecar):
+            if not sidecar.is_file() or (db.is_file() and sidecar.samefile(db)):
+                raise BackupError("Expected a separate StudyLedger sidecar file")
+            sources[STUDY] = sidecar
+    return sources
+
+
+def _prepare_snapshot(sources: dict[str, Path], folder: Path, *, primary_only: bool = False) -> None:
+    _copy_snapshots(sources, folder)
+    if STUDY not in sources:
+        with closing(_read_only(folder / PRIMARY, snapshot=True)) as snapshot:
+            paired = generation(snapshot) is not None
+        if paired and not primary_only:
+            raise BackupError("Paired StudyLedger database missing. Supply --sidecar or --primary-only")
+        if paired:
+            # Explicit single-file restores must be able to start a new
+            # ledger. Detach the marker on the disposable copy only.
+            with closing(sqlite3.connect(folder / PRIMARY)) as standalone:
+                standalone.execute(f"DROP TABLE main.{PAIR_TABLE}")
+                standalone.commit()
+    _validate_snapshots(folder, STUDY in sources)
+
+
+def _file_digests(folder: Path, sources: dict[str, Path]) -> dict[str, dict[str, Any]]:
+    files = {}
+    for name in sources:
+        with (folder / name).open("rb") as stream:
+            files[name] = _digest(stream)
+    return files
+
+
+def _publish_archive(
+    target: Path, folder: Path, manifest: dict[str, Any], password: str | bytes | None,
+    *, verify_output: bool = False,
+) -> None:
+    """Publish only after closing the authenticated stream and syncing the file."""
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".lm-create-") as out:
+        staged = Path(out) / "snapshot.lmb"
+        with staged.open("xb") as output:
+            os.chmod(staged, 0o600)
+            with (archive_writer(output, password) as stream_out,
+                  zipfile.ZipFile(stream_out, "w", compression=zipfile.ZIP_STORED) as archive):
+                archive.writestr(MANIFEST, json.dumps(manifest, sort_keys=True))
+                for name in manifest["files"]:
+                    archive.write(folder / name, arcname=name)
+            output.flush()
+            os.fsync(output.fileno())
+        if verify_output and verify_backup(staged, password=password) != manifest:
+            raise BackupError("Re-encrypted archive does not match the verified input")
+        # Link rather than replace so even a concurrent creator wins safely.
+        os.link(staged, target)
+
+
 def create_backup(
     db_path: str | Path,
     archive_path: str | Path,
@@ -210,64 +283,21 @@ def create_backup(
     """Publish a new snapshot. A supplied password always requires encryption."""
     db, target = Path(db_path).resolve(), Path(archive_path)
     _require_new_target(target)
-    sources = {PRIMARY: db}
-    if not include_study and sidecar_path is not None:
-        raise BackupError("Cannot specify a sidecar in primary-only mode")
-    if include_study:
-        sidecar = Path(sidecar_path) if sidecar_path is not None else default_sidecar_path(db)
-        if sidecar_path is not None or os.path.lexists(sidecar):
-            if not sidecar.is_file() or (db.is_file() and sidecar.samefile(db)):
-                raise BackupError("Expected a separate StudyLedger sidecar file")
-            sources[STUDY] = sidecar
-
-    # SQLite can create these files on a later connection even when absent now.
-    destination = target.parent.resolve() / target.name
-    for path in (default_sidecar_path(db), *sources.values()):
-        resolved = path.resolve()
-        if any(destination == Path(str(resolved) + suffix) for suffix in ("", "-wal", "-shm", "-journal")):
-            raise BackupError(f"Reserved SQLite path: {target}")
-
-    # Plain SQLite snapshots stay in private system scratch space, even when
-    # exporting an encrypted archive to removable or shared storage.
-    with (_backup_errors(), tempfile.TemporaryDirectory(prefix="lm-snapshot-") as tmp,
-          tempfile.TemporaryDirectory(dir=target.parent, prefix=".lm-create-") as out):
+    sources = _source_files(db, sidecar_path, include_study)
+    _guard_sqlite_paths(target, sources)
+    # Plain SQLite snapshots stay in private system scratch space even
+    # when exporting encrypted backups to removable or shared storage.
+    with _backup_errors(), tempfile.TemporaryDirectory(prefix="lm-snapshot-") as tmp:
         folder = Path(tmp)
-        _copy_snapshots(sources, folder)
-        if STUDY not in sources:
-            with closing(_read_only(folder / PRIMARY, snapshot=True)) as snapshot:
-                paired = generation(snapshot) is not None
-            if paired and include_study:
-                raise BackupError("Paired StudyLedger database missing. Supply --sidecar or --primary-only")
-            if paired:
-                # Explicit single-file restores must be able to start a new
-                # ledger. Detach the marker on the disposable copy only.
-                with closing(sqlite3.connect(folder / PRIMARY)) as standalone:
-                    standalone.execute(f"DROP TABLE main.{PAIR_TABLE}")
-                    standalone.commit()
-        _validate_snapshots(folder, STUDY in sources)
-        files = {}
-        for name in sources:
-            with (folder / name).open("rb") as stream:
-                files[name] = _digest(stream)
+        _prepare_snapshot(sources, folder, primary_only=not include_study)
         manifest = {
             "format": FORMAT,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "package_version": __version__,
             "schema_version": SCHEMA_VERSION,
-            "files": files,
+            "files": _file_digests(folder, sources),
         }
-        staged = Path(out) / "snapshot.lmb"
-        with staged.open("xb") as output:
-            os.chmod(staged, 0o600)
-            with (archive_writer(output, password) as stream_out,
-                  zipfile.ZipFile(stream_out, "w", compression=zipfile.ZIP_STORED) as archive):
-                archive.writestr(MANIFEST, json.dumps(manifest, sort_keys=True))
-                for name in sources:
-                    archive.write(folder / name, arcname=name)
-            output.flush()
-            os.fsync(output.fileno())
-        # Link rather than replace so even a concurrent creator wins safely.
-        os.link(staged, target)
+        _publish_archive(target, folder, manifest, password)
         return manifest
 
 
@@ -298,7 +328,19 @@ def _manifest(archive: zipfile.ZipFile) -> dict[str, Any]:
     if (set(data) != {"files", "format", "schema_version", "created_at", "package_version"}
             or not isinstance(data["package_version"], str) or not isinstance(data["created_at"], str)):
         raise BackupError("Invalid backup manifest metadata")
-    datetime.fromisoformat(data["created_at"])
+    # Reports may be retained by automation. Do not echo arbitrary metadata
+    # or a parsing exception containing the original timestamp.
+    timestamp = data["created_at"]
+    if (len(data["package_version"]) > 64 or
+            not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}(?:(?:a|b|rc|\.post|\.dev)[0-9]+)*",
+                             data["package_version"]) or
+            not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)",
+                             timestamp, re.ASCII)):
+        raise BackupError("Invalid backup manifest metadata")
+    try:
+        datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        raise BackupError("Invalid backup creation time") from None
     files = data["files"]
     if not isinstance(files, dict) or set(files) != names - {MANIFEST}:
         raise BackupError("Manifest does not match the archived files")
@@ -335,43 +377,161 @@ def verify_backup(archive_path: str | Path, *, password: str | bytes | None = No
         return _unpack_checked(Path(archive_path), Path(tmp), password)
 
 
+def rekey_backup(
+    archive_path: str | Path, output_path: str | Path, *,
+    new_password: str | bytes, password: str | bytes | None = None,
+) -> dict[str, Any]:
+    """Seal a legacy backup or rotate its password into a new encrypted file.
+
+    Repack the verified private copies, never a second read of the input path.
+    The original timestamp and the exact SQLite bytes remain unchanged.
+    """
+    target = Path(output_path)
+    _require_new_target(target)
+    with _backup_errors(), tempfile.TemporaryDirectory(prefix="lm-rekey-") as tmp:
+        key = password_bytes(new_password)
+        if password is not None and secrets.compare_digest(password_bytes(password), key):
+            raise BackupError("Choose a different new backup password")
+        folder = Path(tmp)
+        manifest = _unpack_checked(Path(archive_path), folder, password)
+        _publish_archive(target, folder, manifest, key, verify_output=True)
+        return manifest
+
+
+def _reference_state(
+    sources: dict[str, Path], observers: dict[str, sqlite3.Connection],
+) -> dict[str, tuple[int, int, int]]:
+    """Detect file replacement as well as SQLite commits, including WAL."""
+    result = {}
+    for name, path in sources.items():
+        info = path.stat()
+        version = observers[name].execute("PRAGMA data_version").fetchone()[0]
+        result[name] = (info.st_dev, info.st_ino, version)
+    return result
+
+
+@contextmanager
+def _watch_reference(
+    against: str | Path, sidecar_path: str | Path | None,
+) -> Iterator[tuple[dict[str, Path], Callable[[], None]]]:
+    # Keep the observers open through the last check before publication.
+    # No write access to the reference is needed, even in WAL mode.
+    db = Path(against).resolve()
+    sources = _source_files(db, sidecar_path)
+    with ExitStack() as stack:
+        observers = {name: stack.enter_context(closing(_read_only(path))) for name, path in sources.items()}
+        before = _reference_state(sources, observers)
+
+        def check_unchanged() -> None:
+            if (Path(against).resolve() != db or _source_files(db, sidecar_path) != sources
+                    or _reference_state(sources, observers) != before):
+                raise BackupError("Reference databases changed during comparison. Run plan again")
+
+        yield sources, check_unchanged
+
+
+def _restore_report(
+    candidate: Path, manifest: dict[str, Any], sources: dict[str, Path],
+) -> dict[str, Any]:
+    from layered_memory.recovery import compare_snapshots
+
+    with tempfile.TemporaryDirectory(prefix="lm-reference-") as tmp:
+        reference = Path(tmp)
+        _prepare_snapshot(sources, reference)
+        comparison = compare_snapshots(candidate, reference)
+        current_files = _file_digests(reference, sources)
+        archived_files = manifest["files"]
+        fingerprint = {
+            "format": "layered-memory.restore-plan.v1",
+            "archive": manifest,
+            "reference": current_files,
+            "comparison": comparison,
+        }
+        encoded = json.dumps(fingerprint, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return {
+            "plan_id": hashlib.sha256(encoded).hexdigest(),
+            "archive_created_at": manifest["created_at"],
+            "database_bytes": sum(entry["size"] for entry in archived_files.values()),
+            "files_changed": [
+                name for name in (PRIMARY, STUDY) if archived_files.get(name) != current_files.get(name)
+            ],
+            "archive_has_study": STUDY in archived_files,
+            "reference_has_study": STUDY in sources,
+            **comparison,
+        }
+
+
+def plan_restore(
+    archive_path: str | Path, *, against: str | Path,
+    sidecar_path: str | Path | None = None, password: str | bytes | None = None,
+) -> dict[str, Any]:
+    """Compare a verified archive with an existing live pair, returning counts only."""
+    with _backup_errors(), tempfile.TemporaryDirectory(prefix="lm-plan-") as tmp:
+        candidate = Path(tmp)
+        manifest = _unpack_checked(Path(archive_path), candidate, password)
+        with _watch_reference(against, sidecar_path) as (sources, check_unchanged):
+            report = _restore_report(candidate, manifest, sources)
+            check_unchanged()
+            return report
+
+
 def restore_backup(
     archive_path: str | Path, target_dir: str | Path, *, password: str | bytes | None = None,
+    against: str | Path | None = None, sidecar_path: str | Path | None = None,
+    expected_plan_id: str | None = None,
 ) -> dict[str, Any]:
-    """Validate in a private sibling directory, then publish the complete pair."""
+    """Publish a verified copy into a new directory, optionally checking a prior plan."""
+    if against is None:
+        if expected_plan_id is not None or sidecar_path is not None:
+            raise BackupError("--expect-plan and --sidecar require --against")
+    elif not isinstance(expected_plan_id, str) or not expected_plan_id.strip():
+        raise BackupError("Guarded restore requires --expect-plan from a previous plan")
     target = Path(target_dir)
     _require_new_target(target)
-    with _backup_errors(), tempfile.TemporaryDirectory(dir=target.parent, prefix=".lm-restore-") as tmp:
+    with (_backup_errors(), ExitStack() as stack,
+          tempfile.TemporaryDirectory(dir=target.parent, prefix=".lm-restore-") as tmp):
+        check_unchanged = None
+        if against is not None:
+            sources, check_unchanged = stack.enter_context(_watch_reference(against, sidecar_path))
+            _guard_sqlite_paths(target, sources)
         stage = Path(tmp) / "restored"
         stage.mkdir(mode=0o700)
         manifest = _unpack_checked(Path(archive_path), stage, password)
+        if check_unchanged is not None:
+            report = _restore_report(stage, manifest, sources)
+            if expected_plan_id != report["plan_id"]:
+                raise BackupError("Restore plan changed or invalid. Run plan again")
+            if report["blocked"]:
+                raise BackupError("Restore blocked by safety checks: " + ", ".join(report["blockers"]))
         _require_new_target(target)
+        if check_unchanged is not None:
+            check_unchanged()
         stage.rename(target)
         return manifest
 
 
-def _password(ns: argparse.Namespace) -> str | bytes | None:
-    if ns.password_file is not None:
-        if str(ns.password_file) == "-":
-            data = sys.stdin.buffer.read(MAX_PASSWORD_BYTES + 3)
-        else:
-            with ns.password_file.open("rb") as source:
-                data = source.read(MAX_PASSWORD_BYTES + 3)
-        data = data.removesuffix(b"\n").removesuffix(b"\r")
-        if b"\n" in data or b"\r" in data or len(data) > MAX_PASSWORD_BYTES or not data.strip():
-            raise BackupError("Password file must contain one nonblank line of at most 4096 bytes")
-        return data
-    if not ns.encrypt:
-        return None
+def _password_file(path: Path) -> bytes:
+    if str(path) == "-":
+        data = sys.stdin.buffer.read(MAX_PASSWORD_BYTES + 3)
+    else:
+        with path.open("rb") as source:
+            data = source.read(MAX_PASSWORD_BYTES + 3)
+    data = data.removesuffix(b"\n").removesuffix(b"\r")
+    if b"\n" in data or b"\r" in data or len(data) > MAX_PASSWORD_BYTES or not data.strip():
+        raise BackupError("Password file must contain one nonblank line of at most 4096 bytes")
+    return data
+
+
+def _prompt_password(*, confirm: bool, new: bool = False) -> str:
     # getpass normally falls back to echoing on stdin. Fail closed instead.
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         try:
-            password = getpass.getpass("Backup password: ")
-            if ns.command == "create" and password != getpass.getpass("Repeat backup password: "):
+            password = getpass.getpass("New backup password: " if new else "Backup password: ")
+            if confirm and password != getpass.getpass("Repeat backup password: "):
                 raise BackupError("Passwords do not match")
         except (getpass.GetPassWarning, EOFError) as exc:
-            raise BackupError("No secure terminal available. Use --password-file") from exc
+            raise BackupError("No secure terminal available. Use a password file") from exc
     return password
 
 
@@ -396,7 +556,25 @@ def main(argv: list[str] | None = None) -> int:
     restore = sub.add_parser("restore", help="Restore trusted data into a new directory")
     restore.add_argument("archive", type=Path)
     restore.add_argument("--to", type=Path, required=True, help="New destination directory")
-    for command in (create, verify, restore):
+    plan = sub.add_parser("plan", help="Preview restore changes and risks against a current database")
+    plan.add_argument("archive", type=Path)
+    plan.add_argument("--fail-on-risk", action="store_true",
+                      help="Emit the JSON report and exit 1 if the restore would be blocked")
+    for command in (plan, restore):
+        command.add_argument("--against", type=Path, required=command is plan,
+                             help="Current database to compare with the archive")
+        command.add_argument("--sidecar", type=Path, help="Explicit sidecar of the current database")
+    restore.add_argument("--expect-plan", metavar="PLAN_ID", help="Require this unchanged, unblocked plan")
+    rekey = sub.add_parser(
+        "rekey", help="Encrypt a legacy backup or rotate an encrypted backup's password",
+        description="Publish a new verified encrypted copy. Use --encrypt or --password-file "
+                    "for the current password only when the source is encrypted.",
+    )
+    rekey.add_argument("archive", type=Path)
+    rekey.add_argument("-o", "--output", type=Path, required=True, help="New encrypted archive path")
+    rekey.add_argument("--new-password-file", type=Path, metavar="PATH",
+                       help="New password file ('-' reads stdin). Default: prompt twice")
+    for command in (create, verify, restore, plan, rekey):
         command.allow_abbrev = False
         credentials = command.add_mutually_exclusive_group()
         credentials.add_argument("--encrypt", action="store_true", help="Prompt securely for a password")
@@ -404,7 +582,13 @@ def main(argv: list[str] | None = None) -> int:
                                  help="Use encryption with a single-line password file ('-' reads stdin)")
     ns = parser.parse_args(argv)
     try:
-        password = _password(ns)
+        if ns.command == "rekey" and str(ns.password_file) == str(ns.new_password_file) == "-":
+            raise BackupError("Only one password may be read from stdin")
+        password: str | bytes | None = None
+        if ns.password_file is not None:
+            password = _password_file(ns.password_file)
+        elif ns.encrypt:
+            password = _prompt_password(confirm=ns.command == "create")
         if ns.command == "create":
             if password is None:
                 print("Warning: unencrypted archive of all owners. Use --encrypt or --password-file.",
@@ -413,12 +597,21 @@ def main(argv: list[str] | None = None) -> int:
                                    include_study=not ns.primary_only, password=password)
         elif ns.command == "verify":
             result = verify_backup(ns.archive, password=password)
+        elif ns.command == "rekey":
+            new_password = (_password_file(ns.new_password_file) if ns.new_password_file is not None
+                            else _prompt_password(confirm=True, new=True))
+            result = rekey_backup(ns.archive, ns.output, password=password, new_password=new_password)
+        elif ns.command == "plan":
+            result = plan_restore(ns.archive, against=ns.against, sidecar_path=ns.sidecar, password=password)
         else:
-            result = restore_backup(ns.archive, ns.to, password=password)
+            result = restore_backup(ns.archive, ns.to, password=password, against=ns.against,
+                                    sidecar_path=ns.sidecar, expected_plan_id=ns.expect_plan)
     except (BackupError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
+    if ns.command == "plan" and ns.fail_on_risk and result["blocked"]:
+        return 1
     return 0
 
 
