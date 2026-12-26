@@ -19,8 +19,10 @@ import math
 import os
 import sqlite3
 import stat
+import sys
 import tarfile
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -577,6 +579,20 @@ def _add_tar_bytes(tar: tarfile.TarFile, name: str, payload: bytes, *, mtime: in
     tar.addfile(info, io.BytesIO(payload))
 
 
+def _replace_atomic(src: Path, dst: Path) -> None:
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+
+
 def _write_bundle_atomic(out_path: Path, manifest_bytes: bytes, db_bytes: bytes, *, mtime: int) -> None:
     parent = out_path.parent
     if not parent.is_dir():
@@ -593,7 +609,7 @@ def _write_bundle_atomic(out_path: Path, manifest_bytes: bytes, db_bytes: bytes,
                     _add_tar_bytes(tar, DB_MEMBER_NAME, db_bytes, mtime=mtime)
             raw.flush()
             os.fsync(raw.fileno())
-        os.replace(tmp_path, out_path)
+        _replace_atomic(tmp_path, out_path)
     except Exception:
         try:
             tmp_path.unlink()
@@ -797,27 +813,12 @@ def restore_snapshot(
             raise SnapshotError(f"pre-restore online backup failed: {exc}") from exc
         backup_path = str(backup)
 
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=".lm-snap-restore-",
-        suffix=".sqlite",
-        dir=str(parent),
-    )
-    os.close(fd)
-    staged = Path(tmp_name)
-    try:
-        staged.unlink()
+    with tempfile.TemporaryDirectory(prefix=".lm-snap-restore-", dir=str(parent)) as stage_dir:
+        staged = Path(stage_dir) / DB_MEMBER_NAME
         _extract_verified_db(bundle, staged)
         _unlink_sidecars(target)
-        os.replace(staged, target)
+        _replace_atomic(staged, target)
         _unlink_sidecars(target)
-    except Exception:
-        try:
-            if staged.exists():
-                staged.unlink()
-        except OSError:
-            pass
-        _unlink_sidecars(staged)
-        raise
     return RestoreResult(
         ok=True,
         target_db_path=str(target),

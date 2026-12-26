@@ -384,7 +384,7 @@ def _hydrate_hit(
         "version": live.version,
         "level": hit.level,
         "score": score,
-        "summary": live.summary,
+        "summary": None if (hit.level == "L1" and hit.summary is None) else live.summary,
         "permanent": bool(live.permanent),
     }
 
@@ -535,8 +535,13 @@ def _fuse_hits(
 def _dedup_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     kept: list[dict[str, Any]] = []
     for item in hits:
+        if item["summary"] is None:
+            kept.append(item)
+            continue
         match: dict[str, Any] | None = None
         for existing in kept:
+            if existing["summary"] is None:
+                continue
             if _near_identical(str(existing["summary"]), str(item["summary"])):
                 match = existing
                 break
@@ -906,7 +911,10 @@ def render_federated_markdown(report: Mapping[str, Any]) -> str:
             f"rank={item.get('source_rank')} fused={float(item.get('fused_score') or 0.0):.6f}"
             f"{also_text}"
         )
-        summary = str(item.get("summary") or "").replace("\r\n", "\n").replace("\r", "\n")
-        for part in summary.split("\n"):
-            lines.append(f"  {part}")
+        if item.get("summary") is None:
+            lines.append("  [L1 summary redacted]")
+        else:
+            summary = str(item.get("summary") or "").replace("\r\n", "\n").replace("\r", "\n")
+            for part in summary.split("\n"):
+                lines.append(f"  {part}")
     return "\n".join(lines).rstrip() + "\n"

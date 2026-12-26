@@ -42,19 +42,19 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**895 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**905 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
 | 9 | `tests/test_layered_memory.py`（用户 zip 回归） |
 | 31 | `tests/test_invariants.py`（含晨间权限/observed/confirm-expired） |
-| 8 | `tests/test_cli.py` |
+| 9 | `tests/test_cli.py` |
 | 6 | `tests/test_session.py`（session REPL，mock input） |
 | 10 | `tests/test_cli_edges.py`（含 L1 null summary / append@75d CLI JSON + footgun help lock） |
 | 5 | `tests/test_durability.py` |
 | 2 | `tests/test_field_ops.py` |
 | 2 | `tests/test_subprocess_tickets.py` |
-| 18 | `tests/test_batch.py`（import/export + gaps + miss branches + fuzz） |
+| 19 | `tests/test_batch.py`（import/export + gaps + miss branches + fuzz） |
 | 6 | `tests/test_api_edges.py` |
 | 7 | `tests/test_service_validation.py`（公开 API 校验/幂等） |
 | 9 | `tests/test_service_branches.py`（残留分支表征） |
@@ -64,7 +64,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 1 | `tests/test_main_module.py`（`python -m layered_memory`） |
 | 24 | `tests/test_more_edges.py`（0.69/0.70 阈值、no-op observed、CLI/session 警告诚实性、version/-V、runpy `__main__`、audit 只读失败、bench 形状、version --help、不完整父级旗标后的 version、`cli.py` `__main__`、短接助手、未知/畸形旗标拒绝、pyproject 版本钉扎、audit 路径含 `?`/`#`、`version` 尾部参数拒绝、`--now` 负数启发式、packaging 临时目录防护、`-V --` / `version --` 拒绝、packaging realpath/TMPDIR 树防护、`--token=` 开头 `-` 的票） |
 | 3 | `tests/test_verify_all.py`（跨平台校验脚本、目录防护、仓库门禁与 CI 失败定位） |
-| 18 | `tests/test_web_console.py`（可选本地 React Web 验收控制台：DNS rebinding `Host` 拦截、`Origin`/重复 `Sec-Fetch-Site`、`GET /api/state` 鉴权/拒 `NaN`/`Inf` 与只读无副作用、`POST /api/clock` 拒 `NaN`/`Inf`/布尔值、非 ASCII 令牌、`Content-Length` 非法/负数/413 上限、错误参数类型 400、请求体读取超时 408、`--allowed-host` 规则、IPv6 监听与 URL 格式化、5s 票据与 6 大剧本） |
+| 20 | `tests/test_web_console.py`（可选本地 React Web 验收控制台：DNS rebinding `Host` 拦截、`Origin`/重复 `Sec-Fetch-Site`、`GET /api/state` 鉴权/拒 `NaN`/`Inf` 与只读无副作用、`POST /api/clock` 拒 `NaN`/`Inf`/布尔值、非 ASCII 令牌、`Content-Length` 非法/负数/413 上限、错误参数类型 400、请求体读取超时 408、`--allowed-host` 规则、IPv6 监听与 URL 格式化、5s 票据与 6 大剧本） |
 | 23 | `tests/test_study_ledger.py`（StudyLedger 学迹模块：Schema v4 零侵入旁路库、课程作用域隔离、双栏纠错保留 `observed`/部分失败保日志、幂等去重采集、勘误证据覆盖、教学护栏防剧透/阈值校验与检验后钉永久、5s 票据反思字段、`forget --erase-text` 全旁路表物理擦除、主库遗忘状态同步、个性化设置持久化/严格校验/重置、反思 fail-closed 权限校验、受保护字段纠错日志脱敏、双语术语混合检索与 L1 摘要剥离、批量快照/衰减预测/复合索引/WAL+文件头缓存一致性、课程全量包受保护字段剥离/自动入表与回退要点/严格 `course_id` 校验与 `record`-only 导入校验） |
 | 24 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/`manifest.webmanifest`/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state` 拒 `NaN`/`Inf`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素、增量 Delta/SHA-256 篡改拒绝/游标导出/Markdown 导出/隔离评测冒烟、草稿脱敏抽取/苏格拉底提示/实验三试点 API、个性化设置接口与严格校验、必填字符串与检索上限校验、演示课跨重启幂等与课程回传、严格拒布尔参数、课程列表、部署模式标注、移动端微框架升级/设置标签页与交互元素） |
 | 17 | `tests/test_study_relay.py`（StudyLedger 增量接力与导出：`scope='user'` 与敏感 `reflection`/受保护字段剔除、增量 `since_ts` 过滤与 `get_last_export_cursor` 游标、批量无锁字段导出、导入后自动登记目标端 `study_cards`/`review_schedule` 并派生回退测验要点、SHA-256 覆盖 `packet_id`/`source_device` 完整性校验与篡改拒绝、严格 `course_id` 匹配、部分失败跳过历史可重试、幂等重放、`tombstone` 跳过计数、`FileRelayTransport` 路径穿越/软链防护与原子发布、Markdown 表格转义导出） |
@@ -81,24 +81,24 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 6 | `tests/test_decay_web.py`（双控制台预演、权限、时钟和过期计划） |
 | 5 | `tests/test_maintenance_cli.py`（备份恢复与按计划执行的 CLI 验收） |
 | 35 | `tests/test_mcp_stdio.py`（可选 MCP JSON-RPC stdio：initialize/ping/tools/resources/prompts、NDJSON 与 CRLF Content-Length 帧、record/search/get、L1 摘要剥离、`--read-only`、工具/资源参数不得改 owner/permissions/now、作用域/过期/权限隔离、forget/`erase_text`、畸形/超大报文、通知无响应、干净 EOF、真实子进程生命周期） |
-| 13 | `tests/test_mcp_study.py`（可选 StudyLedger MCP 桥：`--enable-study` 关闭时工具/资源不可见、record→due→hint→version-aware review→Markdown 导出与只读资源、`reflection`/锁定字段脱敏、owner/permissions/now/course 提权拒绝、`--print-client-config` 覆盖 cursor/claude-desktop/qwen-code/codex/generic） |
+| 14 | `tests/test_mcp_study.py`（可选 StudyLedger MCP 桥：`--enable-study` 关闭时工具/资源不可见、record→due→hint→version-aware review→Markdown 导出与只读资源、`reflection`/锁定字段脱敏、owner/permissions/now/course 提权拒绝、`--print-client-config` 覆盖 cursor/claude-desktop/qwen-code/codex/generic） |
 | 8 | `tests/test_doctor.py`（只读 doctor：健康库、`--deep`/`--json`/`--strict`、缺失/损坏库、缺索引与过大 WAL、CLI/Web/MCP 隐私金丝雀、非有限 `--now` 拒绝） |
 | 5 | `tests/test_retrieval_bench.py`（CJK+English 检索质量基准：指标数学、夹具覆盖、确定性与回归门禁、CLI `--json`/`--assert-thresholds`） |
 | 4 | `tests/test_stress_concurrency.py`（多进程 SQLite 混合读写/预演/doctor、WAL 快照与崩溃恢复、截断 JSONL 原子回滚与增量保留完整行） |
 | 7 | `tests/test_security_fuzz.py`（确定性对抗 fuzz：检索查询、MCP 帧/提权/学迹金丝雀、doctor 坏路径与非有限时钟、Web 路径穿越与畸形参数） |
 | 13 | `tests/test_graph.py`（记忆图谱：typed link CRUD/校验、跨 owner/作用域/过期/遗忘隔离、有界路径与循环安全、多跳召回与 L1 剥离、CLI/Web/MCP `--read-only` 与提权拒绝、doctor 静默/孤儿边隐私计数） |
 | 11 | `tests/test_audit.py`（防篡改审计日志：哈希链创建/校验、字段篡改/删行/伪造哈希、线程与多进程 `BEGIN IMMEDIATE` 不分叉、跨 owner 隔离与隐私金丝雀、确定性导出与 manifest SHA-256、CLI/Web/MCP `--read-only` 拒绝写入审计与提权拒绝、doctor 静默/断链隐私报告） |
-| 11 | `tests/test_snapshots.py`（可验证快照包：WAL 在线备份一致性、create/verify/restore/diff 往返、库字节/清单哈希/审计行篡改检测、路径穿越/绝对路径/符号链接/多余成员/超大成员拒绝、覆盖保护与 pre-restore 备份、WAL/SHM 清理、隐私金丝雀、CLI/Web 路径穿越拒绝与 MCP `memory://snapshot-readiness`） |
+| 12 | `tests/test_snapshots.py`（可验证快照包：WAL 在线备份一致性、create/verify/restore/diff 往返、库字节/清单哈希/审计行篡改检测、路径穿越/绝对路径/符号链接/多余成员/超大成员拒绝、覆盖保护与 pre-restore 备份、WAL/SHM 清理、隐私金丝雀、CLI/Web 路径穿越拒绝与 MCP `memory://snapshot-readiness`） |
 | 11 | `tests/test_consolidate.py`（确定性去重/冲突/受保护整合：CJK+English 近重复聚类与赢家选择、图谱 contradicts 与 key/极性冲突、跨 owner/project/session/过期/遗忘隔离、dry-run 零副作用、execute 写 supersedes/可选遗忘与隐私审计金丝雀、CLI/Web/MCP `--read-only` 与提权拒绝） |
-| 10 | `tests/test_packer.py`（确定性 token 预算打包：CJK+English 估算、三格式 `used_tokens <= budget`、XML 逃逸、supersedes 抑制与无 `memory_links` 零写入、图谱扩展隔离、跨 owner/project/session/过期/遗忘/L1 与 L2 字段隔离、CLI/Web/MCP `--read-only` 与提权拒绝） |
+| 11 | `tests/test_packer.py`（确定性 token 预算打包：CJK+English 估算、三格式 `used_tokens <= budget`、XML 逃逸、supersedes 抑制与无 `memory_links` 零写入、图谱扩展隔离、跨 owner/project/session/过期/遗忘/L1 与 L2 字段隔离、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 7 | `tests/test_ingest.py`（幂等 Markdown/JSONL 导入与 L1 Markdown 导出：CJK+English 解析、坏行/NUL/体积拒绝、重复导入幂等、dry-run 零副作用、execute 计数审计金丝雀、跨 owner/project/session/过期/遗忘隔离与 round-trip、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 7 | `tests/test_timeline.py`（情景时间线/会话摘要/衰减预测：日/周分桶、since/until 与非有限时间戳拒绝、CJK+English 关键词、即将过期预测、只读图谱枢纽与审计计数、新库零写入、跨 owner/project/session/过期/遗忘/L2 隔离、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 8 | `tests/test_policy.py`（声明式策略/保留配额/密钥卫生：内置检测器与脱敏、报告金丝雀不回显原始密钥、配额/未确认比例/必填过期/最大 TTL、只读审计链完整与篡改、新库零写入、跨 owner/project/session/过期/遗忘/L1 隔离、CLI/Web/MCP `--read-only` 与提权拒绝） |
-| 6 | `tests/test_handoff.py`（可验证多智能体交接包：导出只读与新库零附加表、L1/跨 owner/project/session/过期/遗忘隔离、密钥脱敏金丝雀、篡改/坏 schema/超大包拒绝、dry-run 零写入、跨库 round-trip 与内部边保留、幂等重导入、计数审计、CLI/Web/MCP `--read-only` 与提权拒绝） |
+| 7 | `tests/test_handoff.py`（可验证多智能体交接包：导出只读与新库零附加表、L1/跨 owner/project/session/过期/遗忘隔离、密钥脱敏金丝雀、篡改/坏 schema/超大包拒绝、dry-run 零写入、跨库 round-trip 与内部边保留、幂等重导入、计数审计、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 7 | `tests/test_web_workbench.py`（本地 Web 工作台：离线 HTML 与安全头、10 个工作台标签/面板标记、XSS 卫生、`GET /api/workbench/capabilities` 鉴权/只读模式/`federated_sources` 计数/零写入、doctor/pack/timeline/digest/policy/consolidate/handoff/export/audit 冒烟、Explain/Why-Not、Staging 列表/提案/dry-run/批准/拒绝与 `--read-only` 守卫、Federation 别名/召回/打包、Watchlist 列表/添加/评估/删除与 `--read-only` 守卫、新库只读 list 不建懒表） |
-| 7 | `tests/test_explain.py`（可解释召回调试与分数拆解：CJK+English 词项与排序、精确排除原因、why-not 命中/排除/零泄露、只读指纹与非有限时钟、CLI/Web/MCP `--read-only` 与提权拒绝） |
+| 8 | `tests/test_explain.py`（可解释召回调试与分数拆解：CJK+English 词项与排序、精确排除原因、why-not 命中/排除/零泄露、只读指纹与非有限时钟、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 8 | `tests/test_staging.py`（受保护记忆暂存/变更提案/批量审阅：新库只读 list/doctor 零建表、幂等去重、密钥金丝雀默认拦截且不回显、create/correct_summary/forget/link 全生命周期、dry-run 零写入、批量审阅、跨 owner/project/session 隔离、非有限 `now` 拒绝、CLI/Web/MCP `--read-only` 与提权拒绝） |
-| 10 | `tests/test_federation.py`（只读多库联邦召回/打包：RRF 与 weighted 融合、权重与确定性并列打破、跨源去重 `also_in_sources`、Windows 盘符路径解析、主库与副库只读指纹/缺失副库永不建文件、`strict` 降级与失败、跨 owner/project/session/过期/遗忘/L2 隔离、token 预算打包与 XML 逃逸/来源标注、非有限 `now` 与非法权重拒绝、CLI/Web/MCP 别名白名单/路径不泄露/`--read-only` 与提权拒绝） |
+| 11 | `tests/test_federation.py`（只读多库联邦召回/打包：RRF 与 weighted 融合、权重与确定性并列打破、跨源去重 `also_in_sources`、Windows 盘符路径解析、主库与副库只读指纹/缺失副库永不建文件、`strict` 降级与失败、跨 owner/project/session/过期/遗忘/L2 隔离、token 预算打包与 XML 逃逸/来源标注、非有限 `now` 与非法权重拒绝、CLI/Web/MCP 别名白名单/路径不泄露/`--read-only` 与提权拒绝） |
 | 6 | `tests/test_watch.py`（确定性记忆监视列表/保存查询/主动告警：新库只读 list/evaluate/doctor 零建表、五类规则与密钥金丝雀不回显、add/upsert/remove 生命周期与元数据审计、跨 owner/project/session/过期/遗忘/L2 隔离、非有限 `now` 与非法阈值拒绝、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 7 | `tests/test_backup_pairing.py`（双库备份并发快照、文件错配、旧库升级及诊断） |
 | 10 | `tests/test_encrypted_backup.py`（加密归档、口令、篡改检测与恢复） |
@@ -209,7 +209,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **895 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **905 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

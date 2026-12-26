@@ -653,3 +653,41 @@ class HandoffSurfaceTests(HandoffTestCase):
         ):
             response = self._call(writer, tool, args)
             self.assertTrue(response["result"]["isError"], (tool, args, response))
+
+    def test_suppress_and_internal_links_handle_over_500_ids(self) -> None:
+        from layered_memory.handoff import _VisibleMemory, _internal_links, _suppress_superseded
+
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                f"""CREATE TABLE IF NOT EXISTS {GRAPH_TABLE} (
+                    owner TEXT NOT NULL, src_id TEXT NOT NULL, dst_id TEXT NOT NULL,
+                    relation TEXT NOT NULL, weight REAL NOT NULL, note TEXT NOT NULL,
+                    created REAL NOT NULL, PRIMARY KEY (owner, src_id, dst_id, relation)
+                )"""
+            )
+            conn.execute(
+                f"INSERT INTO {GRAPH_TABLE} VALUES (?, ?, ?, 'supersedes', 1.0, 'n', ?)",
+                ("u", "m-0001", "m-0520", NOW),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        candidates = [
+            _VisibleMemory(
+                memory_id=f"m-{i:04d}",
+                scope="user",
+                key=f"k-{i:04d}",
+                summary="s",
+                started=NOW,
+                score=1.0,
+                permanent=False,
+            )
+            for i in range(550)
+        ]
+        kept = _suppress_superseded(self.db, "u", candidates)
+        self.assertEqual(len(kept), 549)
+        self.assertNotIn("m-0520", {c.memory_id for c in kept})
+        links = _internal_links(self.db, "u", {c.memory_id for c in candidates}, redact_secrets=True)
+        self.assertEqual(len(links), 1)
+        self.assertEqual((links[0]["src_id"], links[0]["dst_id"]), ("m-0001", "m-0520"))

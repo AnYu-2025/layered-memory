@@ -65,3 +65,7 @@ show_error_codes = true
 # MemoryService keeps upstream-style light annotations; default mypy still
 # type-checks call sites in cli/batch. Do not flip service.py just for typing.
 
+[[tool.mypy.overrides]]
+module = ["cryptography", "cryptography.*"]
+ignore_missing_imports = true
+

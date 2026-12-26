@@ -577,6 +577,14 @@ class McpStudyUnitTests(unittest.TestCase):
         self.assertTrue(response["result"]["isError"])
         self.assertEqual(_tool_payload(response)["type"], "PermissionError")
 
+    def test_study_details_reject_non_finite_expires_at(self) -> None:
+        import math
+        from layered_memory.mcp_study import _details_from_fields
+
+        for bad in (math.nan, math.inf, -math.inf):
+            with self.assertRaises(ValueError):
+                _details_from_fields([{"key": "k", "value": "v", "expires_at": bad}])
+
     def test_course_requires_enable_study_and_matches_project(self) -> None:
         parser = build_parser()
         ns = parser.parse_args(

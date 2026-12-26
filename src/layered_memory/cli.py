@@ -127,9 +127,22 @@ def _service(ns: argparse.Namespace) -> MemoryService:
     return MemoryService(ns.db)
 
 
+def _write_stdout(text: str) -> None:
+    """Write text safely even on non-UTF-8 Windows consoles without breaking StringIO mocks."""
+    stream = sys.stdout
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        buf = getattr(stream, "buffer", None)
+        if buf is not None:
+            buf.write(text.encode("utf-8", errors="replace"))
+            buf.flush()
+        else:
+            stream.write(text.encode("ascii", errors="replace").decode("ascii"))
+
+
 def _print(data: Any) -> None:
-    json.dump(data, sys.stdout, ensure_ascii=False, indent=2, allow_nan=False)
-    sys.stdout.write("\n")
+    _write_stdout(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
 
 
 def _print_package_version() -> None:
@@ -448,9 +461,7 @@ def cmd_federated_recall(ns: argparse.Namespace) -> int:
     )
     if bool(getattr(ns, "markdown", False)) and not bool(getattr(ns, "json", False)):
         markdown = render_federated_markdown(report)
-        sys.stdout.write(markdown)
-        if markdown and not markdown.endswith("\n"):
-            sys.stdout.write("\n")
+        _write_stdout(markdown + ("" if not markdown or markdown.endswith("\n") else "\n"))
         return 0
     _print(report)
     return 0
@@ -473,12 +484,10 @@ def cmd_federated_pack(ns: argparse.Namespace) -> int:
         sanitize_paths=True,
     )
     if ns.json:
-        json.dump(packed, sys.stdout, ensure_ascii=False, indent=2, allow_nan=False)
-        sys.stdout.write("\n")
+        _print(packed)
     else:
-        sys.stdout.write(packed["rendered"])
-        if packed["rendered"] and not packed["rendered"].endswith("\n"):
-            sys.stdout.write("\n")
+        rendered = packed["rendered"]
+        _write_stdout(rendered + ("" if not rendered or rendered.endswith("\n") else "\n"))
     return 0
 
 
@@ -496,12 +505,10 @@ def cmd_pack(ns: argparse.Namespace) -> int:
         now=ns.now,
     )
     if ns.json:
-        json.dump(packed.to_dict(), sys.stdout, ensure_ascii=False, indent=2, allow_nan=False)
-        sys.stdout.write("\n")
+        _print(packed.to_dict())
     else:
-        sys.stdout.write(packed.rendered)
-        if packed.rendered and not packed.rendered.endswith("\n"):
-            sys.stdout.write("\n")
+        rendered = packed.rendered
+        _write_stdout(rendered + ("" if not rendered or rendered.endswith("\n") else "\n"))
     return 0
 
 
@@ -627,9 +634,7 @@ def cmd_timeline(ns: argparse.Namespace) -> int:
         _print(result.to_dict())
     else:
         markdown = result.render_markdown()
-        sys.stdout.write(markdown)
-        if markdown and not markdown.endswith("\n"):
-            sys.stdout.write("\n")
+        _write_stdout(markdown + ("" if not markdown or markdown.endswith("\n") else "\n"))
     return 0
 
 
@@ -704,9 +709,8 @@ def cmd_policy_scan(ns: argparse.Namespace) -> int:
     if ns.json:
         _print(payload)
     elif getattr(ns, "redact", False):
-        sys.stdout.write(payload["redacted_text"])
-        if payload["redacted_text"] and not str(payload["redacted_text"]).endswith("\n"):
-            sys.stdout.write("\n")
+        redacted = str(payload["redacted_text"])
+        _write_stdout(redacted + ("" if not redacted or redacted.endswith("\n") else "\n"))
     else:
         _print({"findings": payload["findings"], "match_count": payload["match_count"]})
     return 0
@@ -758,7 +762,7 @@ def _read_handoff_input(raw_input: str) -> dict[str, Any]:
 def _write_handoff_output(packet: dict[str, Any], output: str | None) -> None:
     text = dump_handoff_packet(packet)
     if output in (None, "", "-"):
-        sys.stdout.write(text)
+        _write_stdout(text)
         return
     target = Path(output)
     target.write_text(text, encoding="utf-8")
@@ -854,9 +858,7 @@ def _explain_service(ns: argparse.Namespace) -> MemoryService:
 def _print_explain(payload: dict[str, Any], ns: argparse.Namespace) -> None:
     if bool(getattr(ns, "markdown", False)) and not bool(getattr(ns, "json", False)):
         markdown = render_explain_markdown(payload)
-        sys.stdout.write(markdown)
-        if markdown and not markdown.endswith("\n"):
-            sys.stdout.write("\n")
+        _write_stdout(markdown + ("" if not markdown or markdown.endswith("\n") else "\n"))
         return
     _print(payload)
 
@@ -1206,9 +1208,7 @@ def cmd_digest(ns: argparse.Namespace) -> int:
         _print(result.to_dict())
     else:
         markdown = result.render_markdown()
-        sys.stdout.write(markdown)
-        if markdown and not markdown.endswith("\n"):
-            sys.stdout.write("\n")
+        _write_stdout(markdown + ("" if not markdown or markdown.endswith("\n") else "\n"))
     return 0
 
 
@@ -1224,9 +1224,8 @@ def cmd_export_md(ns: argparse.Namespace) -> int:
     if output:
         Path(output).write_text(exported.markdown, encoding="utf-8")
     else:
-        sys.stdout.write(exported.markdown)
-        if exported.markdown and not exported.markdown.endswith("\n"):
-            sys.stdout.write("\n")
+        markdown = exported.markdown
+        _write_stdout(markdown + ("" if not markdown or markdown.endswith("\n") else "\n"))
     return 0
 
 
@@ -1770,7 +1769,7 @@ def cmd_audit_export(ns: argparse.Namespace) -> int:
             access, since=since, until=until, include_verification=True, now=ns.now
         )
     if ns.out is None:
-        sys.stdout.write(text)
+        _write_stdout(text)
         return 0
     out_path = Path(ns.out)
     out_path.write_text(text, encoding="utf-8")
@@ -3019,9 +3018,9 @@ def cmd_doctor(ns: argparse.Namespace) -> int:
         project=getattr(ns, "project", None),
     )
     if getattr(ns, "json", False):
-        sys.stdout.write(report_json(report) + "\n")
+        _write_stdout(report_json(report) + "\n")
     else:
-        sys.stdout.write(format_doctor_text(report))
+        _write_stdout(format_doctor_text(report))
     return doctor_exit_code(report, strict=bool(getattr(ns, "strict", False)))
 
 
@@ -3082,13 +3081,13 @@ def _split_doctor_argv(argv: list[str]) -> tuple[list[str], list[str]] | None:
 
 def _print_snapshot_payload(payload: dict[str, Any], *, as_json: bool) -> None:
     if as_json:
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+        _write_stdout(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
         return
     for key, value in payload.items():
         if isinstance(value, (dict, list)):
-            sys.stdout.write(f"{key}: {json.dumps(value, ensure_ascii=False, allow_nan=False)}\n")
+            _write_stdout(f"{key}: {json.dumps(value, ensure_ascii=False, allow_nan=False)}\n")
         else:
-            sys.stdout.write(f"{key}: {value}\n")
+            _write_stdout(f"{key}: {value}\n")
 
 
 def _snapshot_access(ns: argparse.Namespace) -> Access | None:

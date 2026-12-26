@@ -380,3 +380,22 @@ class CliTests(unittest.TestCase):
             "--field", "note",
         ])
         self.assertEqual(opened["values"], {"note": "beta"})
+
+    def test_print_falls_back_to_utf8_buffer_on_unicode_encode_error(self):
+        from io import BytesIO
+        from layered_memory.cli import _print
+
+        class _AsciiConsole:
+            def __init__(self):
+                self.buffer = BytesIO()
+
+            def write(self, text: str) -> int:
+                text.encode("ascii")
+                self.buffer.write(text.encode("ascii"))
+                return len(text)
+
+        fake = _AsciiConsole()
+        with redirect_stdout(fake):  # type: ignore[type-var]
+            _print({"msg": "中文兼容测试"})
+        decoded = fake.buffer.getvalue().decode("utf-8")
+        self.assertEqual(json.loads(decoded), {"msg": "中文兼容测试"})

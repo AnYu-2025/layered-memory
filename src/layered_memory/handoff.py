@@ -467,15 +467,19 @@ def _suppress_superseded(
         if not _table_exists(conn, GRAPH_TABLE):
             return candidates
         ids = [item.memory_id for item in candidates]
-        placeholders = ",".join("?" for _ in ids)
-        rows = conn.execute(
-            f"""SELECT src_id, dst_id FROM memory_links
-                WHERE owner = ? AND relation = 'supersedes'
-                  AND src_id IN ({placeholders})
-                  AND dst_id IN ({placeholders})
-                ORDER BY src_id, dst_id""",
-            (owner, *ids, *ids),
-        ).fetchall()
+        rows = []
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(
+                conn.execute(
+                    f"""SELECT src_id, dst_id FROM memory_links
+                        WHERE owner = ? AND relation = 'supersedes'
+                          AND src_id IN ({placeholders})
+                        ORDER BY src_id, dst_id""",
+                    (owner, *chunk),
+                ).fetchall()
+            )
     finally:
         conn.close()
     visible_ids = {item.memory_id for item in candidates}
@@ -507,18 +511,23 @@ def _internal_links(
         if not _table_exists(conn, GRAPH_TABLE):
             return []
         ids = sorted(selected_ids)
-        placeholders = ",".join("?" for _ in ids)
-        rows = conn.execute(
-            f"""SELECT src_id, dst_id, relation, weight, note
-                FROM memory_links
-                WHERE owner = ?
-                  AND src_id IN ({placeholders})
-                  AND dst_id IN ({placeholders})
-                ORDER BY src_id, dst_id, relation""",
-            (owner, *ids, *ids),
-        ).fetchall()
+        rows = []
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(
+                conn.execute(
+                    f"""SELECT src_id, dst_id, relation, weight, note
+                        FROM memory_links
+                        WHERE owner = ?
+                          AND src_id IN ({placeholders})
+                        ORDER BY src_id, dst_id, relation""",
+                    (owner, *chunk),
+                ).fetchall()
+            )
     finally:
         conn.close()
+    rows.sort(key=lambda row: (str(row["src_id"]), str(row["dst_id"]), str(row["relation"])))
     links: list[dict[str, Any]] = []
     for row in rows:
         src = str(row["src_id"])

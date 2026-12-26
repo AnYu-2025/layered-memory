@@ -483,3 +483,40 @@ class PackSurfaceTests(PackerTestCase):
             denied = self._call(writer, "memory_pack_context", args)
             self.assertTrue(denied["result"]["isError"])
             self.assertIn("cannot override", denied["result"]["content"][0]["text"])
+
+    def test_suppress_superseded_handles_over_500_candidates(self) -> None:
+        from layered_memory.packer import ContextPacker, _Candidate
+
+        packer = ContextPacker(self.svc)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                f"""CREATE TABLE IF NOT EXISTS {GRAPH_TABLE} (
+                    owner TEXT NOT NULL, src_id TEXT NOT NULL, dst_id TEXT NOT NULL,
+                    relation TEXT NOT NULL, weight REAL NOT NULL, note TEXT NOT NULL,
+                    created REAL NOT NULL, PRIMARY KEY (owner, src_id, dst_id, relation)
+                )"""
+            )
+            conn.execute(
+                f"INSERT INTO {GRAPH_TABLE} VALUES (?, ?, ?, 'supersedes', 1.0, '', ?)",
+                ("u", "m-0001", "m-0520", NOW),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        candidates = [
+            _Candidate(
+                memory_id=f"m-{i:04d}",
+                key=f"k-{i:04d}",
+                scope="user",
+                status="live",
+                score=1.0,
+                source="direct",
+                summary="s",
+                started=NOW,
+            )
+            for i in range(550)
+        ]
+        kept, dropped = packer._suppress_superseded(self.access, candidates)
+        self.assertEqual(len(kept), 549)
+        self.assertEqual(dropped, ["m-0520"])
