@@ -38,6 +38,11 @@ coverage-report/html/
 *.lmb
 *.restore-plan.json
 .lm-create-*/
+.lm-auto-*/
+.lm-auto.lock
+.lm-auto.json
+.lm-index-*/
+.lm-retire-*/
 .lm-restore-*/
 .lm-snap-*/
 snapshots/

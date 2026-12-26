@@ -88,6 +88,10 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "src" / "layered_memory" / "__main__.py",
         root / "src" / "layered_memory" / "backup.py",
         root / "src" / "layered_memory" / "backup_crypto.py",
+        root / "src" / "layered_memory" / "backup_auto.py",
+        root / "src" / "layered_memory" / "backup_files.py",
+        root / "src" / "layered_memory" / "backup_retention.py",
+        root / "src" / "layered_memory" / "backup_retire.py",
         root / "src" / "layered_memory" / "recovery.py",
         root / "src" / "layered_memory" / "study_transaction.py",
         root / "src" / "layered_memory" / "batch.py",
@@ -443,6 +447,13 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
     if (unavailable.returncode != 2 or b"layered-memory[backup]" not in unavailable.stderr
             or (scratch / "sealed.lmb").exists()):
         raise RuntimeError("Missing encryption support did not fail safely")
+    scheduled = subprocess.run(
+        [str(backup), "auto", "--db", "source.db", "--dir", "scheduled", "--password-file", "-", "--prune"],
+        input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+    )
+    if (scheduled.returncode != 2 or b"layered-memory[backup]" not in scheduled.stderr
+            or any((scratch / "scheduled").rglob("*.lmb")) or (scratch / "scheduled/.lm-auto.json").exists()):
+        raise RuntimeError("Automatic backups must fail closed without encryption support")
     created = run(backup, "create", "--db", "source.db", "-o", "backup.lmb")
     checked = run(backup, "verify", "backup.lmb")
     recovery = run(backup, "plan", "backup.lmb", "--against", "source.db")
@@ -545,6 +556,10 @@ def check_packaging(
                 "src/layered_memory/py.typed",
                 "src/layered_memory/backup.py",
                 "src/layered_memory/backup_crypto.py",
+                "src/layered_memory/backup_auto.py",
+                "src/layered_memory/backup_files.py",
+                "src/layered_memory/backup_retention.py",
+                "src/layered_memory/backup_retire.py",
                 "src/layered_memory/recovery.py",
                 "src/layered_memory/study_transaction.py",
                 "src/layered_memory/snapshots.py",

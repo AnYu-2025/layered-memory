@@ -24,12 +24,14 @@ import warnings
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, Any
 
 from layered_memory import APP_ID, SCHEMA, SCHEMA_VERSION, __version__
 from layered_memory.backup_crypto import MAX_PASSWORD_BYTES, archive_reader, archive_writer, password_bytes
+from layered_memory.backup_retention import RetentionPolicy
 from layered_memory.study_transaction import PAIR_TABLE, PairMismatch, check_pair, generation
 from layered_memory.study_glossary import _GLOSSARY_SCHEMA, default_sidecar_path
 from layered_memory.study_guardrail import _STUDY_SCHEMA
@@ -42,7 +44,7 @@ _CHUNK = 1024 * 1024
 
 
 class BackupError(ValueError):
-    """Backup creation or validation failed. The target was not published."""
+    """A backup operation or validation failed."""
 
 
 @contextmanager
@@ -535,6 +537,28 @@ def _prompt_password(*, confirm: bool, new: bool = False) -> str:
     return password
 
 
+def _run_schedule(ns: argparse.Namespace) -> int:
+    from layered_memory.backup_auto import auto_backup, prune_backups
+
+    if ns.command == "auto" and ns.watch and str(ns.password_file) == "-":
+        raise BackupError("--watch requires a reusable password file")
+    policy = RetentionPolicy(**{key: getattr(ns, key) for key in asdict(RetentionPolicy())})
+    while True:
+        key = _password_file(ns.password_file)
+        if ns.command == "prune":
+            result = prune_backups(ns.dir, password=key, policy=policy, execute=ns.execute,
+                                   expected_plan_id=ns.expect_plan)
+        else:
+            result = auto_backup(ns.db, ns.dir, password=key, policy=policy, prune=ns.prune,
+                                 sidecar_path=ns.sidecar, include_study=not ns.primary_only,
+                                 interval_hours=ns.interval_hours)
+        del key
+        print(json.dumps(result), flush=True)
+        if ns.command != "auto" or not ns.watch:
+            return 0
+        time.sleep(max(1, min(86400, result["due_in_seconds"])))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="layered-memory-backup",
@@ -546,11 +570,32 @@ def main(argv: list[str] | None = None) -> int:
         "create", help="Back up the primary and any existing StudyLedger sidecar",
         description="Back up all owners. Without --encrypt or --password-file, the archive is plaintext.",
     )
-    create.add_argument("--db", type=Path, required=True)
     create.add_argument("-o", "--output", type=Path, required=True, help="New archive path")
-    mode = create.add_mutually_exclusive_group()
-    mode.add_argument("--sidecar", type=Path, help="Explicit StudyLedger database to include")
-    mode.add_argument("--primary-only", action="store_true", help="Omit the StudyLedger sidecar")
+    auto = sub.add_parser("auto", allow_abbrev=False, help="Create an encrypted backup when due")
+    for command in (create, auto):
+        command.add_argument("--db", type=Path, required=True)
+        mode = command.add_mutually_exclusive_group()
+        mode.add_argument("--sidecar", type=Path, help="Explicit StudyLedger database to include")
+        mode.add_argument("--primary-only", action="store_true", help="Omit the StudyLedger sidecar")
+    auto.add_argument("--interval-hours", default=24, type=int, help="Minimum interval in hours (default 24)")
+    auto.add_argument("--watch", action="store_true", help="Run in the foreground, rechecking when due")
+    auto.add_argument("--prune", action="store_true",
+                      help="Apply retention after each new verified backup. Deletes expired managed files")
+    prune = sub.add_parser("prune", allow_abbrev=False, help="Preview cleanup of managed encrypted backups")
+    rule_help = {
+        "keep_last": "Always keep at least this many recent copies (minimum 1)",
+        "keep_daily": "Keep one per occupied UTC day, newest first",
+        "keep_weekly": "Keep one per occupied ISO week, newest first",
+        "keep_monthly": "Keep one per occupied UTC month, newest first",
+        "min_age_hours": "Protect all backups younger than this many hours",
+    }
+    for command in (auto, prune):
+        command.add_argument("--dir", type=Path, required=True, help="Dedicated automatic backup directory")
+        command.add_argument("--password-file", type=Path, required=True,
+                             help="One-line password file ('-' for stdin except with --watch)")
+        for field, default in asdict(RetentionPolicy()).items():
+            command.add_argument("--" + field.replace("_", "-"), type=int, default=default,
+                                 help=f"{rule_help[field]} (default {default})")
     verify = sub.add_parser("verify", help="Validate the archive and SQLite databases without restoring")
     verify.add_argument("archive", type=Path)
     restore = sub.add_parser("restore", help="Restore trusted data into a new directory")
@@ -570,11 +615,17 @@ def main(argv: list[str] | None = None) -> int:
         description="Publish a new verified encrypted copy. Use --encrypt or --password-file "
                     "for the current password only when the source is encrypted.",
     )
-    rekey.add_argument("archive", type=Path)
     rekey.add_argument("-o", "--output", type=Path, required=True, help="New encrypted archive path")
-    rekey.add_argument("--new-password-file", type=Path, metavar="PATH",
-                       help="New password file ('-' reads stdin). Default: prompt twice")
-    for command in (create, verify, restore, plan, rekey):
+    retire = sub.add_parser("retire", help="Preview removal of a manual backup after verified rekey")
+    retire.add_argument("--replacement", type=Path, required=True, help="Matching encrypted rekey output")
+    for command in (retire, prune):
+        command.add_argument("--execute", action="store_true", help="Delete files in the reviewed plan")
+        command.add_argument("--expect-plan", metavar="PLAN_ID", help="Plan ID required with --execute")
+    for command in (rekey, retire):
+        command.add_argument("archive", type=Path)
+        command.add_argument("--new-password-file", type=Path, metavar="PATH",
+                             help="New password file ('-' reads stdin). Default: prompt securely")
+    for command in (create, verify, restore, plan, rekey, retire):
         command.allow_abbrev = False
         credentials = command.add_mutually_exclusive_group()
         credentials.add_argument("--encrypt", action="store_true", help="Prompt securely for a password")
@@ -582,7 +633,9 @@ def main(argv: list[str] | None = None) -> int:
                                  help="Use encryption with a single-line password file ('-' reads stdin)")
     ns = parser.parse_args(argv)
     try:
-        if ns.command == "rekey" and str(ns.password_file) == str(ns.new_password_file) == "-":
+        if ns.command in {"auto", "prune"}:
+            return _run_schedule(ns)
+        if ns.command in {"rekey", "retire"} and str(ns.password_file) == str(ns.new_password_file) == "-":
             raise BackupError("Only one password may be read from stdin")
         password: str | bytes | None = None
         if ns.password_file is not None:
@@ -597,16 +650,23 @@ def main(argv: list[str] | None = None) -> int:
                                    include_study=not ns.primary_only, password=password)
         elif ns.command == "verify":
             result = verify_backup(ns.archive, password=password)
-        elif ns.command == "rekey":
+        elif ns.command in {"rekey", "retire"}:
             new_password = (_password_file(ns.new_password_file) if ns.new_password_file is not None
-                            else _prompt_password(confirm=True, new=True))
-            result = rekey_backup(ns.archive, ns.output, password=password, new_password=new_password)
+                            else _prompt_password(confirm=ns.command == "rekey", new=True))
+            if ns.command == "rekey":
+                result = rekey_backup(ns.archive, ns.output, password=password, new_password=new_password)
+            else:
+                from layered_memory.backup_retire import retire_backup
+                result = retire_backup(ns.archive, ns.replacement, password=password, new_password=new_password,
+                                       execute=ns.execute, expected_plan_id=ns.expect_plan)
         elif ns.command == "plan":
             result = plan_restore(ns.archive, against=ns.against, sidecar_path=ns.sidecar, password=password)
         else:
             result = restore_backup(ns.archive, ns.to, password=password, against=ns.against,
                                     sidecar_path=ns.sidecar, expected_plan_id=ns.expect_plan)
-    except (BackupError, OSError) as exc:
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))

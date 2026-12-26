@@ -17,6 +17,70 @@ layered-memory-backup restore protected.lmb --to recovered --encrypt
 - 为兼容旧脚本，未传口令时创建明文 v1 归档，CLI 会在标准错误提示。读取明文旧归档时也省略口令选项。加密模式拒绝明文输入，密文缺少口令、口令不符、认证失败或加密依赖不可用时停止，恢复目录不会发布。
 - 口令经 Argon2id 派生为 256 位密钥。AES-256-GCM 覆盖整个 ZIP，包括清单及库名。每次使用新随机盐和 nonce。加密文件仍暴露总长度。加密保护最终的归档，原始数据库、恢复后的数据库和受限临时空间中会有明文。请使用受保护的存储，并为历史副本设定清理期限。
 
+## 自动备份与保留策略
+
+先安装加密扩展，准备一个**可信、专用的本地目录**，把强随机口令单独保存在受保护的单行文件中。以下示例假定 `/srv/memory` 已存在，当前用户有权访问主库和口令文件。
+
+```bash
+layered-memory-backup auto --db /srv/memory/memory.db \
+  --dir /srv/memory/backups --password-file /secure/backup.key
+```
+
+默认执行一次检查。首次立即创建，此后每隔 24 小时到期。到期时间依据已验证的归档清单，改变文件修改时间不会使备份提前或延后。每次输出一行 JSON，`created` 区分创建与跳过，`archive` 是目录内文件名，`due_in_seconds` 为下次到期还需等待的秒数。可用原来的 `verify`、`plan`、`restore` 直接读取归档，恢复不依赖调度器和目录索引。
+
+持续运行可选以下任一方式。
+
+- 前台进程加 `--watch`，每次到期重新读取口令文件并执行检查。可交由进程管理器启动，Ctrl+C 退出。发生错误时退出并返回 2，便于告警和按需重试。此模式不能用 `--password-file -`。
+- 用 cron 或 Windows 任务计划程序定期运行一次检查，不加 `--watch`。建议触发频率高于备份频率，以便在停机后补做一份最新备份。以下 crontab 示例每小时检查一次，间隔至少 24 小时，需按实际安装位置修改绝对路径。
+
+```cron
+10 * * * * /opt/layered-memory/.venv/bin/layered-memory-backup auto --db /srv/memory/memory.db --dir /srv/memory/backups --password-file /secure/backup.key --interval-hours 24
+```
+
+安装软件不会注册系统任务。可用 `--interval-hours` 指定 1 到 876000 的整数。自动备份强制加密，先回读验证，再发布和登记。默认包含同名学迹库，新出现的旁路库会触发提前备份。自定义旁路库用 `--sidecar`，仅备份主库用 `--primary-only`。目录绑定规范路径、文件系统标识和备份模式。切换主库、恢复到新文件、改用另一旁路库或更换口令时请另建目录。旧目录用原口令单独管理。
+
+### 预览和执行清理
+
+默认不会自动删除文件。先查看 `prune` 的保留理由 `keep`、候选文件名 `remove`、候选总字节数 `bytes` 和 `plan_id`。
+
+```bash
+layered-memory-backup prune --dir /srv/memory/backups --password-file /secure/backup.key
+```
+
+| 参数 | 默认值 | 保护范围 |
+| --- | ---: | --- |
+| `--keep-last` | 7 | 最近 N 份，至少 1 份 |
+| `--keep-daily` | 7 | 最近 N 个有备份的 UTC 日，每日最新一份 |
+| `--keep-weekly` | 4 | 最近 N 个有备份的 ISO 周，每周最新一份，周一开始 |
+| `--keep-monthly` | 6 | 最近 N 个有备份的 UTC 月，每月最新一份 |
+| `--min-age-hours` | 24 | 创建时间距今不足 N 小时的全部备份 |
+
+所有规则取并集。同一份可以满足多条规则，实际保留数量可能超过 `--keep-last`。日、周、月和最小年龄均可设为 0 以关闭对应规则。计数最多 100000，最小年龄最多 876000 小时。
+
+如果 `manual_review` 含有文件名，说明这些候选归档有记忆或观测点，但与最新备份没有共同的记忆或来源。原地覆盖数据库也可能出现这种情况。无人值守清理会保留所有候选并返回错误。请先检查数据库来源并保留独立副本。手动执行计划会删除包括 `manual_review` 在内的全部 `remove` 条目。
+
+确认后，复制预览中的计划 ID，使用相同目录、口令和策略执行。执行会重新验证归档和计划。文件、策略或保留结果改变后需重新预览。
+
+```bash
+layered-memory-backup prune --dir /srv/memory/backups --password-file /secure/backup.key \
+  --execute --expect-plan '<plan_id>'
+```
+
+如需无人值守清理，在确认策略后将 `--prune` 加到 `auto` 命令。**这会直接执行删除**，只在新备份成功发布并登记后触发。以下示例每 6 小时备份，至少保留最近 12 份，日、周、月及最小年龄仍按默认值计算。
+
+```bash
+layered-memory-backup auto --db /srv/memory/memory.db \
+  --dir /srv/memory/backups --password-file /secure/backup.key \
+  --interval-hours 6 --keep-last 12 --watch --prune
+```
+
+### 目录安全与故障处理
+
+- 使用支持硬链接、原子改名和进程锁的本地文件系统。仅让备份操作者写入，POSIX 建议目录权限 700。保留 `.lm-auto.lock` 和 `.lm-auto.json`。前者供进程互斥，后者记录来源指纹、文件名和密文摘要。索引本身未加密，不保存原始路径、口令或记忆正文。不要手工编辑索引或在运行期间移动文件。
+- 每次检查会验证最近一份归档。清理前会完整验证所有登记的归档，耗时和读取量随归档总量增加。请预留同时容纳最新与一份较旧的数据库快照以及解密后 ZIP 的私有临时空间。手工副本、未登记文件和单库快照都不参与。认证失败、归档缺失、时间异常、可疑链接或索引异常会阻止清理。检查系统时钟、可用空间和文件权限。历史目录损坏时，先换新目录恢复备份，再单独核验旧档。
+- 删除逐份执行，从最早的候选开始，先撤销登记，移动到同目录下的私有暂存区，重新检查文件身份和内容后才解除链接。**批量清理没有整体回滚**。操作中断时先检查 `.lm-retire-*`、`.lm-auto-*` 和未登记文件。保留异常文件，用 `verify` 确认内容后再处置。清理失败时新备份可能已经发布，下一次跳过备份时不会重试删除，可另行预览 `prune`。
+- 删除文件无法保证物理擦除，快照、离线盘、镜像或云同步中的其他副本需分别处理。至少保留一份独立的可恢复副本，定期演练恢复。
+
 ## 旧归档加密与口令轮换
 
 `rekey` 读取已验证的备份，生成一份使用新口令的加密归档。它不需要访问原来的在线数据库。以下两条命令分别演示如何把明文旧归档升级为密文，以及如何更换密文归档的口令。
@@ -29,6 +93,19 @@ layered-memory-backup rekey sealed.lmb --encrypt -o rotated.lmb
 第一条命令会要求输入两次新口令。第二条命令会先询问当前口令，再要求确认新口令。自动化脚本可用 `--password-file` 提供旧口令、`--new-password-file` 提供新口令。只有其中一个可以使用 `-` 从标准输入读取。明文输入请省略旧口令选项。
 
 工具会核对输入归档、数据库及其配对关系，写出新密文并再次读取校验，最后发布到新路径。归档保留原备份时间、清单和数据库字节，不能覆盖已有文件。新口令不能为空或与旧口令相同。**旧归档保持原样**，旧口令仍能打开它。轮换完成后请按保留策略处理旧归档及其副本。
+
+### 确认替代件后清理手工旧归档
+
+`retire` 只针对明确指定的旧归档。以下示例先将明文升级为密文，再预览、审核和执行。最后一条会删除原文件。
+
+```bash
+layered-memory-backup rekey original.lmb -o replacement.lmb --new-password-file /secure/new.key
+layered-memory-backup retire original.lmb --replacement replacement.lmb --new-password-file /secure/new.key
+layered-memory-backup retire original.lmb --replacement replacement.lmb --new-password-file /secure/new.key \
+  --execute --expect-plan '<plan_id>'
+```
+
+原件已加密时，三条命令都加上 `--password-file /secure/old.key` 或 `--encrypt`。新旧口令必须不同。两份文件必须相互独立，清单完全一致，替代件必须能以新口令解密且通过数据库验证。工具拒绝 `lm-auto-` 前缀的托管名称、软链接和多重硬链接。请单独保护替代件，勿在执行期间移动或改写两份文件。
 
 ## 恢复前检查
 

@@ -4,6 +4,9 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added due-aware encrypted backups via `auto`, foreground scheduling via `--watch`, and opt-in automatic pruning after a verified backup. Retention combines recent, daily, weekly, monthly and minimum-age rules.
+- Added `prune` for registered archives and `retire` for manual originals after verified rekey. Both preview by default and recheck the reviewed plan before removal. Added 59 regression tests for a total of 665. See the [operator guide](docs/OPERATIONS.md).
+
 - Added `layered-memory-backup rekey` to upgrade plaintext backups or rotate passwords. The new encrypted copy is verified before publication and preserves the original manifest and SQLite bytes.
 - Added `plan --against` and guarded `restore --against --expect-plan`. Aggregate reports cover both databases. Stale plans and detected reversals of deletion or access restrictions stop publication. Added 45 regression tests for a total of 606. See the [recovery drill](docs/OPERATIONS.md).
 

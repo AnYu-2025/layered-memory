@@ -21,7 +21,7 @@
 Archives may include every owner's private fields, hidden point text, notes,
 answers, logs and data in unused SQLite pages. Use `--encrypt` for a hidden
 prompt or `--password-file` with a protected file or stdin. Omitting both
-options keeps the legacy plaintext format. The optional `[backup]` extra uses
+options on `create` keeps the legacy plaintext format. The optional `[backup]` extra uses
 the cryptography library. A request for encryption always fails closed.
 
 Envelope v1 has an eight-byte magic/version header (`LMBENC`, byte 1, LF),
@@ -41,6 +41,22 @@ a specific sender. Plaintext archive checksums detect accidental corruption.
 Use `rekey` to encrypt a legacy archive or rotate its password. Only the new
 file uses the new password. The original archive and its copies remain readable
 with their original credentials. Keep temporary storage private during rotation.
+
+Automatic backups require encryption. Keep a dedicated, operator-only local
+directory on a filesystem with reliable advisory locks, hard links and atomic
+renames. Keep the password elsewhere. The plaintext index records a source
+fingerprint, timestamps in generated names, and ciphertext hashes. Treat it as
+trusted state. A writable directory or a compromised local account can defeat
+file checks. Locks coordinate cooperating processes only.
+
+Review `prune` before applying a retention policy. Unattended deletion requires
+`auto --prune` and a fresh verified backup. Source file identity and shared
+record checks cannot prove database lineage. Use a new directory after restoring
+or replacing a database. Use `retire` for a manual original only after checking
+its encrypted replacement. Both manual cleanup commands require a matching
+plan ID and `--execute`. Removal is per file, with no batch rollback. Inspect
+private staging directories and unregistered copies after interruption.
+Unlinking does not securely erase storage, replicas or filesystem snapshots.
 
 An older backup can reintroduce erased content or remove tombstones. When
 a current database is available, inspect `plan --against` and supply both
