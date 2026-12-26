@@ -83,6 +83,17 @@ destination for pending events too. Drain the queue before changing receivers.
 Use an independent check of `monitor-status` timestamps to detect a stopped
 monitor. A compromised account can tamper with local state and receipts.
 
+`monitor-status` can flag stale checks and export Prometheus text without
+opening the archives or any credential files. The timestamp, incident phase
+and queue counts still expose operational information. Limit access to
+metric files and collectors. No endpoint is started by the CLI.
+
+`monitor-retry` requires the original monitor configuration and defaults to
+preview. Execution can send recorded events without the backup password.
+Restrict write access to the state directory and delivery configuration.
+Check the current webhook destination before resuming a queue. Retries do
+not count as health checks or prove that the backup is recoverable.
+
 An older backup can reintroduce erased content or remove tombstones. When
 a current database is available, inspect `plan --against` and supply both
 `--against` and `--expect-plan` to `restore`. The guard recomputes the comparison,

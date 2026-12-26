@@ -4,6 +4,10 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added independent check and delivery age limits to `monitor-status`, an opt-in strict exit code and Prometheus text output. Read-only probes use saved state without opening backups or sending notifications.
+- Added `monitor-retry` to preview and resume pending deliveries without a backup password. It verifies the original configuration, preserves event IDs and never advances the health check timestamp.
+- Monitor commands can wait for the state lock. The foreground watcher defers a check on lock contention and rejects inconsistent notification histories. Added 44 regression tests for a total of 830. See the [operator guide](docs/OPERATIONS.md).
+
 - Added `monitor` for scheduled or continuous backup health checks. Persistent incident state suppresses transient failures and supports reminders and confirmed recovery notices. Use `monitor-status` to inspect the last check and outstanding deliveries offline.
 - Failed deliveries retry independently in order, including after a restart. Each event has a stable ID for local file and HTTPS receiver deduplication.
 - Added optional `auto --lock-wait-seconds` for brief contention with monitoring. Added 67 regression tests for a total of 786. See the [operator guide](docs/OPERATIONS.md).

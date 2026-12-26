@@ -613,26 +613,71 @@ def _run_schedule(ns: argparse.Namespace) -> int:
         time.sleep(max(1, min(86400, result["due_in_seconds"])))
 
 
+def _print_metrics(result: dict[str, Any]) -> None:
+    from layered_memory.backup_metrics import prometheus_metrics
+
+    with _backup_errors(alert_code="output_failed"):
+        text = prometheus_metrics(result)
+        # Use LF and ASCII even when a redirected terminal defaults to CRLF
+        # or a non-UTF-8 encoding. Embedded CLI users may provide a StringIO.
+        stream = getattr(sys.stdout, "buffer", None)
+        written = stream.write(text.encode("ascii")) if stream is not None else sys.stdout.write(text)
+        if written != len(text):
+            raise BackupError("Incomplete metric output")
+        sys.stdout.flush()
+
+
 def _run_monitor(ns: argparse.Namespace) -> int:
+    from layered_memory.backup_alerts import _stderr
+    from layered_memory.backup_auto import _LockBusy
     from layered_memory.backup_incident import IncidentPolicy
-    from layered_memory.backup_monitor import monitor_backups, monitor_status
+    from layered_memory.backup_monitor import monitor_backups, monitor_status, retry_notifications
 
     if ns.command == "monitor-status":
-        _print_result(monitor_status(ns.state_dir))
+        result = monitor_status(ns.state_dir, max_check_age_minutes=ns.max_check_age_minutes,
+                                max_pending_age_minutes=ns.max_pending_age_minutes,
+                                lock_wait_seconds=ns.lock_wait_seconds)
+        if ns.format == "prometheus":
+            _print_metrics(result)
+        else:
+            _print_result(result)
+        # A freshness-only probe can watch a live but unhealthy monitor.
+        if ns.fail_on_error and result["status"] != "ok":
+            return 1
+        if ns.max_check_age_minutes is not None or ns.max_pending_age_minutes is not None:
+            return int(result["check_overdue"] or result["delivery_overdue"] or result["clock_rollback"])
         return 0
     with _backup_errors(alert_code="configuration_failed"):
-        if ns.watch and str(ns.password_file) == "-":
-            raise BackupError("--watch requires a reusable password file")
-        if ns.check_minutes is not None and (not ns.watch or not 1 <= ns.check_minutes <= 1440):
-            raise BackupError("--check-minutes requires --watch and an interval of 1 to 1440 minutes")
         policy = IncidentPolicy(ns.fail_after, ns.recover_after, ns.remind_hours)
+        if ns.command == "monitor":
+            if ns.watch and str(ns.password_file) == "-":
+                raise BackupError("--watch requires a reusable password file")
+            if ns.check_minutes is not None and (not ns.watch or not 1 <= ns.check_minutes <= 1440):
+                raise BackupError("--check-minutes requires --watch and an interval of 1 to 1440 minutes")
+    options: dict[str, Any] = {
+        "policy": policy, "max_age_hours": ns.max_age_hours, "min_copies": ns.min_copies,
+        "min_free_mib": ns.min_free_mib, "require_study": ns.require_study, "require_drill": ns.require_drill,
+        "alert_dir": ns.alert_dir, "webhook_file": ns.alert_webhook_file, "lock_wait_seconds": ns.lock_wait_seconds,
+    }
+    if ns.command == "monitor-retry":
+        result = retry_notifications(ns.dir, ns.state_dir, execute=ns.execute, limit=ns.limit, **options)
+        _print_result(result)
+        return 2 if ns.execute and result["pending"] else 0
+    deferred = False
     while True:
-        result = monitor_backups(
-            ns.dir, ns.state_dir, password_file=ns.password_file, policy=policy,
-            max_age_hours=ns.max_age_hours, min_copies=ns.min_copies, min_free_mib=ns.min_free_mib,
-            require_study=ns.require_study, require_drill=ns.require_drill,
-            alert_dir=ns.alert_dir, webhook_file=ns.alert_webhook_file,
-        )
+        try:
+            result = monitor_backups(ns.dir, ns.state_dir, password_file=ns.password_file, **options)
+        except _LockBusy:
+            if not ns.watch:
+                raise
+            # A concurrent retry can outlast the lock wait. It must not stop
+            # the watcher or produce a synthetic health observation.
+            if not deferred:
+                _stderr(json.dumps({"event": "monitor_deferred", "code": "state_busy", "retry_in_seconds": 30}))
+            deferred = True
+            time.sleep(30)
+            continue
+        deferred = False
         _print_result(result, compact=True)
         if not ns.watch:
             if result["pending"]:
@@ -672,14 +717,28 @@ def main(argv: list[str] | None = None) -> int:
     monitor = sub.add_parser("monitor", allow_abbrev=False,
                              help="Track health across checks and deliver failure and recovery notifications")
     status = sub.add_parser("monitor-status", allow_abbrev=False, help="Read the last check and delivery backlog")
-    for command in (monitor, status):
+    retry = sub.add_parser("monitor-retry", allow_abbrev=False,
+                           help="Preview or retry pending notifications without another health check",
+                           description="Use the monitor's original directory, thresholds and notification targets. "
+                                       "No backup password or archive scan is needed. Preview by default.")
+    retry.add_argument("--execute", action="store_true", help="Deliver queued notifications to their original channels")
+    retry.add_argument("--limit", type=int, default=8, help="Maximum attempts per channel, 1 to 64 (default 8)")
+    status.add_argument("--max-check-age-minutes", type=int, help="Exit 1 if the last check is older than this limit")
+    status.add_argument("--max-pending-age-minutes", type=int, help="Exit 1 if the oldest pending notice is overdue")
+    status.add_argument("--fail-on-error", action="store_true",
+                        help="Also exit 1 for unhealthy checks, incomplete recovery, clock rollback or any backlog")
+    status.add_argument("--format", choices=("json", "prometheus"), default="json", help="Output format (default JSON)")
+    for command in (monitor, status, retry):
         command.add_argument("--state-dir", type=Path, required=True, help="Separate private monitor directory")
-    monitor.add_argument("--fail-after", type=int, default=2, help="Consecutive failures to open an incident (2)")
-    monitor.add_argument("--recover-after", type=int, default=2, help="Consecutive healthy checks to close it (2)")
-    monitor.add_argument("--remind-hours", type=int, default=24, help="Reminder interval (24 hours, 0 disables)")
+        command.add_argument("--lock-wait-seconds", type=int, default=0,
+                             help="Wait up to 300 seconds for the monitor state lock (default 0)")
+    for command in (monitor, retry):
+        command.add_argument("--fail-after", type=int, default=2, help="Consecutive failures to open an incident (2)")
+        command.add_argument("--recover-after", type=int, default=2, help="Consecutive healthy checks to close it (2)")
+        command.add_argument("--remind-hours", type=int, default=24, help="Reminder interval (24 hours, 0 disables)")
     monitor.add_argument("--watch", action="store_true", help="Run repeat checks in the foreground")
     monitor.add_argument("--check-minutes", type=int, help="With --watch, wait 1 to 1440 minutes between checks (60)")
-    for command in (health, monitor):
+    for command in (health, monitor, retry):
         command.add_argument("--max-age-hours", type=int, default=30, help="Maximum age of newest valid copy (default 30)")
         command.add_argument("--min-copies", type=int, default=1, help="Minimum verified copies (default 1)")
         command.add_argument("--min-free-mib", type=int, default=0, help="Minimum free MiB on the backup volume")
@@ -697,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
         "keep_monthly": "Keep one per occupied UTC month, newest first",
         "min_age_hours": "Protect all backups younger than this many hours",
     }
-    for command in (auto, prune, health, monitor):
+    for command in (auto, prune, health, monitor, retry):
         command.add_argument("--dir", type=Path, required=True, help="Dedicated automatic backup directory")
     for command in (auto, prune, health, drill, monitor):
         command.add_argument("--password-file", type=Path, required=True,
@@ -741,13 +800,13 @@ def main(argv: list[str] | None = None) -> int:
         credentials.add_argument("--encrypt", action="store_true", help="Prompt securely for a password")
         credentials.add_argument("--password-file", type=Path, metavar="PATH",
                                  help="Use encryption with a single-line password file ('-' reads stdin)")
-    for command in (create, verify, restore, plan, rekey, retire, auto, prune, health, drill, monitor):
+    for command in (create, verify, restore, plan, rekey, retire, auto, prune, health, drill, monitor, retry):
         command.add_argument("--alert-dir", type=Path, help="Write private JSON notifications to this directory")
         command.add_argument("--alert-webhook-file", type=Path,
                              help="Private file containing the HTTPS destination for notifications")
     ns = parser.parse_args(argv)
     try:
-        if ns.command in {"monitor", "monitor-status"}:
+        if ns.command in {"monitor", "monitor-status", "monitor-retry"}:
             return _run_monitor(ns)
         if ns.command in {"auto", "prune", "health", "drill"}:
             return _run_schedule(ns)
@@ -786,7 +845,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
-        if ns.command in {"monitor", "monitor-status"}:
+        if ns.command in {"monitor", "monitor-status", "monitor-retry"}:
             # Invalid state or configuration must never trigger an unreviewed
             # network delivery or recursively enqueue another monitor event.
             from layered_memory.backup_alerts import _stderr

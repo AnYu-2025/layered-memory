@@ -49,6 +49,10 @@ def _validate_lock_wait(seconds: int) -> None:
         raise BackupError("lock_wait_seconds must be an integer in [0, 300]")
 
 
+class _LockBusy(BackupError):
+    """The OS reported actual contention on an otherwise valid lock."""
+
+
 def _lock_once(fd: int) -> None:
     if sys.platform == "win32":
         import msvcrt
@@ -102,17 +106,19 @@ def _locked(
                 _lock_once(fd)
                 break
             except OSError as exc:
-                if not wait_seconds or not _lock_busy(exc):
-                    raise BackupError("Backup directory busy or locking unavailable") from exc
+                if not _lock_busy(exc):
+                    raise BackupError("Backup directory locking unavailable") from exc
+                if not wait_seconds:
+                    raise _LockBusy("Backup directory busy") from exc
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise BackupError("Timed out waiting for the backup directory lock") from exc
+                    raise _LockBusy("Timed out waiting for the backup directory lock") from exc
             time.sleep(min(0.1, remaining))
             # Keep the original descriptor and reject a new directory entry
             # even if the previous owner released the old lock in the meantime.
             check_lock()
             if time.monotonic() >= deadline:
-                raise BackupError("Timed out waiting for the backup directory lock")
+                raise _LockBusy("Timed out waiting for the backup directory lock")
         check_lock()
         yield root
     finally:

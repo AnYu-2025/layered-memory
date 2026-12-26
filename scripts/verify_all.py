@@ -93,6 +93,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "src" / "layered_memory" / "backup_drill.py",
         root / "src" / "layered_memory" / "backup_health.py",
         root / "src" / "layered_memory" / "backup_incident.py",
+        root / "src" / "layered_memory" / "backup_metrics.py",
         root / "src" / "layered_memory" / "backup_monitor.py",
         root / "src" / "layered_memory" / "backup_monitor_store.py",
         root / "src" / "layered_memory" / "backup_files.py",
@@ -508,6 +509,18 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
             or len(notices) != 1 or json.loads(notices[0].read_bytes())["event"] != "backup_failure"
             or b"packaging-smoke" in (scratch / "monitor/.lm-monitor.json").read_bytes()):
         raise RuntimeError("Installed backup monitor delivery or status check failed")
+    metrics = subprocess.run(
+        [str(backup), "monitor-status", "--state-dir", "monitor", "--format", "prometheus", "--fail-on-error"],
+        cwd=scratch, env=env, capture_output=True,
+    )
+    if (metrics.returncode != 1 or metrics.stderr or b"\r" in metrics.stdout
+            or b'layered_memory_backup_monitor_phase{phase="open"} 1\n' not in metrics.stdout):
+        raise RuntimeError("Installed monitor did not export the open incident")
+    retry = run(backup, "monitor-retry", "--dir", "missing", "--state-dir", "monitor",
+                "--alert-dir", "notices", "--execute")
+    if (not retry["executed"] or retry["pending_before"] or retry["last_check"] != state["last_check"]
+            or retry["failures"] != 3 or (scratch / "missing").exists()):
+        raise RuntimeError("Installed notification retry changed the monitor heartbeat")
     created = run(backup, "create", "--db", "source.db", "-o", "backup.lmb")
     drill = subprocess.run(
         [str(backup), "drill", "--archive", "backup.lmb", "--password-file", "-"],
@@ -621,6 +634,7 @@ def check_packaging(
                 "src/layered_memory/backup_drill.py",
                 "src/layered_memory/backup_health.py",
                 "src/layered_memory/backup_incident.py",
+                "src/layered_memory/backup_metrics.py",
                 "src/layered_memory/backup_monitor.py",
                 "src/layered_memory/backup_monitor_store.py",
                 "src/layered_memory/backup_files.py",

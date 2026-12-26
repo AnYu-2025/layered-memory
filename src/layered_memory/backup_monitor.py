@@ -16,9 +16,11 @@ from typing import Any
 
 from layered_memory import backup_alerts
 from layered_memory.backup import BackupError, _backup_errors, _password_file
+from layered_memory.backup_auto import _validate_lock_wait
 from layered_memory.backup_files import plan_id
 from layered_memory.backup_health import _empty_report, _validate_thresholds, check_backup_health
 from layered_memory.backup_incident import Incident, IncidentPolicy
+from layered_memory.backup_metrics import _validate_age_limits, evaluate_status
 from layered_memory.backup_monitor_store import MonitorStore, monitor_store
 
 _FORMAT = "layered-memory.monitor.v1"
@@ -46,7 +48,7 @@ class _QueueFull(BackupError):
 
 
 def _scope(
-    directory: Path, state_dir: Path, password_file: Path, alert_dir: Path | None,
+    directory: Path, state_dir: Path, password_file: Path | None, alert_dir: Path | None,
     webhook_file: Path | None, policy: IncidentPolicy, thresholds: dict[str, Any],
 ) -> str:
     """A different target or policy cannot silently close a previous incident."""
@@ -65,13 +67,41 @@ def _scope(
             resolved = path.resolve()
             if any(resolved.is_relative_to(folder) or folder.is_relative_to(resolved) for folder in folders):
                 raise BackupError("Keep credentials outside backup, monitor and alert directories")
-    if webhook_file is not None and (str(webhook_file) == "-" or webhook_file.resolve() == password_file.resolve()):
+    if webhook_file is not None and (str(webhook_file) == "-" or (
+            password_file is not None and webhook_file.resolve() == password_file.resolve())):
         raise BackupError("Expected a separate webhook file")
     return plan_id({
         "folders": [os.path.normcase(path) for path in folders],
         "webhook": os.path.normcase(webhook_file.resolve()) if webhook_file else None,
         "policy": asdict(policy), "thresholds": thresholds,
     })
+
+
+def _configuration(
+    directory: str | Path, state_dir: str | Path, policy: IncidentPolicy,
+    max_age_hours: int, min_copies: int, min_free_mib: int, require_study: bool, require_drill: bool,
+    alert_dir: str | Path | None, webhook_file: str | Path | None, password_file: Path | None = None,
+) -> tuple[str, dict[str, Path | None], dict[str, Any]]:
+    """Reproduce the original v1 binding even for a credential-free retry."""
+    with _backup_errors(alert_code="configuration_failed"):
+        paths = [directory, state_dir] + [p for p in (alert_dir, webhook_file) if p is not None]
+        if any(not isinstance(p, (str, Path)) or not str(p).strip() for p in paths):
+            raise BackupError("Expected nonempty paths")
+        if not isinstance(policy, IncidentPolicy):
+            raise BackupError("Expected an IncidentPolicy")
+        _validate_thresholds(max_age_hours, min_copies, min_free_mib, require_study, require_drill)
+        thresholds: dict[str, Any] = {
+            "max_age_hours": max_age_hours, "min_copies": min_copies, "min_free_mib": min_free_mib,
+            "require_study": require_study, "require_drill": require_drill,
+        }
+        channels: dict[str, Path | None] = {"stderr": None}
+        if alert_dir is not None:
+            channels["spool"] = Path(alert_dir)
+        if webhook_file is not None:
+            channels["webhook"] = Path(webhook_file)
+        scope = _scope(Path(directory), Path(state_dir), password_file, channels.get("spool"),
+                       channels.get("webhook"), policy, thresholds)
+        return scope, channels, thresholds
 
 
 def _valid_issues(issues: Any) -> bool:
@@ -135,14 +165,55 @@ def _summary(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def monitor_status(state_dir: str | Path) -> dict[str, Any]:
+def _validate_for_delivery(
+    data: dict[str, Any], scope: str, channels: dict[str, Path | None], policy: IncidentPolicy,
+) -> Incident:
+    incident = _validate(data)
+    if (data["scope"] != scope
+            or any(not set(item["channels"]) <= channels.keys() for item in data["pending"])):
+        raise _ConfigurationChanged("Monitor configuration changed. Use a separate state directory")
+    if ((incident.phase == "failing" and incident.failures >= policy.fail_after)
+            or (incident.phase == "recovering" and incident.successes >= policy.recover_after)):
+        raise BackupError("Incident streak inconsistent with policy")
+    interval = policy.remind_hours * 3600
+    if (incident.opened_at is not None and incident.last_alert is not None
+            and incident.last_alert != incident.opened_at
+            and (not interval or incident.last_alert - incident.opened_at < interval)):
+        raise BackupError("Invalid incident reminder time")
+    # Acknowledged events may have been removed from the head. Check each
+    # remaining reminder against its predecessor and the known opening time.
+    pending = data["pending"]
+    opened = incident.opened_at
+    for index in range(len(pending) - 1, -1, -1):
+        item = pending[index]
+        if item["kind"] == "backup_recovered":
+            opened = None
+        elif item["kind"] == "backup_failure":
+            if opened is not None and item["at"] != opened:
+                raise BackupError("Incorrect incident opening time")
+        elif (not interval or (index and item["at"] - pending[index - 1]["at"] < interval)
+              or (opened is not None and item["at"] - opened < interval)):
+            raise BackupError("Reminder inconsistent with policy")
+    return incident
+
+
+def monitor_status(
+    state_dir: str | Path, *, max_check_age_minutes: int | None = None,
+    max_pending_age_minutes: int | None = None, lock_wait_seconds: int = 0,
+) -> dict[str, Any]:
     """Inspect the last persisted result without checking backups or delivering events."""
-    with monitor_store(state_dir, create=False) as store:
+    with _backup_errors(alert_code="configuration_failed"):
+        _validate_age_limits(max_check_age_minutes, max_pending_age_minutes)
+        _validate_lock_wait(lock_wait_seconds)
+    with monitor_store(state_dir, create=False, lock_wait_seconds=lock_wait_seconds) as store:
         data = store.read()
         if data is None:
             raise BackupError("Monitor state missing")
         _validate(data)
-        return _summary(data)
+        with _backup_errors(alert_code="configuration_failed"):
+            return evaluate_status(_summary(data), now=int(time.time()),
+                                   max_check_age_minutes=max_check_age_minutes,
+                                   max_pending_age_minutes=max_pending_age_minutes)
 
 
 def _deliver(channel: str, target: Path | None, item: dict[str, Any]) -> None:
@@ -184,41 +255,66 @@ def _drain(
             store.write(data)
 
 
+def retry_notifications(
+    directory: str | Path, state_dir: str | Path, *, execute: bool = False,
+    limit: int = _BATCH, lock_wait_seconds: int = 0,
+    policy: IncidentPolicy = IncidentPolicy(), max_age_hours: int = 30, min_copies: int = 1,
+    min_free_mib: int = 0, require_study: bool = False, require_drill: bool = False,
+    alert_dir: str | Path | None = None, webhook_file: str | Path | None = None,
+) -> dict[str, Any]:
+    """Preview or retry existing events without advancing the monitor's heartbeat."""
+    with _backup_errors(alert_code="configuration_failed"):
+        if type(execute) is not bool or type(limit) is not int or not 1 <= limit <= 64:
+            raise BackupError("Expected a boolean execute and an integer limit in [1, 64]")
+        _validate_lock_wait(lock_wait_seconds)
+    scope, channels, _ = _configuration(
+        directory, state_dir, policy, max_age_hours, min_copies, min_free_mib, require_study,
+        require_drill, alert_dir, webhook_file,
+    )
+    with monitor_store(state_dir, create=False, writable=execute, lock_wait_seconds=lock_wait_seconds) as store:
+        data = store.read()
+        if data is None:
+            raise BackupError("Monitor state missing")
+        _validate_for_delivery(data, scope, channels, policy)
+        before = _summary(data)
+        if execute and before["pending"]:
+            with _backup_errors(alert_code="clock_rollback"):
+                if int(time.time()) < before["last_check"]:
+                    raise BackupError("Monitor time moved backwards")
+            _drain(store, data, channels, dict.fromkeys(channels, limit))
+        after = _summary(data)
+        return {
+            **after, "executed": execute, "pending_before": before["pending"],
+            "eligible_by_channel": {c: min(limit, before["pending_by_channel"][c]) for c in _CHANNELS},
+            "delivered_by_channel": {
+                c: before["pending_by_channel"][c] - after["pending_by_channel"][c] for c in _CHANNELS
+            },
+        }
+
+
 def monitor_backups(
     directory: str | Path, state_dir: str | Path, *, password_file: str | Path,
     policy: IncidentPolicy = IncidentPolicy(), max_age_hours: int = 30, min_copies: int = 1,
     min_free_mib: int = 0, require_study: bool = False, require_drill: bool = False,
     alert_dir: str | Path | None = None, webhook_file: str | Path | None = None,
+    lock_wait_seconds: int = 0,
 ) -> dict[str, Any]:
     """Record a single observation and deliver queued notifications in order."""
     with _backup_errors(alert_code="configuration_failed"):
-        if any(not isinstance(path, (str, Path)) or not str(path).strip()
-               for path in (directory, state_dir, password_file)):
-            raise BackupError("Expected nonempty paths")
-        if not isinstance(policy, IncidentPolicy):
-            raise BackupError("Expected an IncidentPolicy")
-        _validate_thresholds(max_age_hours, min_copies, min_free_mib, require_study, require_drill)
-        thresholds: dict[str, Any] = {
-            "max_age_hours": max_age_hours, "min_copies": min_copies, "min_free_mib": min_free_mib,
-            "require_study": require_study, "require_drill": require_drill,
-        }
-        channels: dict[str, Path | None] = {"stderr": None}
-        if alert_dir is not None:
-            channels["spool"] = Path(alert_dir)
-        if webhook_file is not None:
-            channels["webhook"] = Path(webhook_file)
-        scope = _scope(Path(directory), Path(state_dir), Path(password_file), channels.get("spool"),
-                       channels.get("webhook"), policy, thresholds)
-    with monitor_store(state_dir, create=True) as store:
+        _validate_lock_wait(lock_wait_seconds)
+        if not isinstance(password_file, (str, Path)) or not str(password_file).strip():
+            raise BackupError("Expected a nonempty password path")
+    scope, channels, thresholds = _configuration(
+        directory, state_dir, policy, max_age_hours, min_copies, min_free_mib, require_study,
+        require_drill, alert_dir, webhook_file, Path(password_file),
+    )
+    with monitor_store(state_dir, create=True, lock_wait_seconds=lock_wait_seconds) as store:
         data = store.read()
         if data is None:
             data = {"format": _FORMAT, "scope": scope, "pending": []}
             incident = Incident()
         else:
-            incident = _validate(data)
-            if (data["scope"] != scope
-                    or any(not set(item["channels"]) <= channels.keys() for item in data["pending"])):
-                raise _ConfigurationChanged("Monitor configuration changed. Use a separate state directory")
+            incident = _validate_for_delivery(data, scope, channels, policy)
 
         try:
             key = _password_file(Path(password_file))

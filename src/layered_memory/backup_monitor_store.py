@@ -14,7 +14,7 @@ from typing import Any, NoReturn
 
 from layered_memory.backup import BackupError, _unique_keys
 from layered_memory.backup_alerts import _private
-from layered_memory.backup_auto import _locked, _write_metadata
+from layered_memory.backup_auto import _locked, _validate_lock_wait, _write_metadata
 from layered_memory.backup_files import identity, reject_link, sync_directory
 
 _LOCK = ".lm-monitor.lock"
@@ -81,11 +81,12 @@ def _load(path: Path) -> _Snapshot | None:
 class MonitorStore:
     """One locked session. Retain both file identity and bytes across updates."""
 
-    def __init__(self, root: Path, *, writable: bool) -> None:
+    def __init__(self, root: Path, *, writable: bool, allow_create: bool = False) -> None:
         self._root = root
         self._directory = _directory_id(root)
         self._lock = _file_id((root / _LOCK).lstat())
         self._writable = writable
+        self._allow_create = allow_create
         self._active = False
         self._ready = False
         self._expected: _Snapshot | None = None
@@ -120,6 +121,9 @@ class MonitorStore:
         if not self._writable or not self._ready or not self._active:
             raise BackupError("Monitor update requires a writable session and a successful read")
         self._ready = False
+        initial = self._expected is None
+        if initial and not self._allow_create:
+            raise BackupError("Monitor state missing")
         with _store_errors():
             encoded = json.dumps(data, allow_nan=False, sort_keys=True).encode("ascii")
             if len(encoded) > _MAX_BYTES:
@@ -130,8 +134,7 @@ class MonitorStore:
             if document != data:
                 raise BackupError("Invalid monitor state")
             self._check_lock()
-            _write_metadata(self._root, _STATE, document, initial=self._expected is None,
-                            before_publish=self._before_publish)
+            _write_metadata(self._root, _STATE, document, initial=initial, before_publish=self._before_publish)
             published = self._snapshot()
             if published is None or published[1] != encoded:
                 raise BackupError("Published monitor state changed")
@@ -140,12 +143,23 @@ class MonitorStore:
 
 
 @contextmanager
-def monitor_store(directory: str | Path, *, create: bool) -> Iterator[MonitorStore]:
-    """Acquire the independent monitor lock without initializing a read-only store."""
+def monitor_store(
+    directory: str | Path, *, create: bool, writable: bool | None = None, lock_wait_seconds: int = 0,
+) -> Iterator[MonitorStore]:
+    """Lock the store, allowing updates to existing state independently of initialization.
+
+    By default only creating sessions can write. With create=False, writable=True
+    permits updates but never initializes the directory, lock or state file.
+    """
     with ExitStack() as stack:
         with _store_errors():
+            _validate_lock_wait(lock_wait_seconds)
             if type(create) is not bool or not isinstance(directory, (str, Path)) or not str(directory).strip():
                 raise BackupError("Invalid monitor directory or mode")
+            if writable is None:
+                writable = create
+            if type(writable) is not bool or (create and not writable):
+                raise BackupError("Invalid monitor write mode")
             path = Path(directory)
             if str(path).startswith(("//", "\\\\")):
                 raise BackupError("Expected a local monitor directory")
@@ -158,8 +172,10 @@ def monitor_store(directory: str | Path, *, create: bool) -> Iterator[MonitorSto
                 path.mkdir(mode=0o700, exist_ok=True)
                 expected = _directory_id(path)
                 sync_directory(path.parent)
-            root = stack.enter_context(_locked(path, create=create, lock_name=_LOCK))
-            store = MonitorStore(root, writable=create)
+            root = stack.enter_context(_locked(
+                path, create=create, lock_name=_LOCK, wait_seconds=lock_wait_seconds,
+            ))
+            store = MonitorStore(root, writable=writable, allow_create=create)
             if store._directory != expected:
                 raise BackupError("Monitor directory replaced before locking")
         try:

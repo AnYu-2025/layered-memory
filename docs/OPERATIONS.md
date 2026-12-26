@@ -179,7 +179,54 @@ layered-memory-backup monitor-status --state-dir /srv/memory/monitor
 输出为 JSON。`health` 反映本轮实际检查，`phase` 反映历史状态，`event` 是本轮新产生的通知类型，无新通知时为 `null`。`pending` 是尚未完成全部投递的事件数，`pending_by_channel` 分别显示标准错误、本地目录和 Webhook 的积压。`last_check`、`opened_at`、`last_alert` 和 `oldest_pending_at` 使用 UTC Unix 秒，没有对应时间时为 `null`。可用独立调度器检查 `last_check` 是否停止更新。
 
 - 单次 `monitor` 返回 0 表示正常且无积压。返回 1 表示本轮异常或仍在确认恢复。返回 2 表示有投递积压，或监控配置、时钟、状态存储出现错误。常驻模式在健康异常和一般投递失败后继续检查。遇到无法安全继续的错误则输出 `monitor_failed` 并退出。Ctrl+C 返回 130。
-- `monitor-status` 成功读取时返回 0，故障情况见 JSON。无状态、状态损坏或正在被另一进程更新时返回 2。
+- `monitor-status` 默认成功读取时返回 0，故障情况见 JSON。无状态、状态损坏或无法取得锁时返回 2。可按下文设置超时检查或严格退出码。
+
+`monitor`、`monitor-status` 和 `monitor-retry` 的 `--lock-wait-seconds` 指监控状态锁，范围 0 到 300 秒，默认 0。检查和投递期间都会持有这把锁。建议给独立查询设置短暂等待，并把长时间的批量补发安排在两次巡检之间。如果锁正在被占用，单次命令等待到期后返回 2。常驻 `monitor --watch` 会在首次遇到竞争时输出 `monitor_deferred`，随后每隔 30 秒重试，直到取得锁。推迟期间不计入连续失败次数，也不更新上次巡检时间。权限错误或锁文件被替换等情况仍会中止。
+
+### 超时检查与补发
+
+用独立调度器定期运行下面的命令。假设每小时检查一次备份，为检查本身和调度延迟留出 30 分钟，通知积压允许两小时。整个查询只读取本地状态，不需要备份口令、归档或网络。
+
+```bash
+layered-memory-backup monitor-status --state-dir /srv/memory/monitor \
+  --max-check-age-minutes 90 --max-pending-age-minutes 120 --lock-wait-seconds 10
+```
+
+| 选项 | 何时返回 1 |
+| --- | --- |
+| `--max-check-age-minutes N` | 距上次完成巡检严格超过 N 分钟，或系统时间早于上次巡检 |
+| `--max-pending-age-minutes N` | 队列中最早的事件已等待超过 N 分钟，或系统时间早于上次巡检 |
+| `--fail-on-error` | 任一已配置的超时条件成立、时钟回退、故障尚未解除、连续异常未达阈值或仍有待发事件 |
+
+两种时限可以独立使用，接受 1 到 5256000 的整数。只关注监控进程是否持续运行时，单独使用 `--max-check-age-minutes`。此时即使备份有故障，只要巡检按时运行且时钟正常，命令也返回 0。退出码 2 始终表示无法完成查询，外部任务也应告警。
+
+JSON 中的 `check_age_seconds` 和 `oldest_pending_age_seconds` 分别表示上次巡检和最早待发事件距今的秒数，无积压时后者为 `null`。`check_overdue`、`delivery_overdue` 和 `clock_rollback` 是本次查询计算的结果。时钟回退时负数截为 0。查询不改变原始状态，之前的 `phase` 仍可能是 `healthy`，请结合本次 `status` 判断。
+
+加 `--format prometheus` 可向标准输出写入 Prometheus 文本指标，不会启动 HTTP 服务。指标以 `layered_memory_backup_monitor_` 开头，包含检查时间、连续成功与失败次数、故障阶段及各投递通道的积压量。无积压时 `oldest_pending_age_seconds` 输出 0。使用文件采集器时，先写同目录临时文件，确认退出码为 0 或 1 后再原子替换。返回 2 时保留旧文件并告警。
+
+采集任务也可能停止更新文件。以下 PromQL 使用最后巡检的实际时间判断是否超过 90 分钟，并检查指定实例的指标是否缺失。请将 `instance` 换成实际采集标签。
+
+```promql
+(time() - layered_memory_backup_monitor_last_check_timestamp_seconds{instance="memory-host:9100"} > 5400)
+or absent(layered_memory_backup_monitor_last_check_timestamp_seconds{instance="memory-host:9100"})
+```
+
+通知目标恢复后，可独立重试积压事件。以下示例与本节开头的常驻命令使用相同的目录、通道、健康阈值和通知策略。设置过非默认参数时要一并传入，包括 `--require-drill` 和 Webhook 配置路径。无需提供备份口令或停止常驻进程。
+
+```bash
+# 预览每个通道本轮最多可处理的通知数
+layered-memory-backup monitor-retry --dir /srv/memory/backups \
+  --state-dir /srv/memory/monitor --alert-dir /srv/memory/notices --require-drill
+
+# 核对目标后执行，每个通道最多尝试 8 条
+layered-memory-backup monitor-retry --dir /srv/memory/backups \
+  --state-dir /srv/memory/monitor --alert-dir /srv/memory/notices --require-drill \
+  --limit 8 --execute
+```
+
+预览不会写入状态或发送通知，读取成功返回 0。`pending_before` 是原有事件数，`eligible_by_channel` 是各通道本轮最多可处理的数量，`delivered_by_channel` 是实际确认数。`--limit` 接受 1 到 64 的整数，默认 8。各通道按原顺序处理，遇到失败时只暂停该通道。每次确认后保存进度。执行后队列为空返回 0，仍有积压返回 2，包括达到单轮上限的情况。可再次执行，已确认的通道不会重新投递。
+
+补发不会重新扫描归档、刷新 `last_check`、改变连续计数或解除故障。命令拒绝创建缺失的状态，遇到配置不匹配、状态损坏或待发事件的检查时间晚于系统时间时停止投递并返回 2。切换 Webhook 接收端前请先确认当前文件内容和积压情况。
 
 ### 通知重试与状态安全
 

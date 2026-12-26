@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **786** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **830** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -317,6 +317,17 @@ layered-memory-backup monitor-status --state-dir monitor-state
 ```
 
 第一条命令在前台每小时检查一次，第二条可在另一终端查看上次结果和待投递通知。用定时任务时省略 `--watch`。默认连续两次异常才告警，持续故障每 24 小时提醒一次，连续两次正常后通知恢复。各通道独立重试，跨进程保留状态。请使用独立的私有状态目录。详见[持续监控与恢复通知](docs/OPERATIONS.md#持续监控与恢复通知)。
+
+建议用独立任务检查巡检是否按时运行。以下命令在上次巡检已超过 90 分钟或最老的待发通知已超过 120 分钟时返回 1。加 `--fail-on-error` 可让故障或任何积压也返回 1，加 `--format prometheus` 可导出指标。
+
+```bash
+layered-memory-backup monitor-status --state-dir monitor-state \
+  --max-check-age-minutes 90 --max-pending-age-minutes 120 --lock-wait-seconds 10
+layered-memory-backup monitor-retry --dir backups --state-dir monitor-state \
+  --alert-dir notices --require-drill
+```
+
+第二条命令只预览积压。核对目标后加 `--execute` 即可按原顺序补发，无需备份口令。详见[超时检查与补发](docs/OPERATIONS.md#超时检查与补发)。
 
 ### 批量导入与预演
 
