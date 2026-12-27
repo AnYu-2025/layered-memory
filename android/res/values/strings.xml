@@ -4,4 +4,16 @@
     <string name="app_name">Layered Memory</string>
     <string name="default_server_url">http://127.0.0.1:8765</string>
     <string name="emulator_server_url">http://10.0.2.2:8765</string>
+    <string name="lan_server_url">http://192.168.1.1:8765</string>
+    <string name="profile_loopback">Loopback</string>
+    <string name="profile_emulator">Emulator</string>
+    <string name="profile_lan">LAN IP</string>
+    <string name="token_hint">Operator token</string>
+    <string name="test_connection">Test Connection</string>
+    <string name="toggle_connection">Connection settings</string>
+    <string name="doctor_card_idle">Doctor summary: tap Test Connection</string>
+    <string name="inspect_pending">Inspect pending</string>
+    <string name="show_all_offline">Show all</string>
+    <string name="retry_failed_sync">Retry failed syncs</string>
+    <string name="clear_synced">Clear synced items</string>
 </resources>

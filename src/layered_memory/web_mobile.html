@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Layered Memory mobile workbench</title>
+  <style>
+    :root {
+      --bg: #0b1020; --card: #161f3d; --border: #273566;
+      --text: #e7ecff; --muted: #95a4d6; --primary: #5b8cff; --ok: #21c58b;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      overflow-x: hidden; max-width: 100%; }
+    .wrap { padding: 10px 12px 28px; max-width: 100%; }
+    h1 { font-size: 16px; margin: 0 0 8px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px;
+      padding-bottom: 8px; margin: 8px 0 10px; border-bottom: 1px solid var(--border); }
+    .tab-btn { flex: 0 0 auto; background: transparent; color: var(--muted);
+      border: 1px solid var(--border); border-radius: 999px; padding: 6px 10px;
+      font-size: 12px; white-space: nowrap; max-width: 100%; }
+    .tab-btn.active { color: var(--primary); border-color: var(--primary); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
+    pre { white-space: pre-wrap; word-break: break-word; margin: 0; font-size: 12px; color: var(--text); }
+    input, button.action { width: 100%; margin-top: 8px; padding: 8px; border-radius: 8px;
+      border: 1px solid var(--border); background: #121931; color: var(--text); }
+    button.action { background: #1c274c; }
+    .ok { color: var(--ok); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Layered Memory · 10-tab mobile workbench</h1>
+    <div class="muted" id="meta">loading capabilities…</div>
+    <div class="tabs" id="tabs"></div>
+    <div class="card">
+      <div id="panel-title">Overview &amp; Health</div>
+      <input id="query" placeholder="query / filter" />
+      <button class="action" id="run" type="button">Refresh tab</button>
+    </div>
+    <div class="card"><pre id="out"> </pre></div>
+  </div>
+  <script id="lm-bootstrap" type="application/json">__LM_BOOTSTRAP_JSON__</script>
+  <script>
+    const boot = JSON.parse(document.getElementById("lm-bootstrap").textContent || "{}");
+    const token = boot.operator_token || "";
+    const tabs = [
+      ["overview", "Overview & Health"],
+      ["packer", "Context Packer"],
+      ["timeline", "Timeline & Digest"],
+      ["policy", "Policy & Secret Scan"],
+      ["graph", "Graph & Consolidate"],
+      ["handoff", "Handoff & Export"],
+      ["explain", "Explain / Why-Not"],
+      ["staging", "Staging Review Queue"],
+      ["federation", "Federation"],
+      ["watches", "Watchlist & Alerts"]
+    ];
+    let active = "overview";
+    const tabRoot = document.getElementById("tabs");
+    const out = document.getElementById("out");
+    const meta = document.getElementById("meta");
+    const title = document.getElementById("panel-title");
+    const query = document.getElementById("query");
+
+    function setOut(text) { out.textContent = text; }
+
+    async function api(method, path, body) {
+      const headers = { "Accept": "application/json", "X-LM-Operator-Token": token };
+      const opts = { method: method, headers: headers };
+      if (body) {
+        headers["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, opts);
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch (err) { json = { raw: text }; }
+      return { status: res.status, json: json };
+    }
+
+    function summarize(label, payload) {
+      return label + "\n" + JSON.stringify(payload, null, 2);
+    }
+
+    async function loadTab(id) {
+      active = id;
+      const found = tabs.find(function (row) { return row[0] === id; });
+      title.textContent = found ? found[1] : id;
+      Array.prototype.forEach.call(tabRoot.children, function (btn) {
+        btn.className = "tab-btn" + (btn.getAttribute("data-id") === id ? " active" : "");
+      });
+      setOut("loading " + id + "…");
+      const q = (query.value || "memory").trim() || "memory";
+      try {
+        if (id === "overview") {
+          const doctor = await api("GET", "/api/health/doctor");
+          const state = await api("GET", "/api/state");
+          setOut(summarize("doctor " + doctor.status, doctor.json) + "\n\n" + summarize("state " + state.status, state.json));
+        } else if (id === "packer") {
+          const packed = await api("POST", "/api/pack", { query: q, budget_tokens: 400, format: "markdown" });
+          setOut(summarize("pack " + packed.status, packed.json));
+        } else if (id === "timeline") {
+          const timeline = await api("GET", "/api/timeline");
+          const digest = await api("GET", "/api/digest");
+          setOut(summarize("timeline " + timeline.status, timeline.json) + "\n\n" + summarize("digest " + digest.status, digest.json));
+        } else if (id === "policy") {
+          const policy = await api("POST", "/api/policy/check", {});
+          setOut(summarize("policy " + policy.status, policy.json));
+        } else if (id === "graph") {
+          const plan = await api("GET", "/api/consolidate/plan");
+          setOut(summarize("consolidate plan " + plan.status, plan.json));
+        } else if (id === "handoff") {
+          const packet = await api("POST", "/api/handoff/export", { query: q, budget_tokens: 400 });
+          setOut(summarize("handoff " + packet.status, packet.json));
+        } else if (id === "explain") {
+          const explained = await api("GET", "/api/recall/explain?query=" + encodeURIComponent(q) + "&limit=5");
+          setOut(summarize("explain " + explained.status, explained.json));
+        } else if (id === "staging") {
+          const proposals = await api("GET", "/api/staging/proposals");
+          setOut(summarize("staging " + proposals.status, proposals.json));
+        } else if (id === "federation") {
+          const sources = await api("GET", "/api/federation/sources");
+          setOut(summarize("federation " + sources.status, sources.json));
+        } else if (id === "watches") {
+          const watches = await api("GET", "/api/watches");
+          setOut(summarize("watches " + watches.status, watches.json));
+        }
+      } catch (err) {
+        setOut("tab error: " + (err && err.message ? err.message : String(err)));
+      }
+    }
+
+    tabs.forEach(function (row) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tab-btn" + (row[0] === active ? " active" : "");
+      btn.setAttribute("data-id", row[0]);
+      btn.textContent = row[1];
+      btn.addEventListener("click", function () { loadTab(row[0]); });
+      tabRoot.appendChild(btn);
+    });
+    document.getElementById("run").addEventListener("click", function () { loadTab(active); });
+
+    api("GET", "/api/workbench/capabilities").then(function (caps) {
+      const modules = (caps.json && caps.json.modules) ? caps.json.modules.length : 0;
+      meta.textContent = "v" + (boot.version || "?") + " · modules=" + modules
+        + " · read_only=" + Boolean(boot.read_only)
+        + " · owner=" + (boot.owner || "");
+      meta.className = "muted ok";
+      return loadTab("overview");
+    }).catch(function (err) {
+      meta.textContent = "capabilities failed: " + err;
+      setOut(String(err));
+    });
+  </script>
+</body>
+</html>

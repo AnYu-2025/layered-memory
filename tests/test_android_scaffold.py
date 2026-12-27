@@ -23,6 +23,7 @@ MANIFEST = ANDROID / "AndroidManifest.xml"
 NSC = ANDROID / "res" / "xml" / "network_security_config.xml"
 WEB_PY = ROOT / "src" / "layered_memory" / "web.py"
 WEB_UI = ROOT / "src" / "layered_memory" / "web_ui.html"
+WEB_MOBILE = ROOT / "src" / "layered_memory" / "web_mobile.html"
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 
 
@@ -51,11 +52,13 @@ class AndroidScaffoldTests(unittest.TestCase):
             app.attrib.get(f"{ANDROID_NS}networkSecurityConfig"),
             "@xml/network_security_config",
         )
+        self.assertEqual(app.attrib.get(f"{ANDROID_NS}debuggable"), "true")
         activity = app.find("activity")
         self.assertIsNotNone(activity)
         assert activity is not None
         self.assertEqual(activity.attrib.get(f"{ANDROID_NS}name"), ".MainActivity")
         self.assertEqual(activity.attrib.get(f"{ANDROID_NS}exported"), "true")
+        self.assertEqual(activity.attrib.get(f"{ANDROID_NS}hardwareAccelerated"), "false")
         actions = {
             action.attrib.get(f"{ANDROID_NS}name")
             for intent in activity.findall("intent-filter")
@@ -73,14 +76,19 @@ class AndroidScaffoldTests(unittest.TestCase):
     def test_network_security_config_limits_cleartext_to_local_dev_hosts(self) -> None:
         text = _read(NSC)
         self.assertIn('cleartextTrafficPermitted="true"', text)
-        self.assertIn('cleartextTrafficPermitted="false"', text)
         for host in ("localhost", "127.0.0.1", "10.0.2.2"):
             self.assertIn(f">{host}<", text)
+        self.assertIn("RFC1918", text)
         tree = ET.parse(NSC)
         base = tree.getroot().find("base-config")
         self.assertIsNotNone(base)
         assert base is not None
-        self.assertEqual(base.attrib.get("cleartextTrafficPermitted"), "false")
+        # Debug companion must reach arbitrary LAN IPs; the Java URL validator
+        # still rejects public HTTP hosts.
+        self.assertEqual(base.attrib.get("cleartextTrafficPermitted"), "true")
+        client = _read(ANDROID / "src" / "com" / "layeredmemory" / "app" / "ServerClient.java")
+        self.assertIn("isAllowedDevUrl", client)
+        self.assertIn("isSiteLocalAddress", client)
 
     def test_java_sources_cover_dual_mode_offline_sqlite_and_share(self) -> None:
         main = _read(ANDROID / "src" / "com" / "layeredmemory" / "app" / "MainActivity.java")
@@ -88,17 +96,54 @@ class AndroidScaffoldTests(unittest.TestCase):
         client = _read(ANDROID / "src" / "com" / "layeredmemory" / "app" / "ServerClient.java")
         self.assertIn("WebView", main)
         self.assertIn("onRenderProcessGone", main)
+        self.assertIn("maybeLoadWorkbench", main)
+        self.assertIn("/mobile", main)
+        self.assertIn("LAYER_TYPE_SOFTWARE", main)
+        self.assertIn("tabs=10", main)
+        self.assertIn("Loading workbench", main)
         self.assertIn("http://127.0.0.1:8765", main)
         self.assertIn("http://10.0.2.2:8765", main)
+        self.assertIn("http://192.168.1.1:8765", main)
         self.assertIn("/api/workbench/capabilities", main)
         self.assertIn("/api/health", main)
         self.assertIn("/api/record", main)
         self.assertIn("/api/search", main)
+        self.assertIn("point_ids", main)
         self.assertIn("ACTION_SEND", main)
-        self.assertIn("Sync to Server", _read(ANDROID / "res" / "layout" / "activity_main.xml"))
+        self.assertIn("handleShareIntent", main)
+        self.assertIn("if (!shared)", main)
+        self.assertIn("SharedPreferences", main)
+        self.assertIn("Test Connection", _read(ANDROID / "res" / "values" / "strings.xml"))
+        layout = _read(ANDROID / "res" / "layout" / "activity_main.xml")
+        self.assertIn("Sync to Server", layout)
+        self.assertIn("inspect_pending", layout)
+        self.assertIn("clear_synced", layout)
+        self.assertIn("retry_failed_sync", layout)
+        self.assertIn("doctor_card", layout)
+        self.assertIn("doctorCard.setVisibility", main)
+        self.assertIn("profile_loopback", layout)
+        self.assertIn("profile_emulator", layout)
+        self.assertIn("profile_lan", layout)
+        self.assertIn("toggle_connection", layout)
+        self.assertIn("connection_panel", layout)
+        self.assertIn("workbench_status", layout)
+        self.assertIn("native_workbench", layout)
+        self.assertIn("native_workbench_tabs", layout)
+        self.assertIn("showNativeWorkbench", main)
+        self.assertIn("currentTab", main)
+        self.assertIn("connectionPanelUserOpen", main)
+        self.assertIn("clientFromCache", main)
+        self.assertIn("snapshotConnection", main)
+        self.assertIn("maybeLoadWorkbench(true)", main)
+        self.assertIn("uniqueSourceKey", main)
+        self.assertIn("android-share-", main)
+        self.assertIn("10-tab mobile workbench", layout)
         self.assertIn("SQLiteOpenHelper", helper)
         self.assertIn("layered_memory_mobile.db", helper)
         self.assertIn("listPending", helper)
+        self.assertIn("clearSynced", helper)
+        self.assertIn("markFailed", helper)
+        self.assertIn("syncedCount", helper)
         self.assertIn("HttpURLConnection", client)
         self.assertIn("X-LM-Operator-Token", client)
 
@@ -121,6 +166,7 @@ class AndroidScaffoldTests(unittest.TestCase):
         build = _read(ANDROID / "build_apk.sh")
         for token in ("aapt2", "javac", "d8", "zipalign", "apksigner", "layered-memory-debug.apk"):
             self.assertIn(token, build)
+        self.assertIn("-parameters", build)
         smoke = _read(ANDROID / "emulator_smoke.sh")
         self.assertIn("adb reverse", smoke)
         self.assertIn("android.intent.action.SEND", smoke)
@@ -136,21 +182,45 @@ class AndroidScaffoldTests(unittest.TestCase):
         self.assertIn("adb reverse", readme)
         self.assertIn("layered-memory-debug.apk", readme)
         self.assertIn("10.0.2.2", readme)
+        self.assertIn("LAN IP", readme)
+        self.assertIn("Test Connection", readme)
 
     def test_web_py_and_workbench_html_include_mobile_viewport(self) -> None:
         web_src = _read(WEB_PY)
         html = _read(WEB_UI)
+        mobile = _read(WEB_MOBILE)
         self.assertIn('name="viewport"', web_src)
         self.assertIn("width=device-width, initial-scale=1", web_src)
+        self.assertIn("/mobile", web_src)
         self.assertIn('<meta name="viewport" content="width=device-width, initial-scale=1"', html)
         self.assertIn("@media (max-width: 420px)", html)
         self.assertIn("overflow-x: auto", html)
+        self.assertIn('<meta name="viewport" content="width=device-width, initial-scale=1"', mobile)
+        self.assertIn("overflow-x: hidden", mobile)
+        self.assertIn("flex-wrap: wrap", mobile)
+        for label in (
+            "Overview & Health",
+            "Context Packer",
+            "Timeline & Digest",
+            "Policy & Secret Scan",
+            "Graph & Consolidate",
+            "Handoff & Export",
+            "Explain / Why-Not",
+            "Staging Review Queue",
+            "Federation",
+            "Watchlist & Alerts",
+        ):
+            self.assertIn(label, mobile)
         temp = tempfile.TemporaryDirectory(prefix="lm-android-html-")
         self.addCleanup(temp.cleanup)
         app = MemoryWebApp(Path(temp.name) / "unused.db", owner="alice")
         rendered = app.render_index_html()
         self.assertIn('name="viewport"', rendered)
         self.assertIn("width=device-width", rendered)
+        mobile_rendered = app.render_mobile_html()
+        self.assertIn("Overview & Health", mobile_rendered)
+        self.assertIn("Watchlist & Alerts", mobile_rendered)
+        self.assertIn("alice", mobile_rendered)
 
     def test_emulator_host_is_allowed_without_widening_bind_loopback(self) -> None:
         self.assertEqual(ANDROID_EMULATOR_HOSTS, frozenset({"10.0.2.2"}))
@@ -255,6 +325,12 @@ class AndroidScaffoldTests(unittest.TestCase):
         assert isinstance(html, str)
         self.assertIn("viewport", html)
 
+        status, mobile_html = request("GET", "/mobile")
+        self.assertEqual(status, 200)
+        assert isinstance(mobile_html, str)
+        self.assertIn("10-tab mobile workbench", mobile_html)
+        self.assertIn("Watchlist & Alerts", mobile_html)
+
         status, caps_emu = request(
             "GET",
             "/api/workbench/capabilities",
@@ -266,3 +342,48 @@ class AndroidScaffoldTests(unittest.TestCase):
 
         status, health_loop = request("GET", "/api/health", override_host=f"127.0.0.1:{port}")
         self.assertEqual(status, 200, health_loop)
+
+    def test_github_actions_android_apk_workflow(self) -> None:
+        workflow = ROOT / ".github" / "workflows" / "android-apk.yml"
+        self.assertTrue(workflow.is_file())
+        text = _read(workflow)
+        self.assertIn("workflow_dispatch", text)
+        self.assertIn("android/**", text)
+        self.assertIn("src/layered_memory/web.py", text)
+        self.assertIn("src/layered_memory/web_mobile.html", text)
+        self.assertIn("ubuntu-latest", text)
+        self.assertIn("bash android/build_apk.sh", text)
+        self.assertIn("apksigner", text)
+        self.assertIn("layered-memory-debug.apk", text)
+        self.assertIn("SHA256SUMS.txt", text)
+        self.assertIn("upload-artifact", text)
+        ci = _read(ROOT / ".github" / "workflows" / "ci.yml")
+        self.assertNotIn("layered-memory-debug.apk", ci)
+        self.assertIn("./scripts/ci.sh", ci)
+
+    def test_web_startup_prints_operator_token_for_phone_setup(self) -> None:
+        web_src = _read(WEB_PY)
+        self.assertIn('print(f"  Token   : {app.operator_token}")', web_src)
+        self.assertIn("X-LM-Operator-Token", web_src)
+
+    def test_offline_queue_and_connection_profile_strings(self) -> None:
+        strings = _read(ANDROID / "res" / "values" / "strings.xml")
+        for token in (
+            "profile_loopback",
+            "profile_emulator",
+            "profile_lan",
+            "test_connection",
+            "inspect_pending",
+            "retry_failed_sync",
+            "clear_synced",
+        ):
+            self.assertIn(token, strings)
+        main = _read(ANDROID / "src" / "com" / "layeredmemory" / "app" / "MainActivity.java")
+        self.assertIn("retry_failed_sync", main)
+        self.assertIn("clearSynced", main)
+        self.assertIn("inspectPendingOnly", main)
+        self.assertIn("connection_profile", main)
+        self.assertIn("textPassword", _read(ANDROID / "res" / "layout" / "activity_main.xml"))
+        readme = _read(ANDROID / "README.md")
+        self.assertIn("Clear synced", readme)
+        self.assertIn("Retry failed", readme)

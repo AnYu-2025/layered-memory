@@ -48,7 +48,7 @@ Documentation = "README.md"
 "Principles Paper" = "docs/PRINCIPLES.md"
 
 [tool.setuptools.package-data]
-layered_memory = ["py.typed", "web_ui.html", "study_ui.html"]
+layered_memory = ["py.typed", "web_ui.html", "web_mobile.html", "study_ui.html"]
 
 [project.optional-dependencies]
 backup = ["cryptography>=44.0.1"]

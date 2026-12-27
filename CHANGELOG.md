@@ -4,6 +4,21 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Android companion Phase 2 polish (`android/`, `.github/workflows/android-apk.yml`):
+  - Connection profiles persist server URL + operator token in `SharedPreferences`, with one-tap `127.0.0.1` / `10.0.2.2` / custom LAN IP, **Test Connection**, and a doctor summary card.
+  - Offline queue UX shows pending vs synced counts, inspects pending SQLite rows, clears synced items, and retries failed syncs with per-item errors.
+  - Debug APK cleartext HTTP now covers arbitrary RFC1918 LAN IPs; the in-app URL validator still rejects public HTTP hosts.
+  - `layered-memory-web` prints the startup `X-LM-Operator-Token` so a phone can paste it.
+  - Added GitHub Actions workflow `android-apk.yml` (`workflow_dispatch` plus `android/**` / `web.py` / `web_mobile.html` path filters) that builds, `apksigner verify`s, and uploads `layered-memory-debug.apk` + `SHA256SUMS.txt`. `ci.yml` stays unchanged.
+  - Workbench WebView auto-loads after a successful probe, uses software compositing, and reports load / JS / renderer errors instead of a blank pane.
+  - Added phone-width `GET /mobile` 10-tab workbench (`web_mobile.html`) so the Android WebView can render all panels without horizontal overflow.
+  - If the WebView renderer crashes, the companion falls back to a native 10-tab workbench that calls the same authenticated APIs.
+  - Probe success no longer steals the Capture/Offline tabs; connection URL/token are snapshotted on the UI thread before background HTTP; the doctor summary card stays visible after the connection panel collapses. Opening **Connection settings** keeps the panel open so a late probe cannot hide the URL/token fields.
+  - Quick-Capture now assigns a unique `source_key` per share/record so a second capture is not rejected with `source_key already belongs to a different point`, and the record/search status line sits above the fold.
+  - Offline queue summary stays fully visible after **Sync to Server** (the list scrolls back to the pending/synced counts).
+  - Capture and Offline tabs hide the doctor card so share/record status stays above the fold; `/mobile` tabs wrap at phone width instead of scrolling sideways.
+  - Expanded Android scaffold tests. Package version remains **0.4.2**. Live suite count is **917**.
+
 - Android APK packaging and mobile companion (`android/`, `com.layeredmemory.app`):
   - Added a Gradle-free debug APK build (`android/build_apk.sh`) using SDK 33 `aapt2` / `javac` / `d8` / `zipalign` / `apksigner`.
   - Dual-mode app: workbench WebView, native quick-capture/recall, on-device SQLite offline store with **Sync to Server**, and `ACTION_SEND` share target.

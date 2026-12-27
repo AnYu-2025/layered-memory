@@ -134,7 +134,9 @@ echo "== aapt2 link =="
 
 echo "== javac =="
 mapfile -t JAVA_SOURCES < <(find "$ROOT/src" "$GEN" -name '*.java' | sort)
-"$JAVAC" --release 11 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$CLASSES" "${JAVA_SOURCES[@]}"
+# -parameters names synthetic inner-class constructor args so older D8 builds
+# do not NPE on MethodParameters with a null name (common with JDK 17+).
+"$JAVAC" --release 11 -parameters -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$CLASSES" "${JAVA_SOURCES[@]}"
 
 echo "== d8 =="
 mapfile -t CLASS_FILES < <(find "$CLASSES" -name '*.class' | sort)

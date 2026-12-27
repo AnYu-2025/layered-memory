@@ -1,0 +1,85 @@
+name: android-apk
+
+"on":
+  workflow_dispatch:
+  push:
+    paths:
+      - "android/**"
+      - "src/layered_memory/web.py"
+      - "src/layered_memory/web_mobile.html"
+      - ".github/workflows/android-apk.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "src/layered_memory/web.py"
+      - "src/layered_memory/web_mobile.html"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: debug apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Ensure Android SDK packages
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK=$SDK"
+          if [[ ! -d "$SDK" ]]; then
+            echo "error: Android SDK not found at $SDK" >&2
+            exit 1
+          fi
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          SDKMANAGER=""
+          if [[ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          need_install=0
+          if [[ ! -d "$SDK/platforms/android-33" ]]; then
+            need_install=1
+          fi
+          if [[ ! -d "$SDK/build-tools" ]] || [[ -z "$(ls -A "$SDK/build-tools" 2>/dev/null || true)" ]]; then
+            need_install=1
+          fi
+          if [[ "$need_install" -eq 1 ]]; then
+            if [[ -z "$SDKMANAGER" ]]; then
+              echo "error: sdkmanager is required to install missing SDK packages" >&2
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-33" "build-tools;33.0.2" "platform-tools"
+          fi
+
+      - name: Build debug APK
+        run: bash android/build_apk.sh
+
+      - name: Verify APK signature
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose android/out/layered-memory-debug.apk
+          sha256sum android/out/layered-memory-debug.apk | tee SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: layered-memory-debug-apk
+          path: |
+            android/out/layered-memory-debug.apk
+            SHA256SUMS.txt
+          if-no-files-found: error

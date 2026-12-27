@@ -21,47 +21,13 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal">
 
-        <EditText
-            android:id="@+id/server_url"
+        <Button
+            android:id="@+id/toggle_connection"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="http://127.0.0.1:8765"
-            android:imeOptions="actionDone"
-            android:inputType="textUri"
-            android:maxLines="1"
-            android:text="@string/default_server_url"
-            android:textColor="@color/text"
-            android:textColorHint="@color/muted" />
-
-        <Button
-            android:id="@+id/toggle_emulator_host"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="10.0.2.2" />
-    </LinearLayout>
-
-    <EditText
-        android:id="@+id/operator_token"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:hint="X-LM-Operator-Token"
-        android:inputType="text"
-        android:maxLines="1"
-        android:textColor="@color/text"
-        android:textColorHint="@color/muted" />
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/probe_connection"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Probe" />
+            android:minHeight="36dp"
+            android:text="@string/toggle_connection" />
 
         <TextView
             android:id="@+id/health_badge"
@@ -81,6 +47,93 @@
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/connection_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+    <EditText
+        android:id="@+id/server_url"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="http://127.0.0.1:8765"
+        android:imeOptions="actionDone"
+        android:inputType="textUri"
+        android:maxLines="1"
+        android:text="@string/default_server_url"
+        android:textColor="@color/text"
+        android:textColorHint="@color/muted" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/profile_loopback"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
+            android:text="@string/profile_loopback" />
+
+        <Button
+            android:id="@+id/profile_emulator"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
+            android:text="@string/profile_emulator" />
+
+        <Button
+            android:id="@+id/profile_lan"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
+            android:text="@string/profile_lan" />
+    </LinearLayout>
+
+    <EditText
+        android:id="@+id/operator_token"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="@string/token_hint"
+        android:inputType="textPassword"
+        android:maxLines="1"
+        android:textColor="@color/text"
+        android:textColorHint="@color/muted" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/probe_connection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:singleLine="true"
+            android:textSize="13sp"
+            android:text="@string/test_connection" />
+    </LinearLayout>
+
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/doctor_card"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingBottom="4dp"
+        android:text="@string/doctor_card_idle"
+        android:textColor="@color/muted"
+        android:textIsSelectable="true"
+        android:textSize="12sp" />
+
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal">
@@ -90,6 +143,10 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="11sp"
+            android:paddingLeft="2dp"
+            android:paddingRight="2dp"
             android:text="Workbench" />
 
         <Button
@@ -97,6 +154,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
             android:text="Capture" />
 
         <Button
@@ -104,6 +163,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
             android:text="Offline" />
     </LinearLayout>
 
@@ -117,16 +178,72 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+        <TextView
+            android:id="@+id/workbench_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:padding="16dp"
+            android:text="Loading workbench…"
+            android:textColor="@color/muted"
+            android:visibility="gone" />
+
         <ScrollView
-            android:id="@+id/capture_panel"
+            android:id="@+id/native_workbench"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:fillViewport="true"
             android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical">
+                android:orientation="vertical"
+                android:paddingBottom="24dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingBottom="6dp"
+                    android:text="10-tab mobile workbench"
+                    android:textColor="@color/text"
+                    android:textStyle="bold" />
+
+                <HorizontalScrollView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/native_workbench_tabs"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
+
+                <TextView
+                    android:id="@+id/native_workbench_out"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="8dp"
+                    android:textColor="@color/muted"
+                    android:textIsSelectable="true" />
+            </LinearLayout>
+        </ScrollView>
+
+        <ScrollView
+            android:id="@+id/capture_panel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingBottom="24dp">
 
                 <EditText
                     android:id="@+id/capture_question"
@@ -141,7 +258,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:hint="Answer / shared text"
-                    android:minLines="3"
+                    android:minLines="2"
+                    android:maxLines="4"
                     android:textColor="@color/text"
                     android:textColorHint="@color/muted" />
 
@@ -173,6 +291,15 @@
                         android:layout_weight="1"
                         android:text="Save offline" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/capture_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:textColor="@color/muted"
+                    android:textIsSelectable="true" />
 
                 <EditText
                     android:id="@+id/search_query"
@@ -207,14 +334,6 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="Doctor / workbench summary" />
-
-                <TextView
-                    android:id="@+id/capture_status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:paddingTop="8dp"
-                    android:textColor="@color/muted"
-                    android:textIsSelectable="true" />
             </LinearLayout>
         </ScrollView>
 
@@ -222,6 +341,7 @@
             android:id="@+id/offline_panel"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:fillViewport="true"
             android:visibility="gone">
 
             <LinearLayout
@@ -233,13 +353,56 @@
                     android:id="@+id/offline_summary"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:textColor="@color/text" />
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:textColor="@color/text"
+                    android:textSize="14sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/inspect_pending"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/inspect_pending" />
+
+                    <Button
+                        android:id="@+id/show_all_offline"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/show_all_offline" />
+                </LinearLayout>
 
                 <Button
                     android:id="@+id/sync_to_server"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="Sync to Server" />
+
+                <Button
+                    android:id="@+id/retry_failed_sync"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/retry_failed_sync" />
+
+                <Button
+                    android:id="@+id/clear_synced"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/clear_synced" />
+
+                <TextView
+                    android:id="@+id/offline_error"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:textColor="@color/danger"
+                    android:textIsSelectable="true" />
 
                 <TextView
                     android:id="@+id/offline_list"
