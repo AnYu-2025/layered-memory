@@ -131,6 +131,17 @@
     @media (max-width: 980px) {
       .grid-2, .grid-equal { grid-template-columns: 1fr; }
     }
+    @media (max-width: 420px) {
+      .app-shell { padding: 10px 12px 32px; }
+      .topbar, .clock-bar, .card { padding: 10px 12px; }
+      .grid-3 { grid-template-columns: 1fr; }
+      .tabs {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+      .tab-btn { font-size: 12.5px; padding: 8px 10px; }
+    }
 
     .card {
       background: var(--card);

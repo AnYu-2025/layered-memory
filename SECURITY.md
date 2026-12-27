@@ -206,10 +206,10 @@ model and security boundaries:
   `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
 - **`--allow-remote` and `Host` validation**: Enabling `--allow-remote` does
   **not** disable `Host` validation. The allowlist always includes loopback
-  hosts plus any explicit non-wildcard `--host` and repeatable `--allowed-host`
-  entries; when binding a wildcard address (`0.0.0.0` / `::`), operators must
-  pass `--allowed-host <hostname-or-ip>` for each remote `Host` they intend to
-  accept.
+  hosts, the Android emulator alias `10.0.2.2`, plus any explicit non-wildcard
+  `--host` and repeatable `--allowed-host` entries; when binding a wildcard
+  address (`0.0.0.0` / `::`), operators must pass `--allowed-host <hostname-or-ip>`
+  for each remote `Host` they intend to accept.
 - **Authenticated read-only state & token safety**: Both `GET /api/state` and
   all `POST` endpoints require the startup-generated `X-LM-Operator-Token`
   (compared in constant time on UTF-8 bytes after rejecting non-ASCII input so

@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **906** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **914** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -234,6 +234,10 @@ layered-memory --db memory.db --owner u --session s --project p watch-check --js
 ```
 
 本地控制台提供需鉴权的 `GET /api/watches`、`POST /api/watches`、`POST /api/watches/remove`、`DELETE /api/watches` 与只读 `GET /api/watches/evaluate`。`--read-only` 拒绝添加与删除（403）。MCP 工具为只读 `memory_list_watches` / `memory_evaluate_watches`，以及写工具 `memory_add_watch` / `memory_remove_watch`。客户端不能覆盖 `owner` / permissions / `now`。`doctor` 在表不存在时报告 enabled/total=0 且不建表。
+
+### Android 伴侣与 APK
+
+可选 `android/` 目录提供无 Gradle 的调试 APK（`com.layeredmemory.app`，minSdk 24 / targetSdk 33）。`bash android/build_apk.sh` 使用本机 Android SDK 33 的 `aapt2` / `javac` / `d8` / `zipalign` / `apksigner` 生成 `android/out/layered-memory-debug.apk`。应用包含工作台 WebView、原生快速记录/检索、离线 SQLite 与 **Sync to Server**，以及 `ACTION_SEND` 文本分享入口。模拟器或真机优先 `adb reverse tcp:8765 tcp:8765` 后访问 `http://127.0.0.1:8765`；模拟器也可切换到 `http://10.0.2.2:8765`。详见 [`android/README.md`](android/README.md)。
 
 ### 本地 Web 工作台
 

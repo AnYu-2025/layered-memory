@@ -4,6 +4,13 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Android APK packaging and mobile companion (`android/`, `com.layeredmemory.app`):
+  - Added a Gradle-free debug APK build (`android/build_apk.sh`) using SDK 33 `aapt2` / `javac` / `d8` / `zipalign` / `apksigner`.
+  - Dual-mode app: workbench WebView, native quick-capture/recall, on-device SQLite offline store with **Sync to Server**, and `ACTION_SEND` share target.
+  - Cleartext HTTP limited to loopback / emulator hosts; `adb reverse` is the recommended phone path.
+  - Web console now accepts Host/Origin `10.0.2.2`, serves a phone-width workbench layout, and exposes authenticated `GET /api/search` for native clients.
+  - Added 8 regression tests for a total of 914. Package version remains **0.4.2**.
+
 - PR #32 follow-up cleanup:
   - Validated `verified_at` via `stamp(verified_at)` in `StudyLedgerService.submit_errata` (`src/layered_memory/study_guardrail.py`) to reject `NaN`/`Inf` and booleans.
   - Deduplicated `_replace_atomic` by importing the shared helper from `src/layered_memory/batch.py` into `src/layered_memory/snapshots.py`.

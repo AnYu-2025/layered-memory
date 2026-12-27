@@ -63,6 +63,13 @@ id_rsa*
 credentials.json
 secrets/
 
+# Android companion build outputs / local debug signing
+android/out/
+android/*.keystore
+android/*.apk
+*.apk
+*.keystore
+
 # Editor / OS
 .DS_Store
 .idea/

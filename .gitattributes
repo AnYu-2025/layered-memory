@@ -1,3 +1,5 @@
 # Hash-pinned files are tracked with CRLF. Keep the exact bytes on all platforms.
 src/layered_memory/service.py -text whitespace=trailing-space,space-before-tab,cr-at-eol
 upstream/layered_memory.py -text whitespace=trailing-space,space-before-tab,cr-at-eol
+# POSIX scripts must stay LF so `bash -n` works on Windows checkouts.
+*.sh text eol=lf

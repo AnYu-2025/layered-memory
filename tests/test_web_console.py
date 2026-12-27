@@ -596,12 +596,18 @@ class WebConsoleSecurityAndApiTests(unittest.TestCase):
 
     def test_web_resolve_allowed_hosts_with_allow_remote(self) -> None:
         # Wildcard bind keeps strict loopback allowlist unless --allowed-host is explicitly passed
-        self.assertEqual(resolve_allowed_hosts("0.0.0.0"), frozenset({"127.0.0.1", "localhost", "::1"}))
-        self.assertEqual(resolve_allowed_hosts("::"), frozenset({"127.0.0.1", "localhost", "::1"}))
+        self.assertEqual(
+            resolve_allowed_hosts("0.0.0.0"),
+            frozenset({"127.0.0.1", "localhost", "::1", "10.0.2.2"}),
+        )
+        self.assertEqual(
+            resolve_allowed_hosts("::"),
+            frozenset({"127.0.0.1", "localhost", "::1", "10.0.2.2"}),
+        )
         # Explicit non-wildcard bind host and --allowed-host entries are included
         self.assertEqual(
             resolve_allowed_hosts("192.168.1.20", ["ops.internal", "[::1]"]),
-            frozenset({"127.0.0.1", "localhost", "::1", "192.168.1.20", "ops.internal"}),
+            frozenset({"127.0.0.1", "localhost", "::1", "10.0.2.2", "192.168.1.20", "ops.internal"}),
         )
         # Port or malformed host in --allowed-host is rejected
         with self.assertRaises(ValueError):

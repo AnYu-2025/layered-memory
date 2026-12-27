@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<resources>
+    <color name="bg">#0B1020</color>
+    <color name="card">#161F3D</color>
+    <color name="text">#E7ECFF</color>
+    <color name="muted">#95A4D6</color>
+    <color name="primary">#5B8CFF</color>
+    <color name="ok">#21C58B</color>
+    <color name="warn">#F5A623</color>
+    <color name="danger">#F25F6B</color>
+</resources>

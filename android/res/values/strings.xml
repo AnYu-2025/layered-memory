@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<resources>
+    <string name="app_name">Layered Memory</string>
+    <string name="default_server_url">http://127.0.0.1:8765</string>
+    <string name="emulator_server_url">http://10.0.2.2:8765</string>
+</resources>

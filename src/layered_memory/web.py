@@ -22,6 +22,11 @@ Security boundary (per SECURITY.md):
   watches, and Markdown export APIs. Dynamic content is rendered without
   ``innerHTML``. ``GET /api/workbench/capabilities`` is authenticated,
   read-only, and never opens the database.
+- The served workbench HTML includes
+  ``<meta name="viewport" content="width=device-width, initial-scale=1">``
+  and phone-width tab scrolling so Android WebView / companion clients can
+  render the console at 360–412dp. Loopback Host checks also accept the
+  emulator alias ``10.0.2.2``.
 """
 
 # SPDX-License-Identifier: MIT
@@ -99,6 +104,8 @@ from layered_memory.snapshots import (
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# Android emulator alias for the host loopback; not a bind address.
+ANDROID_EMULATOR_HOSTS = frozenset({"10.0.2.2"})
 _WEB_MUTATING_ACTIONS = {
     "/api/record": "record",
     "/api/confirm": "confirm",
@@ -183,6 +190,7 @@ def resolve_allowed_hosts(
 ) -> frozenset[str]:
     """Build the Host-header allowlist without ever disabling validation for wildcard binds."""
     hosts = set(LOOPBACK_HOSTS)
+    hosts.update(ANDROID_EMULATOR_HOSTS)
     norm_bind = _normalize_host_label(bind_host)
     if norm_bind and norm_bind not in ("0.0.0.0", "::"):
         hosts.add(norm_bind)
@@ -377,7 +385,7 @@ class MemoryWebApp:
         self.allowed_hosts = (
             frozenset(_normalize_host_label(h) for h in allowed_hosts)
             if allowed_hosts is not None
-            else LOOPBACK_HOSTS
+            else (LOOPBACK_HOSTS | ANDROID_EMULATOR_HOSTS)
         )
         max_bytes = _require_int(max_body_bytes, "max_body_bytes")
         if max_bytes < 1:
@@ -1719,6 +1727,40 @@ class MemoryWebApp:
             detail=detail,
             now=self.current_now,
         )
+
+    def dispatch_search_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only L1/L2 search for native clients. Query clocks never mutate current_now."""
+        with self._lock:
+            extra = sorted(
+                key for key in query if key not in {"query", "q", "limit", "session", "project", "now"}
+            )
+            if extra:
+                raise ValueError(
+                    "search does not accept client-supplied owner, permissions, or unknown parameters"
+                )
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+            query_text = (query.get("query") or query.get("q") or [""])[0]
+            limit = _require_int((query.get("limit") or ["10"])[0], "limit")
+            at = self.current_now if now_val is None else now_val
+            res = self.service.search(access, str(query_text or ""), limit=limit, now=at)
+            return {
+                "ok": True,
+                "dropped_permissions": dropped,
+                "hits": [_hit_to_dict(h) for h in res.hits],
+                "point_ids": list(res.point_ids),
+                "constraints": [_hit_to_dict(c) for c in res.constraints],
+            }
 
     def dispatch_graph_get(self, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated read-only graph queries. Query clocks never mutate current_now."""
@@ -3339,6 +3381,30 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 qs = parse_qs(parsed.query)
                 try:
                     self._send_json(HTTPStatus.OK, app.dispatch_graph_get(parsed.path, qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            if parsed.path == "/api/search":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    self._send_json(HTTPStatus.OK, app.dispatch_search_get(qs))
                 except PermissionError as exc:
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
                 except LookupError as exc:
