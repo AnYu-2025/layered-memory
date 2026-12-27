@@ -1,0 +1,649 @@
+// SPDX-License-Identifier: MIT
+package com.layeredmemory.standalone;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.View;
+import android.webkit.ConsoleMessage;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+
+/**
+ * Standalone offline host: embedded CPython MemoryService plus the in-process
+ * layered-memory-web workbench. No companion computer or adb reverse required.
+ */
+public final class MainActivity extends Activity {
+    private static final String TAG = "LMStandalone";
+
+    private TextView engineStatus;
+    private TextView captureStatus;
+    private TextView recallStatus;
+    private TextView workbenchStatus;
+    private TextView nativeWorkbenchOut;
+    private EditText captureQuestion;
+    private EditText captureAnswer;
+    private EditText captureSource;
+    private EditText searchQuery;
+    private View capturePanel;
+    private View recallPanel;
+    private View workbenchPanel;
+    private View nativeWorkbench;
+    private FrameLayout workbenchHost;
+    private WebView workbenchView;
+    private PyObject runtime;
+    private JSONObject engineInfo;
+    private boolean engineReady;
+    private boolean workbenchLoaded;
+    private int currentTab;
+    private final StringBuilder workbenchConsole = new StringBuilder();
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        engineStatus = (TextView) findViewById(R.id.engine_status);
+        captureStatus = (TextView) findViewById(R.id.capture_status);
+        recallStatus = (TextView) findViewById(R.id.recall_status);
+        workbenchStatus = (TextView) findViewById(R.id.workbench_status);
+        nativeWorkbenchOut = (TextView) findViewById(R.id.native_workbench_out);
+        captureQuestion = (EditText) findViewById(R.id.capture_question);
+        captureAnswer = (EditText) findViewById(R.id.capture_answer);
+        captureSource = (EditText) findViewById(R.id.capture_source);
+        searchQuery = (EditText) findViewById(R.id.search_query);
+        capturePanel = findViewById(R.id.capture_panel);
+        recallPanel = findViewById(R.id.recall_panel);
+        workbenchPanel = findViewById(R.id.workbench_panel);
+        nativeWorkbench = findViewById(R.id.native_workbench);
+        workbenchHost = (FrameLayout) findViewById(R.id.workbench_host);
+
+        bindTabs();
+        bindActions();
+        startEmbeddedEngine();
+        handleShareIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShareIntent(intent);
+    }
+
+    private void bindTabs() {
+        findViewById(R.id.tab_capture)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                showTab(0);
+                            }
+                        });
+        findViewById(R.id.tab_recall)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                showTab(1);
+                            }
+                        });
+        findViewById(R.id.tab_workbench)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                showTab(2);
+                            }
+                        });
+    }
+
+    private void bindActions() {
+        findViewById(R.id.btn_record)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                runEngineTask("record");
+                            }
+                        });
+        findViewById(R.id.btn_consolidate)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                runEngineTask("consolidate");
+                            }
+                        });
+        findViewById(R.id.btn_confirm)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                runEngineTask("confirm");
+                            }
+                        });
+        findViewById(R.id.btn_search)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                runEngineTask("search");
+                            }
+                        });
+        findViewById(R.id.btn_preview_decay)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                runEngineTask("preview_decay");
+                            }
+                        });
+        findViewById(R.id.btn_doctor)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                runEngineTask("doctor");
+                            }
+                        });
+        findViewById(R.id.btn_export)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                runEngineTask("export");
+                            }
+                        });
+    }
+
+    private void configureWorkbench() {
+        try {
+            workbenchView = new WebView(this);
+            workbenchHost.addView(
+                    workbenchView,
+                    new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT));
+        } catch (Throwable exc) {
+            Log.w(TAG, "WebView unavailable; using native workbench fallback", exc);
+            workbenchView = null;
+            showNativeWorkbench("WebView unavailable: " + exc.getMessage());
+            return;
+        }
+        WebSettings settings = workbenchView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        workbenchView.setBackgroundColor(0xFF0B1020);
+        workbenchView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        workbenchView.setWebViewClient(
+                new WebViewClient() {
+                    @Override
+                    public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                        workbenchStatus.setText("Loading workbench…");
+                    }
+
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        view.evaluateJavascript(
+                                "(function(){var t=document.querySelectorAll('.tab-btn');"
+                                        + "return (document.title||'')+' tabs='+t.length;})()",
+                                new android.webkit.ValueCallback<String>() {
+                                    @Override
+                                    public void onReceiveValue(String value) {
+                                        String decoded = value == null ? "" : value.replace("\"", "");
+                                        if (decoded.contains("tabs=10")) {
+                                            workbenchStatus.setText("Workbench loaded: " + decoded);
+                                            workbenchLoaded = true;
+                                        } else if (workbenchConsole.length() > 0) {
+                                            workbenchStatus.setText(
+                                                    "Workbench JS error: " + workbenchConsole.toString().trim());
+                                        } else {
+                                            workbenchStatus.setText("Workbench loaded: " + decoded);
+                                        }
+                                    }
+                                });
+                    }
+
+                    @Override
+                    public void onReceivedError(
+                            WebView view, WebResourceRequest request, WebResourceError error) {
+                        if (request != null && request.isForMainFrame()) {
+                            String detail =
+                                    error == null ? "load failed" : String.valueOf(error.getDescription());
+                            workbenchStatus.setText("Workbench failed: " + detail);
+                            showNativeWorkbench("WebView failed: " + detail);
+                        }
+                    }
+
+                    @Override
+                    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                        workbenchLoaded = false;
+                        showNativeWorkbench("WebView renderer crashed; showing native fallback");
+                        return true;
+                    }
+                });
+        workbenchView.setWebChromeClient(
+                new WebChromeClient() {
+                    @Override
+                    public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                        if (consoleMessage != null
+                                && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            if (workbenchConsole.length() < 2000) {
+                                workbenchConsole
+                                        .append(consoleMessage.message())
+                                        .append(" @")
+                                        .append(consoleMessage.lineNumber())
+                                        .append('\n');
+                            }
+                        }
+                        return super.onConsoleMessage(consoleMessage);
+                    }
+                });
+    }
+
+    private void startEmbeddedEngine() {
+        engineStatus.setText("Starting embedded Python engine…");
+        new Thread(
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    if (!Python.isStarted()) {
+                                        Python.start(new AndroidPlatform(MainActivity.this));
+                                    }
+                                    Python py = Python.getInstance();
+                                    runtime = py.getModule("mobile_runtime");
+                                    File dbFile = new File(getFilesDir(), "layered_memory.db");
+                                    JSONObject status =
+                                            callJson(
+                                                    "init_and_start_server",
+                                                    dbFile.getAbsolutePath(),
+                                                    "127.0.0.1",
+                                                    0);
+                                    engineInfo = status;
+                                    engineReady = status.optBoolean("ok", false);
+                                    final String banner = formatBanner(status);
+                                    Log.i(TAG, banner.replace('\n', ' '));
+                                    runOnUiThread(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    engineStatus.setText(banner);
+                                                    captureStatus.setText(
+                                                            "On-device MemoryService ready. Record a point to begin.");
+                                                }
+                                            });
+                                } catch (final Exception exc) {
+                                    Log.e(TAG, "engine start failed", exc);
+                                    runOnUiThread(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    engineStatus.setText(
+                                                            "Engine failed: " + exc.getMessage());
+                                                    engineStatus.setTextColor(getColor(R.color.danger));
+                                                }
+                                            });
+                                }
+                            }
+                        },
+                        "lm-engine-start")
+                .start();
+    }
+
+    private void handleShareIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        if (!Intent.ACTION_SEND.equals(intent.getAction())) {
+            return;
+        }
+        final String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
+        if (shared == null || shared.trim().isEmpty()) {
+            return;
+        }
+        showTab(0);
+        captureQuestion.setText("shared note");
+        captureAnswer.setText(shared);
+        captureStatus.setText("Recording shared text on-device…");
+        new Thread(
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                waitForEngine();
+                                try {
+                                    JSONObject result = callJson("record_shared_text", shared);
+                                    final String text = "Shared capture: " + result.toString();
+                                    Log.i(TAG, text);
+                                    runOnUiThread(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    captureStatus.setText(text);
+                                                }
+                                            });
+                                } catch (final Exception exc) {
+                                    runOnUiThread(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    captureStatus.setText("Share failed: " + exc.getMessage());
+                                                }
+                                            });
+                                }
+                            }
+                        },
+                        "lm-share")
+                .start();
+    }
+
+    private void runEngineTask(final String action) {
+        if (!engineReady && runtime == null) {
+            Toast.makeText(this, "Engine is still starting", Toast.LENGTH_SHORT).show();
+        }
+        new Thread(
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                waitForEngine();
+                                try {
+                                    final String message = executeAction(action);
+                                    runOnUiThread(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    if ("search".equals(action)
+                                                            || "preview_decay".equals(action)
+                                                            || "doctor".equals(action)
+                                                            || "export".equals(action)) {
+                                                        recallStatus.setText(message);
+                                                    } else {
+                                                        captureStatus.setText(message);
+                                                    }
+                                                }
+                                            });
+                                } catch (final Exception exc) {
+                                    runOnUiThread(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    String err = action + " failed: " + exc.getMessage();
+                                                    captureStatus.setText(err);
+                                                    recallStatus.setText(err);
+                                                }
+                                            });
+                                }
+                            }
+                        },
+                        "lm-" + action)
+                .start();
+    }
+
+    private String executeAction(String action) throws Exception {
+        if ("record".equals(action)) {
+            String question = captureQuestion.getText().toString().trim();
+            String answer = captureAnswer.getText().toString().trim();
+            String source = captureSource.getText().toString().trim();
+            if (question.isEmpty() || answer.isEmpty()) {
+                return "question and answer are required";
+            }
+            JSONObject recorded =
+                    source.isEmpty()
+                            ? callJson("record_point", question, answer)
+                            : callJson("record_point", question, answer, source);
+            return "Recorded point_id="
+                    + recorded.optInt("point_id")
+                    + " source_key="
+                    + recorded.optString("source_key");
+        }
+        if ("consolidate".equals(action)) {
+            JSONObject consolidated = callJson("consolidate_memory");
+            return "Consolidate status="
+                    + consolidated.optString("status")
+                    + " memory_id="
+                    + consolidated.optString("memory_id")
+                    + " version="
+                    + consolidated.optInt("version");
+        }
+        if ("confirm".equals(action)) {
+            JSONObject confirmed = callJson("confirm_memory");
+            return "Confirm ok="
+                    + confirmed.optBoolean("ok")
+                    + " memory_id="
+                    + confirmed.optString("memory_id")
+                    + " confirmed_version="
+                    + confirmed.optInt("confirmed_version");
+        }
+        if ("search".equals(action)) {
+            String query = searchQuery.getText().toString().trim();
+            if (query.isEmpty()) {
+                query = captureAnswer.getText().toString().trim();
+            }
+            JSONObject searched = callJson("search_memories", query, 10);
+            StringBuilder out = new StringBuilder();
+            out.append("Search hits=")
+                    .append(searched.optInt("hit_count"))
+                    .append(" points=")
+                    .append(searched.optJSONArray("point_ids"))
+                    .append('\n');
+            JSONArray hits = searched.optJSONArray("hits");
+            if (hits != null) {
+                for (int i = 0; i < hits.length(); i++) {
+                    JSONObject hit = hits.getJSONObject(i);
+                    out.append(hit.optString("level"))
+                            .append(" score=")
+                            .append(hit.optDouble("score"))
+                            .append(" id=")
+                            .append(hit.optString("memory_id"))
+                            .append(" summary=")
+                            .append(hit.optString("summary"))
+                            .append('\n');
+                }
+            }
+            return out.toString().trim();
+        }
+        if ("preview_decay".equals(action)) {
+            JSONObject preview = callJson("preview_decay");
+            return "preview_decay actions="
+                    + preview.optInt("action_count")
+                    + " memories="
+                    + preview.optInt("memory_count")
+                    + " stages="
+                    + preview.optInt("stage_count")
+                    + " plan_id="
+                    + preview.optString("plan_id");
+        }
+        if ("doctor".equals(action)) {
+            JSONObject report = callJson("run_doctor");
+            return "doctor status="
+                    + report.optString("status")
+                    + " schema_version="
+                    + nestedSchema(report)
+                    + " application_id="
+                    + nestedAppId(report);
+        }
+        if ("export".equals(action)) {
+            JSONObject snap = callJson("export_snapshot", getFilesDir().getAbsolutePath());
+            return "snapshot ok=" + snap.optBoolean("ok") + " path=" + snap.optString("path");
+        }
+        return "unknown action";
+    }
+
+    private String nestedSchema(JSONObject report) {
+        JSONObject db = report.optJSONObject("database");
+        if (db != null && db.has("user_version")) {
+            return String.valueOf(db.optInt("user_version"));
+        }
+        return String.valueOf(report.optInt("schema_version", 4));
+    }
+
+    private String nestedAppId(JSONObject report) {
+        JSONObject db = report.optJSONObject("database");
+        if (db != null && db.has("application_id")) {
+            return "0x" + Integer.toHexString(db.optInt("application_id")).toUpperCase();
+        }
+        return "0x4D454D33";
+    }
+
+    private JSONObject callJson(String method, Object... args) throws Exception {
+        if (runtime == null) {
+            throw new IllegalStateException("Python runtime is not ready");
+        }
+        PyObject result = runtime.callAttr(method, args);
+        String json = runtime.callAttr("to_json", result).toString();
+        return new JSONObject(json);
+    }
+
+    private void waitForEngine() {
+        for (int i = 0; i < 100 && (runtime == null || !engineReady); i++) {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private String formatBanner(JSONObject status) {
+        return "Standalone On-Device Python Engine (Schema v4)\n"
+                + "db="
+                + status.optString("db_path")
+                + "\nschema_version="
+                + status.optInt("schema_version")
+                + " application_id="
+                + status.optString("application_id_hex")
+                + "\npython="
+                + status.optString("python_version")
+                + " package="
+                + status.optString("package_version")
+                + "\n"
+                + status.optString("url");
+    }
+
+    private void showTab(int tab) {
+        currentTab = tab;
+        capturePanel.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
+        recallPanel.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        workbenchPanel.setVisibility(tab == 2 ? View.VISIBLE : View.GONE);
+        if (tab == 2) {
+            maybeLoadWorkbench();
+        }
+    }
+
+    private void maybeLoadWorkbench() {
+        if (!engineReady || engineInfo == null) {
+            workbenchStatus.setText("Waiting for embedded server…");
+            return;
+        }
+        String url = engineInfo.optString("mobile_url");
+        if (url == null || url.isEmpty()) {
+            url = engineInfo.optString("url") + "/mobile";
+        }
+        if (workbenchView == null && nativeWorkbench.getVisibility() != View.VISIBLE) {
+            configureWorkbench();
+        }
+        if (workbenchView == null || nativeWorkbench.getVisibility() == View.VISIBLE) {
+            showNativeWorkbench("Native workbench fallback");
+            return;
+        }
+        if (!workbenchLoaded) {
+            workbenchStatus.setText("Loading " + url);
+            try {
+                workbenchView.loadUrl(url);
+            } catch (Throwable exc) {
+                showNativeWorkbench("WebView load failed: " + exc.getMessage());
+            }
+        }
+    }
+
+    private void showNativeWorkbench(String reason) {
+        if (workbenchView != null) {
+            workbenchView.setVisibility(View.GONE);
+        }
+        nativeWorkbench.setVisibility(View.VISIBLE);
+        workbenchStatus.setText(reason);
+        new Thread(
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    JSONObject doctor = callJson("run_doctor");
+                                    JSONObject preview = callJson("preview_decay");
+                                    JSONObject status = callJson("runtime_status");
+                                    final String text =
+                                            "Native 10-tab workbench fallback\n"
+                                                    + "engine="
+                                                    + status.optString("engine")
+                                                    + "\nurl="
+                                                    + status.optString("mobile_url")
+                                                    + "\ndoctor="
+                                                    + doctor.optString("status")
+                                                    + "\npreview_decay actions="
+                                                    + preview.optInt("action_count")
+                                                    + "\nOverview & Health / Context Packer / Timeline & Digest / "
+                                                    + "Policy & Secret Scan / Graph & Consolidate / Handoff & Export / "
+                                                    + "Explain / Why-Not / Staging Review Queue / Federation / "
+                                                    + "Watchlist & Alerts";
+                                    runOnUiThread(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    nativeWorkbenchOut.setText(text);
+                                                }
+                                            });
+                                } catch (final Exception exc) {
+                                    runOnUiThread(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    nativeWorkbenchOut.setText(
+                                                            "Native fallback failed: " + exc.getMessage());
+                                                }
+                                            });
+                                }
+                            }
+                        },
+                        "lm-native-workbench")
+                .start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (workbenchView != null) {
+            try {
+                workbenchView.destroy();
+            } catch (Throwable ignored) {
+                // TCG emulators can kill the WebView renderer during teardown.
+            }
+        }
+        super.onDestroy();
+    }
+}

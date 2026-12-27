@@ -4,6 +4,13 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Standalone offline Android APK (`android-standalone/`, `com.layeredmemory.standalone`):
+  - Gradle + Chaquopy 17.2 embeds the live `src/layered_memory/` engine (`srcDir` + inspectable `syncLayeredMemoryEngine` copy into `app/build/`, never a second git copy).
+  - In-process `mobile_runtime.py` starts Schema v4 `MemoryService` on app-private SQLite (`application_id=0x4D454D33`, `user_version=4`) and serves `layered-memory-web` on loopback.
+  - Native Capture / Recall / Workbench tabs, `ACTION_SEND` share target, and ABIs `arm64-v8a` + `x86_64`. The existing `android/` companion is unchanged.
+  - `.github/workflows/android-apk.yml` adds `build-standalone-apk` to assemble, `apksigner verify`, and upload `layered-memory-standalone-debug.apk`.
+  - Added 5 scaffold tests. Package version remains **0.4.2**. Live suite count is **922**.
+
 - Android companion Phase 2 polish (`android/`, `.github/workflows/android-apk.yml`):
   - Connection profiles persist server URL + operator token in `SharedPreferences`, with one-tap `127.0.0.1` / `10.0.2.2` / custom LAN IP, **Test Connection**, and a doctor summary card.
   - Offline queue UX shows pending vs synced counts, inspects pending SQLite rows, clears synced items, and retries failed syncs with per-item errors.
@@ -17,7 +24,7 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
   - Quick-Capture now assigns a unique `source_key` per share/record so a second capture is not rejected with `source_key already belongs to a different point`, and the record/search status line sits above the fold.
   - Offline queue summary stays fully visible after **Sync to Server** (the list scrolls back to the pending/synced counts).
   - Capture and Offline tabs hide the doctor card so share/record status stays above the fold; `/mobile` tabs wrap at phone width instead of scrolling sideways.
-  - Expanded Android scaffold tests. Package version remains **0.4.2**. Live suite count is **917**.
+  - Expanded Android scaffold tests. Package version remains **0.4.2**.
 
 - Android APK packaging and mobile companion (`android/`, `com.layeredmemory.app`):
   - Added a Gradle-free debug APK build (`android/build_apk.sh`) using SDK 33 `aapt2` / `javac` / `d8` / `zipalign` / `apksigner`.

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<resources>
+    <string name="app_name">Layered Memory Standalone</string>
+    <string name="engine_banner">Standalone On-Device Python Engine (Schema v4)</string>
+    <string name="tab_capture">Capture &amp; Consolidate</string>
+    <string name="tab_recall">Recall &amp; Decay</string>
+    <string name="tab_workbench">Workbench</string>
+    <string name="record_point">Record point</string>
+    <string name="consolidate">Consolidate</string>
+    <string name="confirm_pin">Confirm / pin</string>
+    <string name="search">Search memories</string>
+    <string name="preview_decay">Preview decay</string>
+    <string name="run_doctor">Run doctor</string>
+    <string name="export_snapshot">Export snapshot</string>
+    <string name="hint_question">Question</string>
+    <string name="hint_answer">Answer / memory text</string>
+    <string name="hint_source">source_key (optional)</string>
+    <string name="hint_search">Search query</string>
+</resources>

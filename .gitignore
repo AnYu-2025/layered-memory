@@ -67,6 +67,11 @@ secrets/
 android/out/
 android/*.keystore
 android/*.apk
+android-standalone/.gradle/
+android-standalone/app/build/
+android-standalone/build/
+android-standalone/local.properties
+android-standalone/out/
 *.apk
 *.keystore
 

@@ -1,0 +1,276 @@
+# SPDX-License-Identifier: MIT
+"""Standalone Chaquopy Android scaffold: Gradle, mobile_runtime, manifest, CI."""
+
+from __future__ import annotations
+
+import ast
+import json
+import py_compile
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from layered_memory import APP_ID, SCHEMA_VERSION, __version__
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STANDALONE = ROOT / "android-standalone"
+APP = STANDALONE / "app"
+MANIFEST = APP / "src" / "main" / "AndroidManifest.xml"
+RUNTIME = APP / "src" / "main" / "python" / "mobile_runtime.py"
+GRADLE_APP = APP / "build.gradle"
+WORKFLOW = ROOT / ".github" / "workflows" / "android-apk.yml"
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _load_runtime():
+    runtime_dir = str(RUNTIME.parent)
+    src_dir = str(ROOT / "src")
+    for entry in (runtime_dir, src_dir):
+        if entry not in sys.path:
+            sys.path.insert(0, entry)
+    import mobile_runtime
+
+    return mobile_runtime
+
+
+class AndroidStandaloneScaffoldTests(unittest.TestCase):
+    def test_gradle_chaquopy_includes_live_engine_without_vendoring(self) -> None:
+        settings = _read(STANDALONE / "settings.gradle")
+        root_gradle = _read(STANDALONE / "build.gradle")
+        app_gradle = _read(GRADLE_APP)
+        self.assertIn("com.chaquo.python", root_gradle)
+        self.assertIn("com.android.application", root_gradle)
+        self.assertIn('id "com.chaquo.python"', app_gradle)
+        self.assertIn("com.layeredmemory.standalone", app_gradle)
+        self.assertIn("minSdk 24", app_gradle)
+        self.assertIn("targetSdk 34", app_gradle)
+        self.assertIn("arm64-v8a", app_gradle)
+        self.assertIn("x86_64", app_gradle)
+        self.assertIn("extractPackages", app_gradle)
+        self.assertIn("layered_memory", app_gradle)
+        self.assertIn('version = "3.12"', app_gradle)
+        self.assertIn("srcDir(layeredMemorySrc)", app_gradle)
+        self.assertIn('new File(repoRoot, "src")', app_gradle)
+        self.assertIn("syncLayeredMemoryEngine", app_gradle)
+        self.assertIn("include(\":app\")", settings)
+        vendored = [
+            path
+            for path in STANDALONE.rglob("layered_memory/service.py")
+            if "build" not in path.parts and ".gradle" not in path.parts
+        ]
+        self.assertEqual(vendored, [])
+        self.assertTrue((ROOT / "src" / "layered_memory" / "service.py").is_file())
+        self.assertTrue((ROOT / "src" / "layered_memory" / "web.py").is_file())
+        self.assertEqual(__version__, "0.4.2")
+        self.assertEqual(SCHEMA_VERSION, 4)
+        self.assertEqual(APP_ID, 0x4D454D33)
+
+    def test_mobile_runtime_syntax_and_schema_v4_bridge(self) -> None:
+        py_compile.compile(str(RUNTIME), doraise=True)
+        tree = ast.parse(_read(RUNTIME), filename=str(RUNTIME))
+        defined = {
+            node.name
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        for name in (
+            "init_and_start_server",
+            "record_point",
+            "consolidate_memory",
+            "confirm_memory",
+            "search_memories",
+            "preview_decay",
+            "run_doctor",
+            "export_snapshot",
+            "record_shared_text",
+            "runtime_status",
+            "inspect_schema",
+            "stop_server",
+        ):
+            self.assertIn(name, defined)
+        source = _read(RUNTIME)
+        self.assertIn("from layered_memory.web import create_server", source)
+        self.assertIn("MemoryService", source)
+        self.assertIn("0x4D454D33", source)
+        self.assertNotIn("pip install", source)
+
+        runtime = _load_runtime()
+        temp = tempfile.TemporaryDirectory(prefix="lm-standalone-")
+        self.addCleanup(temp.cleanup)
+        db_path = Path(temp.name) / "layered_memory.db"
+        self.addCleanup(runtime.stop_server)
+        status = runtime.init_and_start_server(str(db_path), "127.0.0.1", 0)
+        self.assertTrue(status["ok"], status)
+        self.assertEqual(status["schema_version"], 4)
+        self.assertEqual(status["application_id"], 0x4D454D33)
+        self.assertEqual(status["application_id_hex"], "0x4D454D33")
+        self.assertTrue(str(status["url"]).startswith("http://127.0.0.1:"))
+        self.assertGreater(int(status["port"]), 0)
+        self.assertTrue(status["token"])
+
+        db = sqlite3.connect(str(db_path))
+        try:
+            application_id = int(db.execute("PRAGMA application_id").fetchone()[0])
+            user_version = int(db.execute("PRAGMA user_version").fetchone()[0])
+        finally:
+            db.close()
+        self.assertEqual(application_id, 0x4D454D33)
+        self.assertEqual(user_version, 4)
+
+        recorded = runtime.record_point("晚饭", "猪脚饭 + roast pork", "standalone-meal")
+        self.assertTrue(recorded["ok"])
+        consolidated = runtime.consolidate_memory(
+            recorded["point_id"],
+            summary="猪脚饭 dinner",
+            fact_key="meal",
+        )
+        self.assertTrue(consolidated["ok"], consolidated)
+        confirmed = runtime.confirm_memory(consolidated["memory_id"], consolidated["version"])
+        self.assertTrue(confirmed["ok"], confirmed)
+        searched = runtime.search_memories("猪脚饭", 5)
+        self.assertTrue(searched["ok"])
+        self.assertGreaterEqual(searched["hit_count"], 1)
+        self.assertIn(searched["hits"][0]["level"], {"L1", "L2", "L3"})
+        preview = runtime.preview_decay()
+        self.assertTrue(preview["ok"])
+        self.assertIn("plan_id", preview)
+        doctor = runtime.run_doctor()
+        self.assertIn(doctor.get("status"), {"ok", "warn"})
+        exported = runtime.export_snapshot(str(Path(temp.name) / "snaps"))
+        self.assertTrue(exported["ok"], exported)
+        self.assertTrue(Path(exported["path"]).is_file())
+        shared = runtime.record_shared_text("shared 艇仔粥 from another app")
+        self.assertTrue(shared["ok"], shared)
+        recalled = runtime.search_memories("艇仔粥", 5)
+        self.assertGreaterEqual(recalled["hit_count"], 1)
+
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", int(status["port"]), timeout=10)
+        try:
+            conn.request("GET", "/api/health")
+            resp = conn.getresponse()
+            payload = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(payload["ok"])
+            conn.request("GET", "/mobile")
+            mobile = conn.getresponse()
+            html = mobile.read().decode("utf-8")
+            self.assertEqual(mobile.status, 200)
+            self.assertIn("Watchlist & Alerts", html)
+        finally:
+            conn.close()
+
+    def test_manifest_package_sdk_share_target_and_python_application(self) -> None:
+        tree = ET.parse(MANIFEST)
+        root = tree.getroot()
+        uses_sdk = root.find("uses-sdk")
+        self.assertIsNotNone(uses_sdk)
+        assert uses_sdk is not None
+        self.assertEqual(uses_sdk.attrib.get(f"{ANDROID_NS}minSdkVersion"), "24")
+        self.assertEqual(uses_sdk.attrib.get(f"{ANDROID_NS}targetSdkVersion"), "34")
+        permissions = {
+            node.attrib.get(f"{ANDROID_NS}name") for node in root.findall("uses-permission")
+        }
+        self.assertIn("android.permission.INTERNET", permissions)
+        app = root.find("application")
+        self.assertIsNotNone(app)
+        assert app is not None
+        self.assertEqual(
+            app.attrib.get(f"{ANDROID_NS}name"),
+            "com.chaquo.python.android.PyApplication",
+        )
+        activity = app.find("activity")
+        self.assertIsNotNone(activity)
+        assert activity is not None
+        self.assertEqual(activity.attrib.get(f"{ANDROID_NS}name"), ".MainActivity")
+        self.assertEqual(activity.attrib.get(f"{ANDROID_NS}exported"), "true")
+        actions = {
+            action.attrib.get(f"{ANDROID_NS}name")
+            for intent in activity.findall("intent-filter")
+            for action in intent.findall("action")
+        }
+        mime_types = {
+            data.attrib.get(f"{ANDROID_NS}mimeType")
+            for intent in activity.findall("intent-filter")
+            for data in intent.findall("data")
+        }
+        self.assertIn("android.intent.action.MAIN", actions)
+        self.assertIn("android.intent.action.SEND", actions)
+        self.assertIn("text/plain", mime_types)
+        java = _read(APP / "src" / "main" / "java" / "com" / "layeredmemory" / "standalone" / "MainActivity.java")
+        self.assertIn("Python.getInstance()", java)
+        self.assertIn("mobile_runtime", java)
+        self.assertIn("init_and_start_server", java)
+        self.assertIn("Standalone On-Device Python Engine (Schema v4)", java)
+        self.assertIn("ACTION_SEND", java)
+        self.assertIn("WebView", java)
+        self.assertIn("onRenderProcessGone", java)
+        self.assertIn("/mobile", java)
+        self.assertIn("WebView unavailable", java)
+        layout = _read(APP / "src" / "main" / "res" / "layout" / "activity_main.xml")
+        self.assertIn("workbench_host", layout)
+        self.assertIn("engine_banner", layout)
+        self.assertIn("Capture &amp; Consolidate", _read(APP / "src" / "main" / "res" / "values" / "strings.xml"))
+        self.assertIn("Recall &amp; Decay", _read(APP / "src" / "main" / "res" / "values" / "strings.xml"))
+        self.assertIn("Workbench", layout)
+
+    def test_readme_gitignore_and_companion_remain_intact(self) -> None:
+        gitignore = _read(ROOT / ".gitignore")
+        for token in (
+            "android-standalone/.gradle/",
+            "android-standalone/app/build/",
+            "android-standalone/build/",
+            "android-standalone/local.properties",
+            "*.apk",
+            "*.keystore",
+        ):
+            self.assertIn(token, gitignore)
+        readme = _read(STANDALONE / "README.md")
+        self.assertIn("arm64-v8a", readme)
+        self.assertIn("x86_64", readme)
+        self.assertIn("com.layeredmemory.standalone", readme)
+        self.assertIn("Chaquopy", readme)
+        self.assertIn("schema_version=4", readme)
+        self.assertIn("0x4D454D33", readme)
+        companion = _read(ROOT / "tests" / "test_android_scaffold.py")
+        self.assertIn("com.layeredmemory.app", companion)
+        self.assertTrue((ROOT / "android" / "build_apk.sh").is_file())
+        bash = shutil.which("bash")
+        script = STANDALONE / "build_apk.sh"
+        self.assertTrue(script.is_file())
+        self.assertIn("SPDX-License-Identifier: MIT", _read(script))
+        if bash is not None:
+            proc = subprocess.run(
+                [bash, "-n", str(script)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_github_actions_standalone_apk_job(self) -> None:
+        text = _read(WORKFLOW)
+        self.assertIn("workflow_dispatch", text)
+        self.assertIn("android-standalone/**", text)
+        self.assertIn("src/layered_memory/**", text)
+        self.assertIn("android/**", text)
+        self.assertIn("build-standalone-apk", text)
+        self.assertIn("layered-memory-standalone-debug.apk", text)
+        self.assertIn("assembleDebug", text)
+        self.assertIn("apksigner", text)
+        self.assertIn("SHA256SUMS.txt", text)
+        self.assertIn("upload-artifact", text)
+        self.assertIn("ubuntu-latest", text)
+        self.assertIn("layered-memory-debug.apk", text)
+        self.assertIn("bash android/build_apk.sh", text)

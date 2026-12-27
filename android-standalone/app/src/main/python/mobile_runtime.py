@@ -1,0 +1,381 @@
+# SPDX-License-Identifier: MIT
+"""On-device Chaquopy runtime for the real layered_memory Schema v4 engine.
+
+The Android host starts this module in-process. ``init_and_start_server``
+opens ``MemoryService`` against the app-private SQLite file and serves the
+existing ``layered_memory.web`` workbench on loopback. Direct bridge methods
+call the same service with a trusted operator ``Access``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from layered_memory import APP_ID, SCHEMA_VERSION, Access, Draft, MemoryService, __version__
+from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.doctor import report_json, run_doctor as doctor_run
+from layered_memory.snapshots import create_snapshot
+from layered_memory.web import create_server
+
+
+OWNER = "operator"
+SESSION = "s-main"
+PROJECT = "p-default"
+
+_LOCK = threading.RLock()
+_STATE: dict[str, Any] = {
+    "service": None,
+    "app": None,
+    "server": None,
+    "thread": None,
+    "db_path": None,
+    "host": "127.0.0.1",
+    "port": None,
+    "token": None,
+    "last_point_id": None,
+    "last_memory_id": None,
+    "last_version": None,
+}
+
+
+def to_json(value: Any) -> str:
+    """Serialize a bridge payload for the Java host."""
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _access() -> Access:
+    return Access(OWNER, SESSION, PROJECT, frozenset(DEFAULT_PERMS))
+
+
+def _jsonable(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if hasattr(value, "_asdict"):
+        return _jsonable(value._asdict())
+    if hasattr(value, "__dict__"):
+        return _jsonable(vars(value))
+    return str(value)
+
+
+def inspect_schema(db_path: str | Path) -> dict[str, Any]:
+    """Return Schema v4 identity pragmas for an on-disk database."""
+    path = Path(db_path)
+    db = sqlite3.connect(str(path))
+    try:
+        application_id = int(db.execute("PRAGMA application_id").fetchone()[0])
+        user_version = int(db.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        db.close()
+    return {
+        "db_path": str(path),
+        "application_id": application_id,
+        "application_id_hex": f"0x{application_id:08X}",
+        "schema_version": user_version,
+        "expected_application_id": APP_ID,  # 0x4D454D33
+        "expected_schema_version": SCHEMA_VERSION,
+        "ok": application_id == APP_ID and user_version == SCHEMA_VERSION,
+    }
+
+
+def _require_service() -> MemoryService:
+    service = _STATE["service"]
+    if service is None:
+        raise RuntimeError("mobile runtime is not initialized")
+    return service
+
+
+def runtime_status() -> dict[str, Any]:
+    """Live banner payload for the native Android UI."""
+    db_path = _STATE["db_path"]
+    schema = inspect_schema(db_path) if db_path and Path(db_path).is_file() else {}
+    port = _STATE["port"]
+    host = _STATE["host"] or "127.0.0.1"
+    return {
+        "ok": bool(schema.get("ok")),
+        "engine": "Standalone On-Device Python Engine (Schema v4)",
+        "package_version": __version__,
+        "python_version": sys.version.split()[0],
+        "db_path": db_path,
+        "schema_version": schema.get("schema_version"),
+        "application_id": schema.get("application_id"),
+        "application_id_hex": schema.get("application_id_hex"),
+        "host": host,
+        "port": port,
+        "token": _STATE["token"],
+        "url": None if port is None else f"http://{host}:{int(port)}",
+        "mobile_url": None if port is None else f"http://{host}:{int(port)}/mobile",
+        "last_point_id": _STATE["last_point_id"],
+        "last_memory_id": _STATE["last_memory_id"],
+        "last_version": _STATE["last_version"],
+    }
+
+
+def stop_server() -> dict[str, Any]:
+    """Stop the in-process workbench HTTP server if it is running."""
+    with _LOCK:
+        server = _STATE["server"]
+        thread = _STATE["thread"]
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        _STATE["server"] = None
+        _STATE["thread"] = None
+        _STATE["app"] = None
+        _STATE["port"] = None
+        return {"ok": True, "stopped": True}
+
+
+def init_and_start_server(
+    db_path: str,
+    host: str = "127.0.0.1",
+    port: int = 0,
+) -> dict[str, Any]:
+    """Open Schema v4 storage and start the real web workbench on loopback."""
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("standalone server binds loopback only")
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK:
+        if _STATE["server"] is not None and _STATE["db_path"] == str(path.resolve()):
+            return runtime_status()
+        if _STATE["server"] is not None:
+            stop_server()
+        service = MemoryService(path)
+        schema = inspect_schema(path)
+        if not schema["ok"]:
+            raise RuntimeError(
+                "database identity mismatch: "
+                f"application_id={schema['application_id_hex']} "
+                f"schema_version={schema['schema_version']}"
+            )
+        app, server = create_server(
+            path,
+            host=host,
+            port=int(port),
+            owner=OWNER,
+            default_session=SESSION,
+            default_project=PROJECT,
+        )
+        actual_host, actual_port = str(server.server_address[0]), int(server.server_address[1])
+        thread = threading.Thread(
+            target=server.serve_forever,
+            name="layered-memory-web",
+            daemon=True,
+        )
+        thread.start()
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if thread.is_alive():
+                break
+            time.sleep(0.05)
+        _STATE.update(
+            {
+                "service": service,
+                "app": app,
+                "server": server,
+                "thread": thread,
+                "db_path": str(path.resolve()),
+                "host": "127.0.0.1" if actual_host in {"0.0.0.0", "::"} else actual_host,
+                "port": actual_port,
+                "token": app.operator_token,
+            }
+        )
+        status = runtime_status()
+        print(
+            "LM_STANDALONE ready "
+            f"schema_version={status['schema_version']} "
+            f"application_id={status['application_id_hex']} "
+            f"python={status['python_version']} "
+            f"url={status['url']} "
+            f"db={status['db_path']}",
+            flush=True,
+        )
+        return status
+
+
+def record_point(
+    question: str,
+    answer: str,
+    source_key: str | None = None,
+) -> dict[str, Any]:
+    """Record a conversation point through the on-device MemoryService."""
+    service = _require_service()
+    key = (source_key or "").strip() or f"android-standalone-{uuid.uuid4().hex}"
+    point_id = service.record_point(_access(), question, answer, source_key=key)
+    _STATE["last_point_id"] = int(point_id)
+    return {
+        "ok": True,
+        "point_id": int(point_id),
+        "source_key": key,
+        "question": question,
+        "answer": answer,
+    }
+
+
+def consolidate_memory(
+    point_id: int | None = None,
+    summary: str | None = None,
+    fact_key: str | None = None,
+    admission_score: float = 0.95,
+    kind: str = "fact",
+    scope: str = "user",
+) -> dict[str, Any]:
+    """Consolidate a recorded point into a long-term memory."""
+    service = _require_service()
+    pid = int(point_id if point_id is not None else (_STATE["last_point_id"] or 0))
+    if pid < 1:
+        raise ValueError("point_id is required")
+    text = (summary or "").strip()
+    if not text:
+        stored = service.read_point(_access(), pid)
+        if stored is None:
+            raise ValueError("point is not visible")
+        text = stored[1]
+    key = (fact_key or "").strip() or f"fact-{pid}"
+    admission = service.consolidate(
+        _access(),
+        pid,
+        Draft(summary=text, fact_key=key, scope=scope, kind=kind),
+        admission_score=float(admission_score),
+    )
+    payload = {
+        "ok": admission.status in {"created", "linked"},
+        "status": admission.status,
+        "memory_id": admission.memory_id,
+        "version": admission.version,
+        "pending_details": list(admission.pending_details),
+        "point_id": pid,
+        "summary": text,
+        "fact_key": key,
+    }
+    if admission.memory_id:
+        _STATE["last_memory_id"] = admission.memory_id
+        _STATE["last_version"] = admission.version
+    return payload
+
+
+def confirm_memory(
+    memory_id: str | None = None,
+    version: int | None = None,
+) -> dict[str, Any]:
+    """Confirm / pin a consolidated memory summary."""
+    service = _require_service()
+    mid = (memory_id or _STATE["last_memory_id"] or "").strip()
+    ver = int(version if version is not None else (_STATE["last_version"] or 0))
+    if not mid or ver < 1:
+        raise ValueError("memory_id and version are required")
+    confirmed = service.confirm_memory(_access(), mid, ver, include_summary=True)
+    if confirmed is None:
+        return {"ok": False, "memory_id": mid, "version": ver, "confirmed_version": None}
+    _STATE["last_memory_id"] = mid
+    _STATE["last_version"] = int(confirmed)
+    return {
+        "ok": True,
+        "memory_id": mid,
+        "version": ver,
+        "confirmed_version": int(confirmed),
+        "permanent": True,
+    }
+
+
+def search_memories(query: str, limit: int = 10) -> dict[str, Any]:
+    """Search memories and return L1/L2/L3 hits with scores."""
+    service = _require_service()
+    result = service.search(_access(), query, limit=int(limit))
+    hits = [
+        {
+            "memory_id": hit.memory_id,
+            "version": hit.version,
+            "level": hit.level,
+            "score": hit.score,
+            "summary": hit.summary,
+            "permanent": hit.permanent,
+        }
+        for hit in result.hits
+    ]
+    return {
+        "ok": True,
+        "query": query,
+        "point_ids": list(result.point_ids),
+        "hits": hits,
+        "hit_count": len(hits),
+    }
+
+
+def preview_decay() -> dict[str, Any]:
+    """Preview staged 30/45/60/75/90-day decay without mutating the database."""
+    service = _require_service()
+    report = service.preview_decay(_access())
+    payload = _jsonable(report)
+    payload["ok"] = True
+    return payload
+
+
+def run_doctor_check(*, deep: bool = False) -> dict[str, Any]:
+    """Run the read-only doctor against the on-device database."""
+    db_path = _STATE["db_path"]
+    if not db_path:
+        raise RuntimeError("mobile runtime is not initialized")
+    report = doctor_run(
+        db_path,
+        deep=bool(deep),
+        owner=OWNER,
+        session=SESSION,
+        project=PROJECT,
+        service=_STATE["service"],
+    )
+    payload = json.loads(report_json(report))
+    payload["ok"] = payload.get("status") in {"ok", "warn"}
+    return payload
+
+
+def run_doctor(*, deep: bool = False) -> dict[str, Any]:
+    """Alias used by the native Android bridge."""
+    return run_doctor_check(deep=deep)
+
+
+def export_snapshot(dest_dir: str | None = None) -> dict[str, Any]:
+    """Write a verified snapshot bundle next to the on-device database."""
+    db_path = _STATE["db_path"]
+    if not db_path:
+        raise RuntimeError("mobile runtime is not initialized")
+    folder = Path(dest_dir) if dest_dir else Path(db_path).parent / "snapshots"
+    folder.mkdir(parents=True, exist_ok=True)
+    out_path = folder / f"layered-memory-{int(time.time())}.lmb"
+    manifest = create_snapshot(db_path, out_path, label="android-standalone")
+    payload = _jsonable(manifest)
+    payload["ok"] = True
+    payload["path"] = str(out_path)
+    return payload
+
+
+def record_shared_text(text: str) -> dict[str, Any]:
+    """Record ACTION_SEND text as a point and consolidate it immediately."""
+    body = (text or "").strip()
+    if not body:
+        raise ValueError("shared text is empty")
+    recorded = record_point("shared note", body, source_key=f"android-share-{uuid.uuid4().hex}")
+    consolidated = consolidate_memory(
+        recorded["point_id"],
+        summary=body[:512],
+        fact_key=f"share-{recorded['point_id']}",
+    )
+    return {"ok": True, "record": recorded, "consolidate": consolidated}
+
+
+# Keep HOME usable if a host process imported this module off-device.
+os.environ.setdefault("HOME", os.environ.get("HOME") or str(Path.cwd()))

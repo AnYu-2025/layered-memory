@@ -5,12 +5,16 @@ name: android-apk
   push:
     paths:
       - "android/**"
+      - "android-standalone/**"
+      - "src/layered_memory/**"
       - "src/layered_memory/web.py"
       - "src/layered_memory/web_mobile.html"
       - ".github/workflows/android-apk.yml"
   pull_request:
     paths:
       - "android/**"
+      - "android-standalone/**"
+      - "src/layered_memory/**"
       - "src/layered_memory/web.py"
       - "src/layered_memory/web_mobile.html"
       - ".github/workflows/android-apk.yml"
@@ -81,5 +85,84 @@ jobs:
           name: layered-memory-debug-apk
           path: |
             android/out/layered-memory-debug.apk
+            SHA256SUMS.txt
+          if-no-files-found: error
+
+  build-standalone-apk:
+    name: standalone debug apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure Android SDK packages
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK=$SDK"
+          if [[ ! -d "$SDK" ]]; then
+            echo "error: Android SDK not found at $SDK" >&2
+            exit 1
+          fi
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          SDKMANAGER=""
+          if [[ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          need_install=0
+          if [[ ! -d "$SDK/platforms/android-34" ]]; then
+            need_install=1
+          fi
+          if [[ ! -d "$SDK/build-tools" ]] || [[ -z "$(ls -A "$SDK/build-tools" 2>/dev/null || true)" ]]; then
+            need_install=1
+          fi
+          if [[ "$need_install" -eq 1 ]]; then
+            if [[ -z "$SDKMANAGER" ]]; then
+              echo "error: sdkmanager is required to install missing SDK packages" >&2
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          fi
+          python3.12 --version || python3 --version
+
+      - name: Build standalone debug APK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          chmod +x android-standalone/gradlew || true
+          printf 'sdk.dir=%s\n' "$SDK" > android-standalone/local.properties
+          (cd android-standalone && ./gradlew assembleDebug --no-daemon)
+          bash android-standalone/build_apk.sh
+
+      - name: Verify standalone APK signature
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose android-standalone/out/layered-memory-standalone-debug.apk
+          sha256sum android-standalone/out/layered-memory-standalone-debug.apk | tee SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+
+      - name: Upload standalone debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: layered-memory-standalone-debug-apk
+          path: |
+            android-standalone/out/layered-memory-standalone-debug.apk
             SHA256SUMS.txt
           if-no-files-found: error
