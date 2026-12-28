@@ -7,6 +7,23 @@ plugins {
 def repoRoot = rootProject.projectDir.parentFile
 def layeredMemorySrc = new File(repoRoot, "src")
 
+def backupProvider = configurations.create("backupProvider") {
+    canBeConsumed = false
+}
+configurations.implementation.extendsFrom(backupProvider)
+dependencies {
+    // Lightweight Argon2id and streaming AES-GCM, without registering a provider.
+    add("backupProvider", "org.bouncycastle:bcprov-jdk15to18:1.87")
+}
+
+// Only this host-side check needs the desktop Python backup extra.
+tasks.register("checkBackupInterop", Exec) {
+    def checkScript = rootProject.file("tools/check_backup.py")
+    doFirst {
+        commandLine "python3.12", checkScript, backupProvider.singleFile
+    }
+}
+
 android {
     namespace "com.layeredmemory.standalone"
     compileSdk 34

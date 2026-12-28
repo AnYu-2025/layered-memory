@@ -15,7 +15,6 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -29,6 +28,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.util.Collections;
 
 /**
  * Standalone offline host: embedded CPython MemoryService plus the in-process
@@ -54,7 +54,8 @@ public final class MainActivity extends Activity {
     private WebView workbenchView;
     private PyObject runtime;
     private JSONObject engineInfo;
-    private boolean engineReady;
+    private volatile boolean engineReady;
+    private BackupExport backupExport;
     private boolean workbenchLoaded;
     private int currentTab;
     private final StringBuilder workbenchConsole = new StringBuilder();
@@ -82,7 +83,7 @@ public final class MainActivity extends Activity {
         bindTabs();
         bindActions();
         startEmbeddedEngine();
-        handleShareIntent(getIntent());
+        if (savedInstanceState == null) handleShareIntent(getIntent());
     }
 
     @Override
@@ -168,14 +169,25 @@ public final class MainActivity extends Activity {
                                 runEngineTask("doctor");
                             }
                         });
-        findViewById(R.id.btn_export)
-                .setOnClickListener(
-                        new View.OnClickListener() {
-                            @Override
-                            public void onClick(View v) {
-                                runEngineTask("export");
-                            }
-                        });
+        backupExport = new BackupExport(this, directory -> {
+            JSONObject result = callJson("prepare_backup", directory.getAbsolutePath());
+            if (!result.getBoolean("ok")) throw new IllegalStateException("Backup failed");
+            return result.getLong("size_bytes");
+        });
+    }
+
+    @Override
+    public Object onRetainNonConfigurationInstance() {
+        return backupExport.retainPending();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == BackupExport.REQUEST) {
+            showTab(1);
+            backupExport.onResult(result, data);
+        }
     }
 
     private void configureWorkbench() {
@@ -204,6 +216,12 @@ public final class MainActivity extends Activity {
         workbenchView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         workbenchView.setWebViewClient(
                 new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                        // Page navigation must never forward the private bootstrap header.
+                        return true;
+                    }
+
                     @Override
                     public void onPageStarted(WebView view, String url, Bitmap favicon) {
                         workbenchStatus.setText("Loading workbench…");
@@ -263,7 +281,7 @@ public final class MainActivity extends Activity {
                                         .append('\n');
                             }
                         }
-                        return super.onConsoleMessage(consoleMessage);
+                        return true;
                     }
                 });
     }
@@ -296,6 +314,10 @@ public final class MainActivity extends Activity {
                                                 @Override
                                                 public void run() {
                                                     engineStatus.setText(banner);
+                                                    if (engineReady) {
+                                                        backupExport.engineReady();
+                                                        if (currentTab == 2) maybeLoadWorkbench();
+                                                    }
                                                     captureStatus.setText(
                                                             "On-device MemoryService ready. Record a point to begin.");
                                                 }
@@ -340,8 +362,8 @@ public final class MainActivity extends Activity {
                                 waitForEngine();
                                 try {
                                     JSONObject result = callJson("record_shared_text", shared);
-                                    final String text = "Shared capture: " + result.toString();
-                                    Log.i(TAG, text);
+                                    final String text = "Shared capture: point_id="
+                                            + result.getJSONObject("record").getInt("point_id");
                                     runOnUiThread(
                                             new Runnable() {
                                                 @Override
@@ -381,8 +403,7 @@ public final class MainActivity extends Activity {
                                                 public void run() {
                                                     if ("search".equals(action)
                                                             || "preview_decay".equals(action)
-                                                            || "doctor".equals(action)
-                                                            || "export".equals(action)) {
+                                                            || "doctor".equals(action)) {
                                                         recallStatus.setText(message);
                                                     } else {
                                                         captureStatus.setText(message);
@@ -489,10 +510,6 @@ public final class MainActivity extends Activity {
                     + " application_id="
                     + nestedAppId(report);
         }
-        if ("export".equals(action)) {
-            JSONObject snap = callJson("export_snapshot", getFilesDir().getAbsolutePath());
-            return "snapshot ok=" + snap.optBoolean("ok") + " path=" + snap.optString("path");
-        }
         return "unknown action";
     }
 
@@ -563,10 +580,13 @@ public final class MainActivity extends Activity {
             workbenchStatus.setText("Waiting for embedded server…");
             return;
         }
-        String url = engineInfo.optString("mobile_url");
-        if (url == null || url.isEmpty()) {
-            url = engineInfo.optString("url") + "/mobile";
+        int port = engineInfo.optInt("port");
+        String token = engineInfo.optString("token");
+        if (port < 1 || port > 65535 || token.isEmpty()) {
+            showNativeWorkbench("Private workbench unavailable");
+            return;
         }
+        String url = "http://127.0.0.1:" + port + "/mobile";
         if (workbenchView == null && nativeWorkbench.getVisibility() != View.VISIBLE) {
             configureWorkbench();
         }
@@ -577,7 +597,7 @@ public final class MainActivity extends Activity {
         if (!workbenchLoaded) {
             workbenchStatus.setText("Loading " + url);
             try {
-                workbenchView.loadUrl(url);
+                workbenchView.loadUrl(url, Collections.singletonMap("X-LM-Operator-Token", token));
             } catch (Throwable exc) {
                 showNativeWorkbench("WebView load failed: " + exc.getMessage());
             }
@@ -637,6 +657,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        backupExport.destroy();
         if (workbenchView != null) {
             try {
                 workbenchView.destroy();

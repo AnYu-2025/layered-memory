@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -20,9 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from layered_memory import APP_ID, SCHEMA_VERSION, Access, Draft, MemoryService, __version__
+from layered_memory.backup import STUDY, create_backup, verify_backup
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import report_json, run_doctor as doctor_run
-from layered_memory.snapshots import create_snapshot
+from layered_memory.snapshots import create_snapshot, verify_snapshot
 from layered_memory.web import create_server
 
 
@@ -166,6 +168,7 @@ def init_and_start_server(
             path,
             host=host,
             port=int(port),
+            require_ui_token=True,
             owner=OWNER,
             default_session=SESSION,
             default_project=PROJECT,
@@ -348,19 +351,48 @@ def run_doctor(*, deep: bool = False) -> dict[str, Any]:
     return run_doctor_check(deep=deep)
 
 
+def prepare_backup(work_dir: str) -> dict[str, Any]:
+    """Stage a verified, plaintext backup for native encryption.
+
+    The host supplies a fresh app-private work directory and owns cleanup.
+    No password, document URI or database contents cross this bridge.
+    """
+    with _LOCK:
+        db_path = _require_service().path
+        folder = Path(work_dir)
+        if (
+            not folder.is_absolute() or folder.is_symlink()
+            or not folder.is_dir() or any(folder.iterdir())
+        ):
+            raise ValueError("Expected an empty backup work directory")
+        with tempfile.TemporaryDirectory(dir=folder) as staging:
+            archive = Path(staging) / "snapshot.zip"
+            manifest = create_backup(db_path, archive, scratch_dir=folder)
+            if verify_backup(archive, scratch_dir=folder) != manifest:
+                raise RuntimeError("Backup verification failed")
+            size = archive.stat().st_size
+            # Never replace an existing file, even if it appeared during verification.
+            os.link(archive, folder / archive.name)
+        return {"ok": True, "has_study": STUDY in manifest["files"], "size_bytes": size}
+
+
 def export_snapshot(dest_dir: str | None = None) -> dict[str, Any]:
-    """Write a verified snapshot bundle next to the on-device database."""
-    db_path = _STATE["db_path"]
-    if not db_path:
-        raise RuntimeError("mobile runtime is not initialized")
-    folder = Path(dest_dir) if dest_dir else Path(db_path).parent / "snapshots"
-    folder.mkdir(parents=True, exist_ok=True)
-    out_path = folder / f"layered-memory-{int(time.time())}.lmb"
-    manifest = create_snapshot(db_path, out_path, label="android-standalone")
-    payload = _jsonable(manifest)
-    payload["ok"] = True
-    payload["path"] = str(out_path)
-    return payload
+    """Write a local, unencrypted primary-only snapshot for the workbench."""
+    with _LOCK:
+        db_path = Path(_require_service().path)
+        folder = Path(dest_dir) if dest_dir else db_path.parent / "snapshots"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if folder.is_symlink():
+            raise ValueError("Snapshot directory must not be a symlink")
+        out_path = folder / f"layered-memory-{int(time.time())}-{uuid.uuid4().hex}.tar.gz"
+        with tempfile.TemporaryDirectory(dir=folder) as staging:
+            archive = Path(staging) / out_path.name
+            manifest = create_snapshot(db_path, archive, label="android-standalone")
+            verified = verify_snapshot(archive)
+            if not verified.ok or verified.manifest != manifest:
+                raise RuntimeError("Snapshot verification failed")
+            os.link(archive, out_path)
+        return {**manifest.to_dict(), "ok": True, "path": str(out_path)}
 
 
 def record_shared_text(text: str) -> dict[str, Any]:

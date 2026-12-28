@@ -175,7 +175,16 @@
                 android:id="@+id/btn_export"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/export_snapshot" />
+                android:text="@string/export_backup"
+                android:enabled="false" />
+
+            <TextView
+                android:id="@+id/backup_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:textColor="@color/text"
+                android:textSize="14sp" />
 
             <TextView
                 android:id="@+id/recall_status"

@@ -288,15 +288,16 @@ def create_backup(
     sidecar_path: str | Path | None = None,
     include_study: bool = True,
     password: str | bytes | None = None,
+    scratch_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Publish a new snapshot. A supplied password always requires encryption."""
+    """Publish a snapshot. A custom scratch directory must be private to the caller."""
     db, target = Path(db_path).resolve(), Path(archive_path)
     _require_new_target(target)
     sources = _source_files(db, sidecar_path, include_study)
     _guard_sqlite_paths(target, sources)
     # Plain SQLite snapshots stay in private system scratch space even
     # when exporting encrypted backups to removable or shared storage.
-    with _backup_errors(), tempfile.TemporaryDirectory(prefix="lm-snapshot-") as tmp:
+    with _backup_errors(), tempfile.TemporaryDirectory(prefix="lm-snapshot-", dir=scratch_dir) as tmp:
         folder = Path(tmp)
         _prepare_snapshot(sources, folder, primary_only=not include_study)
         manifest = {
@@ -380,9 +381,12 @@ def _unpack_checked(archive_path: Path, folder: Path, password: str | bytes | No
     return manifest
 
 
-def verify_backup(archive_path: str | Path, *, password: str | bytes | None = None) -> dict[str, Any]:
-    """Check archive structure, file digests, SQLite integrity and database pairing."""
-    with _backup_errors(), tempfile.TemporaryDirectory(prefix="lm-verify-") as tmp:
+def verify_backup(
+    archive_path: str | Path, *, password: str | bytes | None = None,
+    scratch_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Check structure, digests, SQLite integrity and pairing using private scratch space."""
+    with _backup_errors(), tempfile.TemporaryDirectory(prefix="lm-verify-", dir=scratch_dir) as tmp:
         return _unpack_checked(Path(archive_path), Path(tmp), password)
 
 

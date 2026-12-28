@@ -125,6 +125,30 @@ Decay previews expose memory IDs and field keys to holders of `memory:decay_owne
 Protect the plan as sensitive metadata. Confirmation rechecks this permission, then
 validates the planned changes within the write transaction.
 
+## Android standalone
+
+The standalone app uses the desktop v1 envelope. It verifies an online
+SQLite snapshot and the inner ZIP in a dedicated job under Android private
+no-backup storage. Plaintext scratch files are removed before the document
+picker opens. Cancellation and failure trigger cleanup. A fresh process
+sweeps abandoned job directories on launch. File deletion cannot guarantee
+physical erasure on flash storage. The database itself remains plaintext
+inside the app sandbox. Debug builds are for testing on trusted devices.
+
+The password stays in the native flow. It is never passed to Python, saved in
+an Activity bundle or sent to the document provider. The provider receives
+ciphertext, a proposed name and file size. A successful readback establishes
+that the selected provider returned identical bytes at that time. Verify the
+archive again on the destination computer before relying on it.
+
+The embedded HTTP server enables `require_ui_token=True`. The host supplies
+a per-server `X-LM-Operator-Token` header when opening the loopback WebView.
+HTML pages embed this token, so all four page aliases check it before rendering.
+Only a version and status are public via `/api/health`. Desktop HTML remains
+accessible by default to clients that can reach the server and satisfy its
+Host check. Treat such clients as trusted. Protected routes reject repeated
+operator-token headers.
+
 ## Portable verified snapshots
 
 `layered_memory.snapshots` writes unencrypted `.tar.gz` bundles that contain a full SQLite copy of every owner. Treat snapshot archives like backups: keep them on trusted storage, and restore only bundles from a trusted source. SHA-256, SQLite integrity checks, and the audit hash chain detect damage or tampering; they do not authenticate the sender. Verification rejects non-regular archive members, path traversal, unexpected names, and oversized payloads before extraction. Manifests and `diff_snapshots` store hashes and aggregate counts only. Local Web snapshot endpoints accept bundle names, never client filesystem paths, and confine files to the server `snapshots_dir`. MCP `memory://snapshot-readiness` binds the server DB path and never returns that path.

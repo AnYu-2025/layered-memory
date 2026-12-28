@@ -23,14 +23,59 @@ The existing companion in `android/` (`com.layeredmemory.app`) is unchanged.
    - `PRAGMA application_id = 0x4D454D33` and `PRAGMA user_version = 4`
    - `layered_memory.web` on `http://127.0.0.1:<port>` (dynamic loopback)
 4. Native tabs call the Python bridge: record, consolidate, confirm/pin,
-   search (L1/L2/L3 + score), `preview_decay`, `doctor`, snapshot export.
+   search (L1/L2/L3 + score), `preview_decay`, `doctor`, and encrypted backup export.
 5. The Workbench tab loads the in-process `/mobile` 10-tab UI in a `WebView`.
    If the Chromium renderer crashes (common on software TCG emulators), a
    native fallback stays usable.
 6. `ACTION_SEND` / `text/plain` records shared text into the on-device engine.
 
 Zero third-party Python runtime packages are installed. Chaquopy ships
-CPython and the stdlib only.
+CPython and the stdlib only. The Java host uses the lightweight Bouncy Castle
+API for Argon2id and streaming AES-256-GCM. It leaves Android providers unchanged.
+
+## Export a phone backup
+
+1. Select **Recall & Decay → Export encrypted backup**. Enter the same strong
+   password twice. Keep it separately. Spaces and Unicode matter, and the
+   limit is 4096 UTF-8 bytes on one nonblank line.
+2. Keep the screen open while the app verifies and encrypts the databases.
+   The backup covers all owners and the default StudyLedger sidecar when present.
+   A missing or inconsistent paired ledger stops the export.
+3. Choose a new `.lmb` document in the system picker. Use a trusted local
+   destination for an offline export. Wait for **Encrypted backup saved and
+   checked**. The app closes the output and compares every byte on readback.
+   Some providers cannot read back immediately. An interrupted or failed save
+   can leave a partial file. Keep your last known-good backup and retry locally.
+4. Transfer the file to the desktop. From the checked-out repository root,
+   substitute the real file name and a fresh destination folder. Both commands
+   prompt for the original password.
+
+```bash
+python -m pip install ".[backup]"
+layered-memory-backup verify phone.lmb --encrypt
+layered-memory-backup restore phone.lmb --encrypt --to recovered-phone
+```
+
+Open `recovered-phone/memory.db` on the desktop. A paired backup also restores
+`memory.study.db` beside it. The app supports export only. Removing an app can
+destroy its private database, so verify the desktop copy first.
+
+The phone needs room for roughly two additional copies of the databases
+during export and at least 64 MiB for the Argon2id work area, plus runtime
+overhead. Low memory or low storage can prevent export. The app never
+falls back to plaintext. See [security notes](../SECURITY.md#android-standalone).
+
+### Legacy snapshots
+
+Early standalone builds wrote **plaintext, primary-only** gzip tar snapshots
+in app-private storage with a misleading `.lmb` suffix. Existing files stay
+untouched. If you already have a trusted copy of such a file, run
+`layered-memory snapshot verify --bundle old.lmb` and then
+`layered-memory snapshot restore --bundle old.lmb --db new-file.db` in a
+private directory with an unused database name. Changing the extension does
+not encrypt a file. The local Python `export_snapshot` helper now emits
+verified, uniquely named `.tar.gz` files. The native export button always
+uses the encrypted backup format.
 
 ## Build the APK
 
@@ -48,7 +93,13 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
 
 `local.properties`, `.gradle/`, `build/`, APKs, and keystores stay out of git.
 
-GitHub Actions workflow `.github/workflows/android-apk.yml` builds both the
+With the desktop Python backup extra installed, run
+`./gradlew :app:checkBackupInterop` inside `android-standalone/` to exercise
+the Java writer and simulated document providers, then validate a real paired
+export in desktop Python. It also checks wrong passwords and damaged input.
+This host test requires JDK 17+ and Python 3.12. It does not drive a device.
+
+GitHub Actions workflow `.github/workflows/android-apk.yml` runs this check, builds both the
 companion APK and `layered-memory-standalone-debug.apk`, runs
 `apksigner verify`, and uploads the standalone APK plus `SHA256SUMS.txt`.
 

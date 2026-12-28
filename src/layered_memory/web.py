@@ -12,6 +12,8 @@ Security boundary (per SECURITY.md):
   ``current_now``) and all ``POST`` endpoints require the startup-generated
   ``X-LM-Operator-Token`` (non-ASCII-safe constant-time comparison) plus
   same-origin ``Origin`` and single ``Sec-Fetch-Site`` validation.
+- Embedded hosts can set ``require_ui_token=True`` to protect the HTML
+  bootstrap as well. Desktop browsers can fetch the HTML directly by default.
 - ``POST`` requests enforce strict numeric ``Content-Length``, reject
   ``Transfer-Encoding``, cap body size at ``max_body_bytes`` (default 2 MiB, 413),
   and enforce a per-connection socket read timeout (default 10s, 408).
@@ -362,6 +364,7 @@ class MemoryWebApp:
         default_project: str | None = "p-default",
         allowed_permissions: frozenset[str] | None = None,
         operator_token: str | None = None,
+        require_ui_token: bool = False,
         initial_now: float = float(100 * DAY),
         allow_reset: bool = False,
         allowed_hosts: frozenset[str] | None = None,
@@ -380,6 +383,7 @@ class MemoryWebApp:
         )
         Access(self.owner, self.default_session, self.default_project, self.allowed_permissions)
         self.operator_token = operator_token or secrets.token_urlsafe(24)
+        self.require_ui_token = require_ui_token
         self.current_now = _require_float(initial_now, "initial_now")
         self.allow_reset = allow_reset
         self.allowed_hosts = (
@@ -2876,7 +2880,11 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 raw_origin = origins[0].strip()
                 if raw_origin.lower() == "null":
                     return "Disallowed null Origin"
-                parsed = urlparse(raw_origin)
+                try:
+                    parsed = urlparse(raw_origin)
+                    origin_port = 80 if parsed.port is None else parsed.port
+                except ValueError:
+                    return "Malformed or disallowed Origin header"
                 if (
                     parsed.scheme != "http"
                     or parsed.hostname is None
@@ -2888,10 +2896,29 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 ):
                     return "Malformed or disallowed Origin header"
                 origin_host = parsed.hostname.lower()
-                origin_port = 80 if parsed.port is None else parsed.port
                 if origin_host not in app.allowed_hosts or origin_port != self._server_port():
                     return f"Disallowed Origin: {raw_origin}"
             return None
+
+        def _has_operator_token(self) -> bool:
+            tokens = self.headers.get_all("X-LM-Operator-Token") or []
+            return len(tokens) == 1 and _verify_operator_token(tokens[0], app.operator_token)
+
+        def _authorize_workbench(self, *, bootstrap: bool = False) -> bool:
+            origin_err = self._check_origin_and_fetch_site()
+            if origin_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                return False
+            if not self._has_operator_token():
+                # Preserve the bootstrap 401 and existing API 403 contracts.
+                status = HTTPStatus.UNAUTHORIZED if bootstrap else HTTPStatus.FORBIDDEN
+                error_type = "Unauthorized" if bootstrap else "CSRFError"
+                self._send_json(
+                    status,
+                    {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": error_type},
+                )
+                return False
+            return True
 
         def _drain_small_unread_body(self) -> None:
             """Drain small unread POST bodies (<=4 KiB) before early rejection to prevent Winsock RST."""
@@ -2999,25 +3026,18 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             parsed = urlparse(self.path)
-            if parsed.path in ("/", "/index.html"):
-                self._send_html(HTTPStatus.OK, app.render_index_html())
-                return
-            if parsed.path in ("/mobile", "/mobile.html"):
-                self._send_html(HTTPStatus.OK, app.render_mobile_html())
+            if parsed.path in ("/", "/index.html", "/mobile", "/mobile.html"):
+                # Both pages embed the operator token. Check every alias before rendering.
+                if app.require_ui_token and not self._authorize_workbench(bootstrap=True):
+                    return
+                render = app.render_mobile_html if parsed.path in ("/mobile", "/mobile.html") else app.render_index_html
+                self._send_html(HTTPStatus.OK, render())
                 return
             if parsed.path == "/api/health":
                 self._send_json(HTTPStatus.OK, {"ok": True, "version": __version__})
                 return
             if parsed.path == "/api/workbench/capabilities":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.UNAUTHORIZED,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "Unauthorized"},
-                    )
+                if not self._authorize_workbench(bootstrap=True):
                     return
                 qs = parse_qs(parsed.query)
                 extra = sorted(qs)
@@ -3040,15 +3060,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 )
                 return
             if parsed.path == "/api/health/doctor":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 deep_raw = qs.get("deep", ["0"])[0]
@@ -3081,15 +3093,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(status, {"ok": report.get("status") != "error", "report": report})
                 return
             if parsed.path == "/api/state":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 sess = qs.get("session", [None])[0]
@@ -3107,15 +3111,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/audit/events", "/api/audit/verify", "/api/audit/export"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3131,15 +3127,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/snapshots":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 extra = sorted(qs)
@@ -3162,15 +3150,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/recall/explain", "/api/recall/why-not"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3189,15 +3169,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/staging/proposals":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3213,15 +3185,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/watches", "/api/watches/evaluate"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3240,15 +3204,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/federation/sources", "/api/federation/recall"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3267,15 +3223,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/timeline":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3291,15 +3239,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/digest":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3322,15 +3262,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     self._send_markdown(HTTPStatus.OK, exported)
                 return
             if parsed.path == "/api/export/markdown":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3353,15 +3285,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     self._send_markdown(HTTPStatus.OK, exported.markdown)
                 return
             if parsed.path == "/api/consolidate/plan":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3377,15 +3301,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/graph/neighbors", "/api/graph/recall"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3401,15 +3317,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/search":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3439,7 +3347,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"}, close_conn=True)
                 return
 
-            if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+            if not self._has_operator_token():
                 self._drain_small_unread_body()
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
@@ -3482,15 +3390,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             if host_err is not None:
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
                 return
-            origin_err = self._check_origin_and_fetch_site()
-            if origin_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                return
-            if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                )
+            if not self._authorize_workbench():
                 return
             parsed = urlparse(self.path)
             if parsed.path != "/api/watches":

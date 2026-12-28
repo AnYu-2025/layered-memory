@@ -4,12 +4,18 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Android standalone backup and workbench privacy
+  - Export encrypted desktop-compatible `.lmb` archives through Android’s document picker. Validate the database pair, encrypt privately, and check the saved bytes on readback.
+  - Give local primary-only tar snapshots unique `.tar.gz` names and verify them before publication. Existing archives remain untouched.
+  - Require a token before serving embedded workbench pages, reject duplicate credentials on protected routes, and keep shared notes out of Android logs.
+  - Add a Java-to-Python recovery check to APK CI and 15 regression tests. The suite now has **937 tests**.
+
 - Standalone offline Android APK (`android-standalone/`, `com.layeredmemory.standalone`):
   - Gradle + Chaquopy 17.2 embeds the live `src/layered_memory/` engine (`srcDir` + inspectable `syncLayeredMemoryEngine` copy into `app/build/`, never a second git copy).
   - In-process `mobile_runtime.py` starts Schema v4 `MemoryService` on app-private SQLite (`application_id=0x4D454D33`, `user_version=4`) and serves `layered-memory-web` on loopback.
   - Native Capture / Recall / Workbench tabs, `ACTION_SEND` share target, and ABIs `arm64-v8a` + `x86_64`. The existing `android/` companion is unchanged.
   - `.github/workflows/android-apk.yml` adds `build-standalone-apk` to assemble, `apksigner verify`, and upload `layered-memory-standalone-debug.apk`.
-  - Added 5 scaffold tests. Package version remains **0.4.2**. Live suite count is **922**.
+  - Added 5 scaffold tests. Package version remains **0.4.2**. Suite count at that point was **922**.
 
 - Android companion Phase 2 polish (`android/`, `.github/workflows/android-apk.yml`):
   - Connection profiles persist server URL + operator token in `SharedPreferences`, with one-tap `127.0.0.1` / `10.0.2.2` / custom LAN IP, **Test Connection**, and a doctor summary card.

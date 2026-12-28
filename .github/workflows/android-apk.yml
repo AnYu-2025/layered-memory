@@ -137,6 +137,12 @@ jobs:
           fi
           python3.12 --version || python3 --version
 
+      - name: Check Android export and desktop recovery
+        run: |
+          python3.12 -m pip install "cryptography>=44.0.1"
+          cd android-standalone
+          bash gradlew :app:checkBackupInterop --no-daemon
+
       - name: Build standalone debug APK
         run: |
           set -euo pipefail

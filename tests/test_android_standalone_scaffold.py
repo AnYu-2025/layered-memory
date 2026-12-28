@@ -91,6 +91,7 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
             "search_memories",
             "preview_decay",
             "run_doctor",
+            "prepare_backup",
             "export_snapshot",
             "record_shared_text",
             "runtime_status",
@@ -164,6 +165,10 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             self.assertTrue(payload["ok"])
             conn.request("GET", "/mobile")
+            private = conn.getresponse()
+            self.assertEqual(private.status, 401)
+            self.assertNotIn(status["token"].encode("utf-8"), private.read())
+            conn.request("GET", "/mobile", headers={"X-LM-Operator-Token": status["token"]})
             mobile = conn.getresponse()
             html = mobile.read().decode("utf-8")
             self.assertEqual(mobile.status, 200)
@@ -224,6 +229,30 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         self.assertIn("Capture &amp; Consolidate", _read(APP / "src" / "main" / "res" / "values" / "strings.xml"))
         self.assertIn("Recall &amp; Decay", _read(APP / "src" / "main" / "res" / "values" / "strings.xml"))
         self.assertIn("Workbench", layout)
+
+    def test_native_export_uses_private_staging_and_document_grants(self) -> None:
+        root = ET.parse(MANIFEST).getroot()
+        app = root.find("application")
+        assert app is not None
+        self.assertEqual(app.get(f"{ANDROID_NS}allowBackup"), "false")
+        self.assertNotIn(f"{ANDROID_NS}debuggable", app.attrib)
+        for entry in root.findall("uses-permission"):
+            self.assertNotIn("EXTERNAL_STORAGE", entry.attrib[f"{ANDROID_NS}name"])
+        package = APP / "src/main/java/com/layeredmemory/standalone"
+        activity = _read(package / "MainActivity.java")
+        export = _read(package / "BackupExport.java")
+        self.assertIn('callJson("prepare_backup", directory.getAbsolutePath())', activity)
+        self.assertNotIn('callJson("export_snapshot"', activity)
+        self.assertIn('Collections.singletonMap("X-LM-Operator-Token", token)', activity)
+        self.assertNotIn("Log.i(TAG, text)", activity)
+        self.assertIn("getNoBackupFilesDir()", export)
+        self.assertIn("FLAG_SECURE", export)
+        self.assertIn("setSaveEnabled(false)", export)
+        self.assertIn("Intent.ACTION_CREATE_DOCUMENT", export)
+        self.assertIn("ContentResolver.SCHEME_CONTENT", export)
+        self.assertNotIn("Log.", export)
+        self.assertIn("bcprov-jdk15to18", _read(GRADLE_APP))
+        self.assertIn(":app:checkBackupInterop", _read(WORKFLOW))
 
     def test_readme_gitignore_and_companion_remain_intact(self) -> None:
         gitignore = _read(ROOT / ".gitignore")
