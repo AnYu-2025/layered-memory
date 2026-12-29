@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import socket
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -936,6 +938,235 @@ class StudyWebServerTest(unittest.TestCase):
                 port, "POST", "/api/study/eval/benchmark", headers=h, body=json.dumps(bad).encode("utf-8")
             )
             self.assertEqual(st_bad, 400, msg=str(bad))
+
+    def _table_names(self, db_path: Path) -> set[str]:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+            return {str(row[0]) for row in rows}
+        finally:
+            conn.close()
+
+    def _db_sha256(self, db_path: Path) -> str:
+        digest = hashlib.sha256()
+        digest.update(db_path.read_bytes())
+        return digest.hexdigest()
+
+    def _capture_and_confirm(
+        self,
+        app: StudyWebApp,
+        port: int,
+        *,
+        summary: str,
+        source_key: str,
+        canonical_key: str,
+    ) -> str:
+        headers = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+        st, _, body = self._req(
+            port,
+            "POST",
+            "/api/study/capture",
+            headers=headers,
+            body=json.dumps({
+                "question": summary,
+                "raw_transcript": summary,
+                "summary": summary,
+                "canonical_key": canonical_key,
+                "source_key": source_key,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st, 200)
+        assert isinstance(body, dict)
+        memory_id = str(body["result"]["memory_id"])
+        version = int(body["result"]["version"])
+        acc = app.build_access()
+        app.svc.confirm_memory(acc, memory_id, version, include_summary=True, now=app.current_now)
+        return memory_id
+
+    def test_ground_claim_endpoint_auth_guards(self) -> None:
+        app, port = self._start_server()
+        payload = json.dumps({"claim": "lunch special is pork rice"}).encode("utf-8")
+
+        st_missing, _, body_missing = self._req(
+            port, "POST", "/api/study/ground-claim", body=payload
+        )
+        self.assertEqual(st_missing, 403)
+        self.assertIsInstance(body_missing, dict)
+        self.assertEqual(body_missing["type"], "CSRFError")
+
+        st_bad, _, body_bad = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers={"X-LM-Operator-Token": "wrong-token", "Content-Type": "application/json"},
+            body=payload,
+        )
+        self.assertEqual(st_bad, 403)
+        self.assertIsInstance(body_bad, dict)
+        self.assertEqual(body_bad["type"], "CSRFError")
+
+        st_origin, _, body_origin = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers={
+                "X-LM-Operator-Token": app.operator_token,
+                "Origin": "http://evil.example",
+                "Content-Type": "application/json",
+            },
+            body=payload,
+        )
+        self.assertEqual(st_origin, 403)
+        self.assertIsInstance(body_origin, dict)
+        self.assertEqual(body_origin["type"], "OriginError")
+
+        st_fetch, _, body_fetch = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers={
+                "X-LM-Operator-Token": app.operator_token,
+                "Sec-Fetch-Site": "cross-site",
+                "Content-Type": "application/json",
+            },
+            body=payload,
+        )
+        self.assertEqual(st_fetch, 403)
+        self.assertIsInstance(body_fetch, dict)
+        self.assertEqual(body_fetch["type"], "OriginError")
+
+        from layered_memory.study_web import create_study_server
+
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-ground-priv-")
+        self.addCleanup(tmp.cleanup)
+        priv_app, server = create_study_server(
+            Path(tmp.name) / "priv.db",
+            host="127.0.0.1",
+            port=0,
+            require_ui_token=True,
+        )
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2.0)
+        self.addCleanup(server.shutdown)
+        priv_port = int(server.server_port)
+        st_ui, _, body_ui = self._req(priv_port, "GET", "/")
+        self.assertEqual(st_ui, 401)
+        self.assertIsInstance(body_ui, dict)
+        self.assertEqual(body_ui["type"], "Unauthorized")
+        self.assertNotIn(priv_app.operator_token, str(body_ui))
+
+    def test_ground_claim_endpoint_input_validation(self) -> None:
+        app, port = self._start_server()
+        headers = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+        cases = (
+            {"claim": ""},
+            {"claim": "   "},
+            {"claim": ["not-a-string"]},
+            {"claim": "x" * 2001},
+            {"claim": "valid claim text", "limit": True},
+            {"claim": "valid claim text", "limit": False},
+            {"claim": "valid claim text", "limit": 0},
+            {"claim": "valid claim text", "limit": 21},
+            {"claim": "valid claim text", "limit": 1.5},
+            {"claim": "valid claim text", "include_unconfirmed": "yes"},
+        )
+        for body in cases:
+            st, _, parsed = self._req(
+                port,
+                "POST",
+                "/api/study/ground-claim",
+                headers=headers,
+                body=json.dumps(body).encode("utf-8"),
+            )
+            self.assertEqual(st, 400, msg=repr(body))
+            self.assertIsInstance(parsed, dict)
+            self.assertFalse(parsed.get("ok", True))
+
+    def test_ground_claim_endpoint_read_only_verdicts_and_ui(self) -> None:
+        app, port = self._start_server()
+        headers = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        st_html, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st_html, 200)
+        assert isinstance(html, str)
+        self.assertIn("声明核验（Grounding）", html)
+        self.assertIn('id="form-ground-claim"', html)
+        self.assertIn('id="grounding-verdict-pill"', html)
+        self.assertIn("/api/study/ground-claim", html)
+        self.assertIn("esc(report.claim", html)
+        self.assertIn("esc(item.summary", html)
+        self.assertIn("esc(verdict)", html)
+
+        self._capture_and_confirm(
+            app, port,
+            summary="lunch special is pork rice",
+            source_key="ground-meal",
+            canonical_key="ground-meal",
+        )
+        self._capture_and_confirm(
+            app, port,
+            summary="feature flag is enabled",
+            source_key="ground-flag",
+            canonical_key="ground-flag",
+        )
+
+        before_tables = self._table_names(app.db_path)
+        before_hash = self._db_sha256(app.db_path)
+        sidecar = Path(str(app.study.sidecar_path))
+        before_sidecar_tables = self._table_names(sidecar) if sidecar.is_file() else set()
+
+        st_ok, _, supported = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers=headers,
+            body=json.dumps({"claim": "lunch special is pork rice", "limit": 5}).encode("utf-8"),
+        )
+        self.assertEqual(st_ok, 200)
+        assert isinstance(supported, dict)
+        result = supported["result"]
+        self.assertEqual(result["verdict"], "supported")
+        self.assertGreaterEqual(float(result["confidence"]), 0.7)
+        self.assertTrue(result["matches"])
+        self.assertEqual(result["contradictions"], [])
+        self.assertTrue(result["read_only"])
+        self.assertIn("pork rice", result["matches"][0]["summary"])
+
+        st_contra, _, contra = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers=headers,
+            body=json.dumps({"claim": "feature flag is disabled"}).encode("utf-8"),
+        )
+        self.assertEqual(st_contra, 200)
+        assert isinstance(contra, dict)
+        self.assertEqual(contra["result"]["verdict"], "contradicted")
+        self.assertTrue(contra["result"]["contradictions"])
+
+        st_miss, _, missing = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers=headers,
+            body=json.dumps({"claim": "quantum bananas orbit pluto"}).encode("utf-8"),
+        )
+        self.assertEqual(st_miss, 200)
+        assert isinstance(missing, dict)
+        self.assertEqual(missing["result"]["verdict"], "ungrounded")
+        self.assertEqual(missing["result"]["matches"], [])
+        self.assertEqual(missing["result"]["contradictions"], [])
+
+        self.assertEqual(self._table_names(app.db_path), before_tables)
+        self.assertEqual(self._db_sha256(app.db_path), before_hash)
+        if sidecar.is_file():
+            self.assertEqual(self._table_names(sidecar), before_sidecar_tables)
+        for lazy in ("memory_links", "memory_audit_log", "memory_proposals", "memory_watches"):
+            self.assertNotIn(lazy, self._table_names(app.db_path))
 
 
 if __name__ == "__main__":

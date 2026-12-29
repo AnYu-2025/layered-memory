@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警与声明溯源/主张接地等表征测试。全量 **972** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警与声明溯源/主张接地等表征测试。全量 **978** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -246,6 +246,8 @@ layered-memory --db memory.db --owner u --session s --project p provenance --id 
 ```
 
 本地控制台提供需鉴权的只读 `POST /api/grounding/verify` 与 `GET /api/grounding/provenance`。`GET /api/workbench/capabilities` 报告 `"grounding": true`，不增加工作台面板数。MCP 只读工具为 `memory_ground_claim` 与 `memory_provenance`；`--read-only` 下仍可用，客户端不能覆盖 `owner` / permissions / `now`。
+
+StudyLedger 工作台提供同样只读的 `POST /api/study/ground-claim`（`X-LM-Operator-Token` + CSRF + Origin / `Sec-Fetch-Site` 守卫），以及检索页上的「声明核验（Grounding）」卡片。桌面与 Android 独立 APK 均可粘贴笔记或勘误声明，查看 `supported` / `weakly_supported` / `contradicted` / `ungrounded` 与 L1 证据摘录。核心操作延迟可用 `PYTHONPATH=src python3 scripts/bench_core_ops.py --counts 100,500 --json` 在隔离临时库上实测。
 
 ### Android 伴侣与 APK
 
