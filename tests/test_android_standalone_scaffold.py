@@ -94,6 +94,7 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
             "prepare_backup",
             "export_snapshot",
             "record_shared_text",
+            "verify_claim",
             "runtime_status",
             "inspect_schema",
             "stop_server",
@@ -154,6 +155,22 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         self.assertTrue(shared["ok"], shared)
         recalled = runtime.search_memories("艇仔粥", 5)
         self.assertGreaterEqual(recalled["hit_count"], 1)
+        confirmed_share = runtime.confirm_memory(
+            shared["consolidate"]["memory_id"],
+            shared["consolidate"]["version"],
+        )
+        self.assertTrue(confirmed_share["ok"], confirmed_share)
+        grounded = runtime.verify_claim("shared 艇仔粥 from another app")
+        self.assertTrue(grounded["ok"], grounded)
+        self.assertIn(
+            grounded["verdict"],
+            {"supported", "weakly_supported", "contradicted", "ungrounded"},
+        )
+        self.assertEqual(grounded["verdict"], "supported")
+        contradicted = runtime.verify_claim("shared 艇仔粥 from another app is not true")
+        self.assertIn(contradicted["verdict"], {"contradicted", "weakly_supported", "ungrounded"})
+        missing = runtime.verify_claim("quantum bananas orbit pluto")
+        self.assertEqual(missing["verdict"], "ungrounded")
 
         import http.client
 
@@ -418,3 +435,33 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         self.assertIn("OPPO-Test", res["markdown"])
         with self.assertRaises(ValueError):
             runtime.run_on_device_benchmark((2500,))
+
+    def test_share_to_study_grounding_and_logcat_invariants(self) -> None:
+        pkg = APP / "src" / "main" / "java" / "com" / "layeredmemory" / "standalone"
+        activity_java = _read(pkg / "MainActivity.java")
+        layout = _read(APP / "src" / "main" / "res" / "layout" / "activity_main.xml")
+        strings = _read(APP / "src" / "main" / "res" / "values" / "strings.xml")
+        runtime = _read(RUNTIME)
+        study_ui = _read(ROOT / "src" / "layered_memory" / "study_ui.html")
+        readme = _read(STANDALONE / "README.md")
+        self.assertIn("verify_claim", runtime)
+        self.assertIn("from layered_memory.grounding import ground_claim", runtime)
+        self.assertIn("btn_verify_claim", layout)
+        self.assertIn("claim_query", layout)
+        self.assertIn("Verify Claim (Grounding)", strings)
+        self.assertIn("btn_share_to_study", layout)
+        self.assertIn("Send to StudyLedger Draft", strings)
+        self.assertIn('JSONObject.quote("share")', activity_java)
+        self.assertIn("__studyReceiveNativeInput", activity_java)
+        self.assertIn("verify_claim", activity_java)
+        self.assertIn('typeof payload === "string"', study_ui)
+        self.assertIn("manual_note", study_ui)
+        self.assertNotIn("Log.i(TAG, shared", activity_java)
+        self.assertNotIn("Log.d(TAG, shared", activity_java)
+        self.assertNotIn("Log.i(TAG, text)", activity_java)
+        self.assertNotIn("Log.i(TAG, claim", activity_java)
+        self.assertIn("verify_claim", readme)
+        self.assertIn("Send to StudyLedger Draft", readme)
+        self.assertIn(".lmb", strings)
+        gradle_text = _read(GRADLE_APP)
+        self.assertIn('add("backupProvider", "org.bouncycastle:bcprov-jdk15to18:1.87")', gradle_text)

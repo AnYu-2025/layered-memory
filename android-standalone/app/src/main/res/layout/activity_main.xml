@@ -184,6 +184,12 @@
                 android:layout_height="wrap_content"
                 android:text="@string/confirm_pin" />
 
+            <Button
+                android:id="@+id/btn_share_to_study"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/send_to_study" />
+
             <TextView
                 android:id="@+id/capture_status"
                 android:layout_width="match_parent"
@@ -221,6 +227,22 @@
                 android:layout_height="wrap_content"
                 android:text="@string/search" />
 
+            <EditText
+                android:id="@+id/claim_query"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="@string/hint_claim"
+                android:inputType="textMultiLine"
+                android:minLines="2"
+                android:textColor="@color/text"
+                android:textColorHint="@color/muted" />
+
+            <Button
+                android:id="@+id/btn_verify_claim"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/verify_claim" />
+
             <Button
                 android:id="@+id/btn_preview_decay"
                 android:layout_width="match_parent"
@@ -239,6 +261,15 @@
                 android:layout_height="wrap_content"
                 android:text="@string/export_backup"
                 android:enabled="false" />
+
+            <TextView
+                android:id="@+id/backup_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:text="@string/backup_hint"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/backup_status"

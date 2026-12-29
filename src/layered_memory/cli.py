@@ -66,6 +66,7 @@ from layered_memory.policy import (
     scan_payload,
 )
 from layered_memory.explain import explain_recall, render_explain_markdown, why_not
+from layered_memory.grounding import ground_claim, ground_claims, memory_provenance
 from layered_memory.federation import (
     federated_pack,
     federated_recall,
@@ -900,6 +901,66 @@ def cmd_why_not(ns: argparse.Namespace) -> int:
     )
     _print_explain(report, ns)
     return 0
+
+
+def _grounding_now(ns: argparse.Namespace) -> float | None:
+    sub_now = getattr(ns, "grounding_now", None)
+    if sub_now is not None:
+        return stamp(sub_now)
+    return ns.now
+
+
+def _grounding_service(ns: argparse.Namespace) -> MemoryService:
+    db_path = Path(ns.db)
+    if not db_path.is_file():
+        raise ValueError("database does not exist")
+    return MemoryService(db_path, read_only=True)
+
+
+def cmd_ground_claim(ns: argparse.Namespace) -> int:
+    claim = getattr(ns, "claim", None)
+    text = getattr(ns, "text", None)
+    if (claim in (None, "")) == (text in (None, "")):
+        raise ValueError("ground-claim requires exactly one of --claim or --text")
+    service = _grounding_service(ns)
+    access = _access(ns)
+    limit = ns.limit
+    now = _grounding_now(ns)
+    include_unconfirmed = bool(ns.include_unconfirmed)
+    if text not in (None, ""):
+        report = ground_claims(
+            service,
+            text=text,
+            access=access,
+            limit=limit,
+            now=now,
+            include_unconfirmed=include_unconfirmed,
+        )
+    else:
+        report = ground_claim(
+            service,
+            str(claim),
+            access,
+            limit=limit,
+            now=now,
+            include_unconfirmed=include_unconfirmed,
+        )
+    _print(report)
+    return 0
+
+
+def cmd_provenance(ns: argparse.Namespace) -> int:
+    memory_id = getattr(ns, "memory_id_flag", None) or getattr(ns, "memory_id", None)
+    if not memory_id:
+        raise ValueError("provenance requires --id or a memory_id argument")
+    report = memory_provenance(
+        _grounding_service(ns),
+        str(memory_id),
+        _access(ns),
+        now=_grounding_now(ns),
+    )
+    _print(report)
+    return 0 if report.get("found") else 1
 
 
 def _staging_now(ns: argparse.Namespace) -> float | None:
@@ -2276,6 +2337,44 @@ def build_parser() -> argparse.ArgumentParser:
     why_not_cmd.add_argument("--query", required=True)
     _add_explain_filters(why_not_cmd)
     why_not_cmd.set_defaults(func=cmd_why_not)
+
+    ground_claim_cmd = sub.add_parser(
+        "ground-claim",
+        help=(
+            "Ground a claim or multi-sentence text against Access-scoped L1 memories. "
+            "Read-only; never returns field values."
+        ),
+    )
+    ground_claim_cmd.add_argument("--claim", default=None, help="Single claim to ground")
+    ground_claim_cmd.add_argument("--text", default=None, help="Multi-sentence text split into claims")
+    ground_claim_cmd.add_argument("--include-unconfirmed", action="store_true")
+    ground_claim_cmd.add_argument("--limit", type=int, default=5)
+    ground_claim_cmd.add_argument("--now", dest="grounding_now", type=float, default=None)
+    ground_claim_cmd.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    ground_claim_cmd.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Accepted for operator scripts; grounding always opens the DB read-only",
+    )
+    ground_claim_cmd.set_defaults(func=cmd_ground_claim)
+
+    provenance_cmd = sub.add_parser(
+        "provenance",
+        help=(
+            "Show L1-safe provenance for one memory id. "
+            "Read-only; inaccessible ids return found=false."
+        ),
+    )
+    provenance_cmd.add_argument("memory_id", nargs="?", default=None)
+    provenance_cmd.add_argument("--id", dest="memory_id_flag", default=None)
+    provenance_cmd.add_argument("--now", dest="grounding_now", type=float, default=None)
+    provenance_cmd.add_argument("--json", action="store_true", help="Print JSON (CLI default)")
+    provenance_cmd.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Accepted for operator scripts; provenance always opens the DB read-only",
+    )
+    provenance_cmd.set_defaults(func=cmd_provenance)
 
     pack = sub.add_parser(
         "pack",

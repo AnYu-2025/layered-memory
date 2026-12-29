@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**953 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**972 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -132,9 +132,12 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 19 | `tests/test_backup_recover.py`（恢复计划绑定、双库与 WAL 变化、文件替换及中断保护） |
 | 9 | `tests/test_backup_recover_cli.py`（命令行恢复、损坏点处理、删除保护和告警脱敏） |
 | 11 | `tests/test_android_scaffold.py`（Android 伴侣脚手架：Manifest/分享入口、网络安全配置、构建脚本 `bash -n`、连接配置/离线队列、`android-apk.yml` 工作流、移动端 viewport 与 loopback/`10.0.2.2` API 冒烟） |
-| 10 | `tests/test_android_standalone_scaffold.py`（Chaquopy 独立 APK 脚手架：Gradle/`../src` 引擎接入、`mobile_runtime` Schema v4 桥、Manifest/分享入口、`build-standalone-apk` 工作流） |
+| 11 | `tests/test_android_standalone_scaffold.py`（Chaquopy 独立 APK 脚手架：Gradle/`../src` 引擎接入、`mobile_runtime` Schema v4 桥、Manifest/分享入口、`build-standalone-apk` 工作流、隔离端侧压测、Share-to-StudyLedger 与本机 `verify_claim`） |
+| 2 | `tests/test_repo_hygiene.py`（`.gitattributes` LF 规则与已跟踪 `.py`/`.java`/`.md`/`.sh`/`.yml` 源文件无 CRLF；SHA 钉扎文件保持原 CRLF 字节） |
 | 8 | `tests/test_android_backup_runtime.py`（私有暂存、跨端双库还原、失败清理、并发与快照重名保护） |
 | 6 | `tests/test_web_private_ui.py`（嵌入式页面鉴权、重复令牌、来源校验与桌面兼容） |
+| 11 | `tests/test_grounding.py`（确定性主张接地与记忆溯源：supported/weakly_supported/contradicted/ungrounded、中英文否定/数字/版本冲突、双语日期/百分比归一、中文并非/不再/禁用/停用/改用极性、CJK 近邻专名消歧、stdlib-only 导入、中英文句读批量与 grounded_ratio、跨 owner/project/session/过期/遗忘/L2 隔离、provenance 范围内/越权零泄露、可选图谱/审计表与新库零建表、CLI/Web/MCP `--read-only` 与提权拒绝） |
+| 5 | `tests/test_invariants_fuzz.py`（确定性属性/不变量 fuzz：随机多步 record/confirm/edit/forget/ticket/attest/decay 后 Schema v4 与 doctor `ok`、跨 principal/scope 的 search/ground_claim/provenance 隔离、30/45/60/75/90 衰减单调与永久钉扎、票据/证据重放拒绝、grounding 只读零建表） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -142,7 +145,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 
 **新增：** 包布局与 venv、设计/审查/索引文档、权限表、CLI（一次性命令 + `session` REPL）、JSONL import/export、表征测试、覆盖率报告、验收草稿、示例脚本、CI。
 
-**CLI 命令一览：** `version` `doctor` `snapshot`（`create` / `verify` / `restore` / `diff`） `record` `search` `link` `unlink` `neighbors` `graph-recall` `pack` `federated-recall` `federated-pack` `consolidate`（`plan` / `apply`） `ingest` `export-md` `timeline` `digest` `policy`（`check` / `scan`） `handoff`（`export` / `verify` / `import`） `explain-recall` `why-not` `propose` `proposals` `review-proposal` `watch-add` `watch-list` `watch-remove` `watch-check` `confirm` `permanent-read` `forget` `decay` `catalog` `open-details` `read-fields` `attest` `adopt` `erase-point` `classify` `append` `audit`（`list` / `verify` / `export`） `session` `correct-detail` `correct-summary` `import` `export`。
+**CLI 命令一览：** `version` `doctor` `snapshot`（`create` / `verify` / `restore` / `diff`） `record` `search` `link` `unlink` `neighbors` `graph-recall` `pack` `federated-recall` `federated-pack` `consolidate`（`plan` / `apply`） `ingest` `export-md` `timeline` `digest` `policy`（`check` / `scan`） `handoff`（`export` / `verify` / `import`） `explain-recall` `why-not` `ground-claim` `provenance` `propose` `proposals` `review-proposal` `watch-add` `watch-list` `watch-remove` `watch-check` `confirm` `permanent-read` `forget` `decay` `catalog` `open-details` `read-fields` `attest` `adopt` `erase-point` `classify` `append` `audit`（`list` / `verify` / `export`） `session` `correct-detail` `correct-summary` `import` `export`。
 
 `layered-memory version` 与父级 `-V` / `--package-version` 打印 `layered-memory <__version__>`（与 `pyproject.toml` `[project].version` 钉扎一致），退出 0，**不需要** `--db`/`--owner`/`--session`。只带其中一部分合法父级旗标（例如 `--db x.db version`，或 `--now -1` / `--now -0.5` / `--now -.5 version`）同样打印版本。`version --help` / `-h` 优先显示用法、不打印版本字符串。未知父级旗标（`--bogus version`）、`--package-version=值`、缺值的 `--db --owner version`、写在其他子命令后面的 `-V`/`--package-version`，以及 `version` 后的多余参数（`version --oops`、`version extra`、`-V extra`），不会短接，交给 argparse（通常退出 2）。`--now -1x` / 分开写的 `--now -1e5` 按 argparse 负数规则视为选项，不短接；附加形式 `--now=-1e5` 因 `float()` 可解析仍可短接。不要增加父级 `--version`（会与各子命令的记忆 version 冲突）。父级 `--help` 仍把 `--db`/`--owner`/`--session` 标成 required（argparse 展示限制）；实际 `version`/-V 会短接绕过。`audit` 的 SQLite `file:` URI 会百分号编码路径，文件名含 `?` / `#` 仍可只读打开。`scripts/check_packaging.sh` 在 `rm -rf` 前检查 `WHEEL_DIR`/`VENV_DIR`（必须在 `$TMPDIR`/`/tmp` 下且 basename 为 `lm-wheel` 或 `lm-wheel-*`），并用已安装 `__version__` 钉扎 wheel 文件名。
 
@@ -214,7 +217,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **953 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **972 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

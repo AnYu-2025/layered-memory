@@ -16,7 +16,10 @@
     <string name="search">Search memories</string>
     <string name="preview_decay">Preview decay</string>
     <string name="run_doctor">Run doctor</string>
-    <string name="export_backup">Export encrypted backup</string>
+    <string name="verify_claim">Verify Claim (Grounding)</string>
+    <string name="send_to_study">Send to StudyLedger Draft</string>
+    <string name="export_backup">Export encrypted backup (.lmb)</string>
+    <string name="backup_hint">Saves a desktop-compatible encrypted .lmb file. The password cannot be recovered.</string>
     <string name="backup_warning">Includes all users and any linked study records. Keep the password safe. It cannot be recovered.</string>
     <string name="backup_password">Backup password</string>
     <string name="backup_repeat">Repeat password</string>
@@ -26,7 +29,8 @@
     <string name="backup_preparing">Checking databases and encrypting… Keep this screen open.</string>
     <string name="backup_choose">Choose where to save the encrypted .lmb file.</string>
     <string name="backup_writing">Saving and checking the encrypted file…</string>
-    <string name="backup_success">Encrypted backup saved and checked. You can verify and restore it on desktop.</string>
+    <string name="backup_success">Encrypted .lmb backup saved and checked. You can verify and restore it on desktop.</string>
+    <string name="backup_preparing_sized">Checking databases and encrypting the .lmb backup… Keep this screen open.</string>
     <string name="backup_cancelled">Backup cancelled.</string>
     <string name="backup_expired">Export interrupted. Start a new backup.</string>
     <string name="backup_prepare_failed">Could not prepare the encrypted backup. Run doctor and check free space and memory.</string>
@@ -37,4 +41,5 @@
     <string name="hint_answer">Answer / memory text</string>
     <string name="hint_source">source_key (optional)</string>
     <string name="hint_search">Search query</string>
+    <string name="hint_claim">Claim to verify against local memories</string>
 </resources>

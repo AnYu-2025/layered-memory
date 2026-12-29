@@ -128,7 +128,7 @@ final class BackupExport {
                 second.setError(host.getString(R.string.backup_mismatch));
             } else {
                 dialog.dismiss();
-                setBusy(true, R.string.backup_preparing);
+                setBusy(true, R.string.backup_preparing_sized);
                 WORKER.execute(() -> encrypt(password));
             }
         });

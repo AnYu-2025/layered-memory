@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回与确定性记忆监视告警等表征测试。全量 **953** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警与声明溯源/主张接地等表征测试。全量 **972** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -66,7 +66,7 @@ layered-memory --db memory.db --owner u --session s --project p decay --only-pro
 layered-memory --db memory.db --owner u --session s --project p session
 ```
 
-CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`federated-recall`、`federated-pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`timeline`、`digest`、`policy`（含 `check` / `scan`）、`handoff`（含 `export` / `verify` / `import`）、`explain-recall`、`why-not`、`propose`、`proposals`、`review-proposal`、`watch-add`、`watch-list`、`watch-remove`、`watch-check`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+CLI 子命令：`version`、`doctor`、`snapshot`（含 `create` / `verify` / `restore` / `diff`）、`record`、`search`、`link`、`unlink`、`neighbors`、`graph-recall`、`pack`、`federated-recall`、`federated-pack`、`consolidate`（含 `plan` / `apply`）、`ingest`、`export-md`、`timeline`、`digest`、`policy`（含 `check` / `scan`）、`handoff`（含 `export` / `verify` / `import`）、`explain-recall`、`why-not`、`ground-claim`、`provenance`、`propose`、`proposals`、`review-proposal`、`watch-add`、`watch-list`、`watch-remove`、`watch-check`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`（含 `list` / `verify` / `export`）、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
 
 `--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
 
@@ -235,11 +235,23 @@ layered-memory --db memory.db --owner u --session s --project p watch-check --js
 
 本地控制台提供需鉴权的 `GET /api/watches`、`POST /api/watches`、`POST /api/watches/remove`、`DELETE /api/watches` 与只读 `GET /api/watches/evaluate`。`--read-only` 拒绝添加与删除（403）。MCP 工具为只读 `memory_list_watches` / `memory_evaluate_watches`，以及写工具 `memory_add_watch` / `memory_remove_watch`。客户端不能覆盖 `owner` / permissions / `now`。`doctor` 在表不存在时报告 enabled/total=0 且不建表。
 
+### 确定性记忆溯源与主张接地
+
+`src/layered_memory/grounding.py` 对当前 `Access` 可见的活跃 L1 记忆做只读主张核对与单条溯源：不写库，也不创建 `memory_links` 或 `memory_audit_log`。`ground-claim` 可用 `--claim` 或把 `--text` 按中英文句读切开；判定为 `supported` / `weakly_supported` / `contradicted` / `ungrounded`，并返回匹配词、缺失词、结构化原因码与 L1 引用。否定极性（`not`/`never`/`disabled`/`不是`/`禁止` 等）以及共享主题上的数字/版本/端口/日期冲突会记为 `contradicted`。`provenance` 对范围内记忆返回 L1 摘要、确认状态、时间戳、证据计数与类型、已有图谱边与审计计数；缺失、遗忘、过期或越权 id 只返回 `found: false`。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p ground-claim \
+  --claim '午饭选猪脚饭' --json
+layered-memory --db memory.db --owner u --session s --project p provenance --id <memory-id> --json
+```
+
+本地控制台提供需鉴权的只读 `POST /api/grounding/verify` 与 `GET /api/grounding/provenance`。`GET /api/workbench/capabilities` 报告 `"grounding": true`，不增加工作台面板数。MCP 只读工具为 `memory_ground_claim` 与 `memory_provenance`；`--read-only` 下仍可用，客户端不能覆盖 `owner` / permissions / `now`。
+
 ### Android 伴侣与 APK
 
 可选 `android/` 目录提供无 Gradle 的调试 APK（`com.layeredmemory.app`，minSdk 24 / targetSdk 33）。`bash android/build_apk.sh` 使用本机 Android SDK 33 的 `aapt2` / `javac` / `d8` / `zipalign` / `apksigner` 生成 `android/out/layered-memory-debug.apk`。应用包含工作台 WebView、原生快速记录/检索、离线 SQLite 队列（pending/synced 计数、Inspect pending、Clear synced、Retry failed）与 **Sync to Server**，以及 `ACTION_SEND` 文本分享入口。连接配置会持久化服务器 URL 与操作者令牌，并可一键切换 `127.0.0.1`（ADB reverse / Termux）、`10.0.2.2`（模拟器）与自定义 LAN IP。`.github/workflows/android-apk.yml` 可在 GitHub Actions 下载最新调试 APK。详见 [`android/README.md`](android/README.md)。
 
-可选 `android-standalone/` 目录提供 Gradle + Chaquopy 独立离线 APK（`com.layeredmemory.standalone`，minSdk 24 / targetSdk 34，ABI `arm64-v8a` + `x86_64`）。它把仓库 `src/layered_memory/` 真引擎打进 APK，在手机内部存储创建 Schema v4 数据库，并在本机 loopback 启动 `layered-memory-web`，无需电脑或 `adb reverse`。详见 [`android-standalone/README.md`](android-standalone/README.md)。
+可选 `android-standalone/` 目录提供 Gradle + Chaquopy 独立离线 APK（`com.layeredmemory.standalone`，minSdk 24 / targetSdk 34，ABI `arm64-v8a` + `x86_64`）。它把仓库 `src/layered_memory/` 真引擎打进 APK，在手机内部存储创建 Schema v4 数据库，并在本机 loopback 启动 `layered-memory-web`，无需电脑或 `adb reverse`。`ACTION_SEND` 仍写入 Capture，也可一键送入 StudyLedger 草稿；**Verify Claim (Grounding)** 在本机只读核对主张。详见 [`android-standalone/README.md`](android-standalone/README.md)。
 
 在独立版的 **Recall & Decay → Export encrypted backup** 中输入并确认口令，再用系统文件选择器保存 `.lmb`。备份覆盖所有用户，含已配对的 StudyLedger 学习记录。应用会回读文件，确认保存完整。请单独保管口令，丢失后无法重置。桌面端在仓库根目录运行以下命令，用实际文件名替换 `phone.lmb`，恢复目录须尚不存在。
 

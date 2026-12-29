@@ -27,6 +27,7 @@ for f in src/layered_memory/__init__.py src/layered_memory/__main__.py \
          src/layered_memory/policy.py src/layered_memory/handoff.py \
          src/layered_memory/explain.py src/layered_memory/staging.py \
          src/layered_memory/federation.py src/layered_memory/watch.py \
+         src/layered_memory/grounding.py \
          examples/api_optin_042.py; do
   if ! grep -Fq 'SPDX-License-Identifier: MIT' "$f"; then
     echo "error: missing SPDX in $f" >&2
