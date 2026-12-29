@@ -15,7 +15,6 @@ SERVICE_SHA="${EXPECTED_SERVICE_SHA:-$SERVICE_SHA}"
 
 if [[ ! -x .venv/bin/python ]]; then
   python3 -m venv .venv
-  .venv/bin/pip install -U pip setuptools wheel
   .venv/bin/pip install -e ".[backup]"
 fi
 
@@ -48,7 +47,11 @@ if [[ "${VERIFY_SERVICE_SHA:-}" == "1" ]]; then
 fi
 
 echo "== unittest =="
-.venv/bin/python -m unittest discover -s tests -v
+if [[ "${LM_TEST_JOBS:-}" == "1" ]]; then
+  .venv/bin/python -m unittest discover -s tests -v
+else
+  .venv/bin/python "$SCRIPT_DIR/run_tests_parallel.py"
+fi
 
 echo "== py_compile =="
 .venv/bin/python -m py_compile src/layered_memory/*.py tests/*.py
