@@ -351,6 +351,8 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
 
     def test_android_studyledger_ocr_scaffold_invariants(self) -> None:
         gradle_text = _read(GRADLE_APP)
+        props_text = _read(STANDALONE / "gradle.properties")
+        self.assertIn("android.useAndroidX=true", props_text)
         self.assertIn("com.google.mlkit:text-recognition-chinese:16.0.1", gradle_text)
         self.assertIn("androidx.core:core:1.13.1", gradle_text)
         # backupProvider must remain strictly BouncyCastle for :app:checkBackupInterop.
