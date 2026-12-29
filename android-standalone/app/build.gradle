@@ -14,6 +14,8 @@ configurations.implementation.extendsFrom(backupProvider)
 dependencies {
     // Lightweight Argon2id and streaming AES-GCM, without registering a provider.
     add("backupProvider", "org.bouncycastle:bcprov-jdk15to18:1.87")
+    // Align Kotlin stdlib / jdk7 / jdk8 brought in by ML Kit and AndroidX to avoid duplicate classes.
+    implementation platform("org.jetbrains.kotlin:kotlin-bom:1.8.22")
     // Bundled offline Chinese + Latin OCR for board/PPT photo capture (zero network required).
     implementation "com.google.mlkit:text-recognition-chinese:16.0.1"
     // Deterministic FileProvider support for private camera OCR capture cache.
