@@ -97,11 +97,23 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android-standalone/**/*.gradle*', 'android-standalone/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Ensure Android SDK packages
         run: |
@@ -137,22 +149,19 @@ jobs:
           fi
           python3.12 --version || python3 --version
 
-      - name: Check Android export and desktop recovery
-        run: |
-          python3.12 -m pip install "cryptography>=44.0.1"
-          cd android-standalone
-          bash gradlew :app:checkBackupInterop --no-daemon
-
-      - name: Build standalone debug APK
+      - name: Check backup interop and build standalone debug APK
         run: |
           set -euo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           export ANDROID_HOME="$SDK"
           export ANDROID_SDK_ROOT="$SDK"
+          python3.12 -m pip install "cryptography>=44.0.1"
           chmod +x android-standalone/gradlew || true
           printf 'sdk.dir=%s\n' "$SDK" > android-standalone/local.properties
-          (cd android-standalone && ./gradlew assembleDebug --no-daemon)
-          bash android-standalone/build_apk.sh
+          (cd android-standalone && ./gradlew :app:checkBackupInterop assembleDebug --no-daemon)
+          test -f android-standalone/app/build/outputs/apk/debug/app-debug.apk
+          mkdir -p android-standalone/out
+          cp android-standalone/app/build/outputs/apk/debug/app-debug.apk android-standalone/out/layered-memory-standalone-debug.apk
 
       - name: Verify standalone APK signature
         run: |

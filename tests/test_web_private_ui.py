@@ -30,7 +30,7 @@ class PrivateWorkbenchTests(unittest.TestCase):
             app, server = create_server(db_path, require_ui_token=require_ui_token)
         self.port = server.server_port
         self.token = app.operator_token
-        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2.0)

@@ -108,6 +108,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "src" / "layered_memory" / "cli.py",
         root / "examples" / "api_optin_042.py",
         root / "scripts" / "verify_all.py",
+        root / "scripts" / "run_tests_parallel.py",
     ]
     for opt_name in (
         "web.py",
@@ -271,15 +272,39 @@ def _annotate_test_failures(stderr: str) -> None:
         print(f"::error{location}::{kind} {identifier}", flush=True)
 
 
-def check_unit_tests(root: Path = ROOT) -> None:
+def _resolve_test_jobs(explicit: int = 0) -> int:
+    """Resolve unittest worker count from ``--jobs`` or ``LM_TEST_JOBS`` (auto <= 4)."""
+    if explicit < 0:
+        raise ValueError(f"--jobs must be >= 0 (got {explicit})")
+    if explicit > 0:
+        return explicit
+    raw_env = os.environ.get("LM_TEST_JOBS", "").strip()
+    if raw_env:
+        try:
+            parsed = int(raw_env)
+        except ValueError as exc:
+            raise ValueError(f"LM_TEST_JOBS must be a positive integer (got {raw_env!r})") from exc
+        if parsed < 1:
+            raise ValueError(f"LM_TEST_JOBS must be >= 1 (got {parsed})")
+        return parsed
+    return max(1, min(os.cpu_count() or 1, 4))
+
+
+def check_unit_tests(root: Path = ROOT, *, jobs: int = 0) -> None:
     print("== [7/9] unit test suite ==")
     env = os.environ.copy()
     src_dir = str(root / "src")
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
     env["PYTHONUTF8"] = "1"
+    worker_count = _resolve_test_jobs(jobs)
+    parallel_runner = root / "scripts" / "run_tests_parallel.py"
+    if worker_count > 1 and parallel_runner.is_file():
+        cmd = [sys.executable, str(parallel_runner), "--jobs", str(worker_count)]
+    else:
+        cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"]
     proc = subprocess.run(
-        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
+        cmd,
         cwd=str(root),
         env=env,
         capture_output=True,
@@ -640,6 +665,7 @@ def check_packaging(
                 "upstream/layered_memory.py",
                 ".github/workflows/ci.yml",
                 "scripts/baseline_hashes.sh",
+                "scripts/run_tests_parallel.py",
                 "scripts/verify_all.py",
                 "docs/OPERATIONS.md",
                 "examples/api_optin_042.py",
@@ -749,6 +775,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-service-sha", action="store_true", help="Allow unpinned service.py SHA (still checks upstream).")
     parser.add_argument("--require-types", action="store_true", help="Fail if mypy is not installed.")
     parser.add_argument("--packaging", action="store_true", help="Also build wheel/sdist and verify isolated install.")
+    parser.add_argument("--jobs", type=int, default=0, help="Parallel unittest workers (0 = auto <= 4, 1 = serial).")
     args = parser.parse_args(argv)
 
     check_baseline_hashes(ROOT, verify_service_sha=not args.no_service_sha)
@@ -757,7 +784,7 @@ def main(argv: list[str] | None = None) -> int:
     check_doc_counts(ROOT)
     check_secret_hygiene(ROOT)
     check_py_compile(ROOT)
-    check_unit_tests(ROOT)
+    check_unit_tests(ROOT, jobs=args.jobs)
     check_types(ROOT, require=args.require_types)
     check_examples(ROOT)
     if args.packaging:

@@ -43,7 +43,7 @@ class StudyWebServerTest(unittest.TestCase):
             app.seed_demo()
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_study_handler(app))
         port = int(server.server_address[1])
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         # LIFO order: shutdown -> join -> server_close
         self.addCleanup(server.server_close)
@@ -654,7 +654,7 @@ class StudyWebServerTest(unittest.TestCase):
         )
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_study_handler(app))
         port = int(server.server_address[1])
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2.0)
@@ -881,7 +881,7 @@ class StudyWebServerTest(unittest.TestCase):
             require_ui_token=True,
             deployment_mode="android_standalone_offline",
         )
-        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2.0)
@@ -927,6 +927,7 @@ class StudyWebServerTest(unittest.TestCase):
             "/api/study/eval/benchmark",
             headers=h,
             body=json.dumps({"counts": [10], "compare_wal": True, "device_meta": {"model": "TestHandset"}}).encode("utf-8"),
+            timeout=30.0,
         )
         self.assertEqual(st, 200)
         assert isinstance(data, dict)
@@ -1047,7 +1048,7 @@ class StudyWebServerTest(unittest.TestCase):
             port=0,
             require_ui_token=True,
         )
-        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2.0)

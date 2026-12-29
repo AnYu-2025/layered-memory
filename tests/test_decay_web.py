@@ -120,7 +120,7 @@ class DecayWebTests(unittest.TestCase):
         for app, path, handler in [(self.web, "/api", make_handler),
                                    (self.study, "/api/study", make_study_handler)]:
             with self.subTest(path=path), ThreadingHTTPServer(("127.0.0.1", 0), handler(app)) as server:
-                thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+                thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
                 thread.start()
 
                 def post(endpoint, payload, expected=200):

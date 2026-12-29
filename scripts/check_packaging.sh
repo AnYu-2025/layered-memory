@@ -65,7 +65,11 @@ rm -rf "$WHEEL_DIR" "$VENV_DIR"
 mkdir -p "$WHEEL_DIR"
 
 echo "== wheel ($WHEEL_DIR) =="
-"$PY" -m pip wheel "$ROOT" -w "$WHEEL_DIR" --no-deps -q
+WHEEL_FLAGS=(--no-deps -q)
+if "$PY" -c "import setuptools, wheel" >/dev/null 2>&1; then
+  WHEEL_FLAGS+=(--no-build-isolation)
+fi
+"$PY" -m pip wheel "$ROOT" -w "$WHEEL_DIR" "${WHEEL_FLAGS[@]}"
 
 WHEEL="$(find "$WHEEL_DIR" -maxdepth 1 -name 'layered_memory-*.whl' | head -n 1)"
 if [[ -z "$WHEEL" ]]; then
@@ -173,8 +177,14 @@ echo "== sdist includes key docs =="
 SDIST_DIR="$WHEEL_DIR/sdist-tree"
 rm -rf "$SDIST_DIR"
 mkdir -p "$SDIST_DIR"
-"$PY" -m pip install -q build
-"$PY" -m build --sdist -o "$WHEEL_DIR" -q
+if ! "$PY" -c "import build" >/dev/null 2>&1; then
+  "$PY" -m pip install -q build
+fi
+BUILD_FLAGS=(--sdist -o "$WHEEL_DIR")
+if "$PY" -c "import setuptools, wheel" >/dev/null 2>&1; then
+  BUILD_FLAGS+=(--no-isolation)
+fi
+"$PY" -m build "${BUILD_FLAGS[@]}" -q
 SDIST="$(find "$WHEEL_DIR" -maxdepth 1 -name 'layered_memory-*.tar.gz' | head -n 1)"
 if [[ -z "$SDIST" ]]; then
   echo "error: no sdist built under $WHEEL_DIR" >&2
