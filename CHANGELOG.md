@@ -4,6 +4,12 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- CI and test suite acceleration (zero new dependencies, zero skipped tests):
+  - Added stdlib-only LPT parallel runner `scripts/run_tests_parallel.py` (Windows `spawn`-safe, auto workers `<= 4` via `--jobs` / `LM_TEST_JOBS`) and wired it into `scripts/verify_all.py` and `scripts/ci.sh` (with `--jobs 1` serial fallback).
+  - Lowered `HTTPServer.serve_forever` shutdown poll interval from default `0.5s` / `0.05s` to `0.01s` across 23 test files to eliminate idle teardown latency.
+  - Enabled pip caching in `.github/workflows/ci.yml` and `.github/workflows/android-apk.yml`, added Gradle cache in `android-apk.yml`, combined `:app:checkBackupInterop` + `assembleDebug` into a single Gradle invocation (eliminating 2 redundant cold-JVM builds), skipped redundant `pip -U` and `apt-get` calls when already installed, and passed `--no-build-isolation` / `--no-isolation` in `scripts/check_packaging.sh` when setuptools/wheel are present.
+  - Added 2 regression tests in `tests/test_verify_all.py`, bringing the suite to **990 tests**. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged.
+
 - Direction 2 experiment templates, Plan B quota/hygiene validator, and OPPO real-device benchmark harness:
   - Added `examples/study_corpus_template.json` and `examples/study_pilot_template.json` (strictly `template_unfilled` placeholders with `p_value: null` and zero fabricated numbers).
   - Added `check_plan_b_quotas`, `format_quota_markdown`, `format_benchmark_markdown`, and CLI `--check-quotas` to `src/layered_memory/study_eval.py` (enforcing Plan B Section 6.2 quotas, placeholder detection, and PII/secret scanning without echoing raw sensitive text).
