@@ -71,6 +71,7 @@ _HEAVY_RANK = {name: idx for idx, name in enumerate(_HEAVY_MODULES)}
 _SERIAL_ISOLATED_MODULES = frozenset({
     "test_concurrency_and_scale",
     "test_concurrent_decay",
+    "test_invariants",
     "test_invariants_fuzz",
     "test_stress_concurrency",
     "test_stress_seeded",

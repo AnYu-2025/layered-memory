@@ -141,6 +141,14 @@ ciphertext, a proposed name and file size. A successful readback establishes
 that the selected provider returned identical bytes at that time. Verify the
 archive again on the destination computer before relying on it.
 
+Native offline sync uses the Storage Access Framework only. Export opens
+`ACTION_CREATE_DOCUMENT`; import opens `ACTION_OPEN_DOCUMENT`. The host reads
+at most 1 MiB with a streaming decoder, rejects invalid UTF-8, NUL bytes, and
+tampered SHA-256 bundles, and never writes bundle contents or operator tokens
+to Logcat. Apply requires an on-screen preview plus an explicit confirmation
+dialog. Confirmed or permanent local memories are never overwritten. The flow
+adds no broad storage permission and stays on-device.
+
 The embedded HTTP server enables `require_ui_token=True`. The host supplies
 a per-server `X-LM-Operator-Token` header when opening the loopback WebView.
 HTML pages embed this token, so all four page aliases check it before rendering.

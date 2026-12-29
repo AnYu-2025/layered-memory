@@ -4,6 +4,21 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Parallel test runner isolation for SQLite concurrent writers:
+  - Added `test_invariants` to `_SERIAL_ISOLATED_MODULES` in `scripts/run_tests_parallel.py` so `ConstraintAndConcurrencyTests` no longer contend with other worker processes on Windows CPU/NTFS locks.
+  - Relaxed only the wall-clock ceilings in `tests/test_concurrency_and_scale.py` (`join` timeout and elapsed limit are platform-aware) and joined every worker before asserting none are alive, so a Windows timeout cannot leak an open `stress.db` handle. Correctness, integrity, schema, and lock-error assertions are unchanged.
+
+- Sync bundle round-trip integrity for integral floating-point timestamps:
+  - Native Android export now writes `mobile_runtime.export_sync_bundle_json()` unchanged. The previous `org.json.JSONObject` reserialize rewrote values such as `1798565094.0` to `1798565094` and made a freshly exported file fail SHA-256 verification.
+  - StudyLedger `POST /api/study/sync/export` still returns the bundle object for existing callers and also returns `bundle_json` from `dump_sync_bundle`. The web panel downloads and reimports that exact text, sending the JSON string to preview/apply so the browser does not rewrite numbers. Tamper detection stays strict; checksums are never recomputed to paper over a rewrite.
+  - `dump_sync_bundle` falls back to compact JSON when pretty-printed output would exceed the 1 MiB import limit, so every valid exported bundle can be reimported.
+  - Added 3 regression tests, bringing the suite to 1004. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged.
+
+- Native Android offline sync UI and StudyLedger sync-panel hardening:
+  - Added standalone **Recall & Decay** actions that export a sync bundle with `ACTION_CREATE_DOCUMENT` and open one with `ACTION_OPEN_DOCUMENT`. Import uses a bounded 1 MiB streaming UTF-8 reader, shows a read-only new/identical/conflict preview, defaults the conflict policy to `skip`, and applies only after explicit confirmation. Document I/O stays off the main thread. Cancellation, Activity recreation, invalid UTF-8, oversized files, and tampered bundles fail closed. The app adds no storage permissions or network access, never logs bundle contents or operator tokens, and never overwrites confirmed/permanent local memories. Existing `ACTION_SEND` Share-to-StudyLedger behavior is unchanged.
+  - Hardened the StudyLedger web sync panel: the displayed preview is invalidated when import content or course changes or a new file is loaded; switching courses clears sync state; file size is checked before the whole file is read; export/preview/apply ignore a second click while a request is running. Desktop export/preview/apply endpoints are unchanged.
+  - Added 5 regression tests, bringing the suite to 1001. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged. `backupProvider` remains `org.bouncycastle:bcprov-jdk15to18:1.87`.
+
 - StudyLedger Sync Bundle web API, UI panel, and Android apply wrapper:
   - Added token-protected `POST /api/study/sync/export`, `POST /api/study/sync/preview`, and `POST /api/study/sync/apply` in `study_web.py`, guarded by the same `X-LM-Operator-Token` + CSRF + Origin / `Sec-Fetch-Site` checks as other StudyLedger POST endpoints. Export accepts an optional integer `limit` in `[1, 500]` (booleans rejected) and optional `since`, then calls read-only `export_sync_bundle(...)`. Preview accepts a bounded `{bundle}` payload, rejects tampered SHA-256 with HTTP 400, and returns `{counts: {new, identical, conflict}, items}` without mutating the database or creating lazy tables. Apply validates `conflict_policy` (`skip` / `keep_local` / `record_as_point`) and never overwrites confirmed/permanent local memories.
   - Added a compact **手机↔电脑离线同步包（Sync Bundle）** panel on the StudyLedger ledger view: one-click `.json` export, file picker / JSON paste, read-only preview pills, conflict-policy selector, and idempotent import. Every rendered field goes through `esc(...)`.

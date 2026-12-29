@@ -1327,6 +1327,15 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIn("esc(shaPrefix)", html)
         self.assertIn("esc(counts.new)", html)
         self.assertIn("esc(row.summary", html)
+        self.assertIn("invalidateSyncPreview", html)
+        self.assertIn("clearSyncState", html)
+        self.assertIn("SYNC_BUNDLE_MAX_BYTES", html)
+        self.assertIn("setSyncBusy", html)
+        self.assertIn("readAsArrayBuffer", html)
+        self.assertIn("fatal: true", html)
+        self.assertIn("bundle_json", html)
+        self.assertIn("readSyncImportRaw", html)
+        self.assertIn('{ bundle: raw }', html)
 
         self._capture_and_confirm(
             app, port,
@@ -1436,6 +1445,73 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIsNotNone(hit_again)
         assert hit_again is not None
         self.assertEqual(hit_again.summary, "desktop lunch is wonton noodles")
+
+    def test_sync_bundle_ui_clears_preview_on_course_or_content_change(self) -> None:
+        html = (Path(__file__).resolve().parents[1] / "src" / "layered_memory" / "study_ui.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("function invalidateSyncPreview()", html)
+        self.assertIn("function clearSyncState()", html)
+        self.assertIn("clearSyncState();", html)
+        self.assertIn("StudyStore.syncPreviewFingerprint !== syncImportFingerprint", html)
+        self.assertIn("f.size > SYNC_BUNDLE_MAX_BYTES", html)
+        self.assertIn("if (StudyStore.syncBusy) return;", html)
+        switch_idx = html.index("function switchCourse(nextCourse)")
+        switch_body = html[switch_idx:switch_idx + 1800]
+        self.assertIn("clearSyncState();", switch_body)
+        self.assertIn("invalidateSyncPreview();", html)
+
+    def test_sync_bundle_transport_preserves_integral_and_fractional_timestamps(self) -> None:
+        from layered_memory.sync_bundle import dump_sync_bundle, verify_sync_bundle
+
+        def js_rewrite(text: str) -> str:
+            def convert(value: object) -> object:
+                if isinstance(value, float) and value.is_integer():
+                    return int(value)
+                if isinstance(value, dict):
+                    return {str(key): convert(item) for key, item in value.items()}
+                if isinstance(value, list):
+                    return [convert(item) for item in value]
+                return value
+
+            return json.dumps(convert(json.loads(text)), ensure_ascii=False)
+
+        for label, now in (("integral", 1798565094.0), ("fractional", 1798565094.25)):
+            app, port = self._start_server()
+            app.current_now = now
+            self._capture_and_confirm(
+                app, port,
+                summary=f"{label} timestamp lunch",
+                source_key=f"sync-ts-{label}",
+                canonical_key=f"sync-ts-{label}",
+            )
+            st_export, exported = self._post_json(port, "/api/study/sync/export", app, {})
+            self.assertEqual(st_export, 200, exported)
+            assert isinstance(exported, dict)
+            bundle_json = exported["bundle_json"]
+            self.assertIsInstance(bundle_json, str)
+            self.assertEqual(bundle_json, dump_sync_bundle(exported["result"]))
+            self.assertTrue(verify_sync_bundle(bundle_json)["valid"])
+            started = json.loads(bundle_json)["items"][0]["started"]
+            self.assertEqual(started, now)
+            if label == "integral":
+                self.assertIn("1798565094.0", bundle_json)
+                rewritten = js_rewrite(bundle_json)
+                st_bad, bad = self._post_json(
+                    port, "/api/study/sync/preview", app, {"bundle": rewritten}
+                )
+                self.assertEqual(st_bad, 400, bad)
+            st_preview, preview = self._post_json(
+                port, "/api/study/sync/preview", app, {"bundle": bundle_json}
+            )
+            self.assertEqual(st_preview, 200, preview)
+            assert isinstance(preview, dict)
+            self.assertEqual(preview["result"]["counts"]["identical"], 1)
+            # Existing object callers remain accepted when Python preserved floats.
+            st_obj, preview_obj = self._post_json(
+                port, "/api/study/sync/preview", app, {"bundle": json.loads(bundle_json)}
+            )
+            self.assertEqual(st_obj, 200, preview_obj)
 
 
 if __name__ == "__main__":

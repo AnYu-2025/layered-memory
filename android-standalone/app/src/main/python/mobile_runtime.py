@@ -28,6 +28,7 @@ from layered_memory.grounding import ground_claim
 from layered_memory.snapshots import create_snapshot, verify_snapshot
 from layered_memory.sync_bundle import (
     apply_sync_import as apply_sync_import_payload,
+    dump_sync_bundle,
     export_sync_bundle as export_sync_bundle_payload,
     preview_sync_import as preview_sync_import_payload,
 )
@@ -533,6 +534,26 @@ def export_sync_bundle(
     )
     payload["ok"] = True
     return payload
+
+
+def export_sync_bundle_json(
+    since: float | None = None,
+    limit: int = 500,
+) -> str:
+    """Return the exact dump_sync_bundle text for Storage Access Framework export.
+
+    The Java host must write this string unchanged. Reserializing through
+    ``org.json.JSONObject`` rewrites integral floats such as ``1798565094.0``
+    and breaks the items SHA-256. Never logs bundle contents.
+    """
+    service = _require_service()
+    payload = export_sync_bundle_payload(
+        service,
+        _access(),
+        since=since,
+        limit=int(limit),
+    )
+    return dump_sync_bundle(payload)
 
 
 def preview_sync_import(bundle: Any) -> dict[str, Any]:

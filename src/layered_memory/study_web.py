@@ -43,6 +43,7 @@ from layered_memory.sync_bundle import (
     MAX_BUNDLE_BYTES,
     MAX_LIMIT as SYNC_MAX_LIMIT,
     apply_sync_import,
+    dump_sync_bundle,
     export_sync_bundle,
     preview_sync_import,
     verify_sync_bundle,
@@ -760,9 +761,11 @@ class StudyWebApp:
                         "exported sync bundle failed verification: "
                         + "; ".join(str(e) for e in (verified.get("errors") or []))
                     )
+                bundle_json = dump_sync_bundle(bundle)
                 return {
                     "ok": True,
                     "result": bundle,
+                    "bundle_json": bundle_json,
                     "item_count": len(bundle.get("items") or []),
                     "sha256": bundle.get("sha256"),
                     "read_only": True,

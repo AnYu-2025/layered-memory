@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**996 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**1004 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -66,7 +66,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 5 | `tests/test_verify_all.py`（跨平台校验脚本、并行测试运行器、目录防护、仓库门禁与 CI 失败定位） |
 | 20 | `tests/test_web_console.py`（可选本地 React Web 验收控制台：DNS rebinding `Host` 拦截、`Origin`/重复 `Sec-Fetch-Site`、`GET /api/state` 鉴权/拒 `NaN`/`Inf` 与只读无副作用、`POST /api/clock` 拒 `NaN`/`Inf`/布尔值、非 ASCII 令牌、`Content-Length` 非法/负数/413 上限、错误参数类型 400、请求体读取超时 408、`--allowed-host` 规则、IPv6 监听与 URL 格式化、5s 票据与 6 大剧本） |
 | 24 | `tests/test_study_ledger.py`（StudyLedger 学迹模块：Schema v4 零侵入旁路库、课程作用域隔离、双栏纠错保留 `observed`/部分失败保日志、幂等去重采集、勘误证据覆盖、教学护栏防剧透/阈值校验与检验后钉永久、5s 票据反思字段、`forget --erase-text` 全旁路表物理擦除、主库遗忘状态同步、个性化设置持久化/严格校验/重置、反思 fail-closed 权限校验、受保护字段纠错日志脱敏、双语术语混合检索与 L1 摘要剥离、批量快照/衰减预测/复合索引/WAL+文件头缓存一致性、课程全量包受保护字段剥离/自动入表与回退要点/严格 `course_id` 校验与 `record`-only 导入校验） |
-| 33 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/`manifest.webmanifest`/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state` 拒 `NaN`/`Inf`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素、增量 Delta/SHA-256 篡改拒绝/游标导出/Markdown 导出/隔离评测冒烟、隔离端侧 `delete` vs `WAL` 压测接口与校验、草稿脱敏抽取/苏格拉底提示/实验三试点 API、个性化设置接口与严格校验、必填字符串与检索上限校验、演示课跨重启幂等与课程回传、严格拒布尔参数、课程列表、部署模式标注、移动端微框架升级/设置标签页与交互元素、只读 `POST /api/study/ground-claim` 鉴权/校验/supported·contradicted·ungrounded 与声明核验卡片、`POST /api/study/sync/{export,preview,apply}` 鉴权/篡改 SHA-256/非法 policy/布尔 limit 拒绝、导出与预览只读、双库 HTTP 往返与永久记忆保护） |
+| 35 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/`manifest.webmanifest`/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state` 拒 `NaN`/`Inf`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素、增量 Delta/SHA-256 篡改拒绝/游标导出/Markdown 导出/隔离评测冒烟、隔离端侧 `delete` vs `WAL` 压测接口与校验、草稿脱敏抽取/苏格拉底提示/实验三试点 API、个性化设置接口与严格校验、必填字符串与检索上限校验、演示课跨重启幂等与课程回传、严格拒布尔参数、课程列表、部署模式标注、移动端微框架升级/设置标签页与交互元素、只读 `POST /api/study/ground-claim` 鉴权/校验/supported·contradicted·ungrounded 与声明核验卡片、`POST /api/study/sync/{export,preview,apply}` 鉴权/篡改 SHA-256/非法 policy/布尔 limit 拒绝、导出与预览只读、双库 HTTP 往返与永久记忆保护、同步面板预览失效/换课清空/体积上限/防重复提交、`bundle_json` 原文往返与整数/小数时间戳） |
 | 17 | `tests/test_study_relay.py`（StudyLedger 增量接力与导出：`scope='user'` 与敏感 `reflection`/受保护字段剔除、增量 `since_ts` 过滤与 `get_last_export_cursor` 游标、批量无锁字段导出、导入后自动登记目标端 `study_cards`/`review_schedule` 并派生回退测验要点、SHA-256 覆盖 `packet_id`/`source_device` 完整性校验与篡改拒绝、严格 `course_id` 匹配、部分失败跳过历史可重试、幂等重放、`tombstone` 跳过计数、`FileRelayTransport` 路径穿越/软链防护与原子发布、Markdown 表格转义导出） |
 | 12 | `tests/test_study_eval.py`（StudyLedger 可控对照评测与规模基准：`synthetic_smoke` 诚实标注、OCR 复发率/勘误命中率/跨课 P@5/90d Token 缩减指标、语料校验、`external_corpus` 加载、delete vs WAL 与热页缓存重开初始化/机型元数据基准、Markdown 反引号/换行净化、非 UTF-8 终端输出回退及 CLI 输出） |
 | 6 | `tests/test_study_ingest.py`（StudyLedger 无状态草稿抽取与苏格拉底提示：敏感密钥/PII/反思行脱敏不回显、术语匹配与 OCR 错字检测、OCR/ASR 媒体适配器校验、L1–L3 无剧透提示与 `lecture_id`/`source_ref` 脱敏及越权/防泄密回退、HTTPS/SSRF 含 IPv4-mapped IPv6/禁重定向/限流/密钥零泄露） |
@@ -139,7 +139,8 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 11 | `tests/test_grounding.py`（确定性主张接地与记忆溯源：supported/weakly_supported/contradicted/ungrounded、中英文否定/数字/版本冲突、双语日期/百分比归一、中文并非/不再/禁用/停用/改用极性、CJK 近邻专名消歧、stdlib-only 导入、中英文句读批量与 grounded_ratio、跨 owner/project/session/过期/遗忘/L2 隔离、provenance 范围内/越权零泄露、可选图谱/审计表与新库零建表、CLI/Web/MCP `--read-only` 与提权拒绝） |
 | 5 | `tests/test_invariants_fuzz.py`（确定性属性/不变量 fuzz：随机多步 record/confirm/edit/forget/ticket/attest/decay 后 Schema v4 与 doctor `ok`、跨 principal/scope 的 search/ground_claim/provenance 隔离、30/45/60/75/90 衰减单调与永久钉扎、票据/证据重放拒绝、grounding 只读零建表） |
 | 3 | `tests/test_concurrency_and_scale.py`（多线程 `record_point`/`consolidate`/`search`/`ground_claim`/`preview_decay`/`doctor` 在 DELETE 与 WAL 下无未处理 locked、`integrity_check=ok`、`application_id=0x4D454D33`、`user_version=4`；`scripts/bench_core_ops.py` 隔离临时库实测冒烟） |
-| 12 | `tests/test_sync_bundle.py`（零依赖离线同步包：export/verify 往返、篡改/坏 sha256 拒绝、作用域/权限/遗忘/过期不泄露、export/preview 只读零建表、identical/new/conflict 分类、二次导入幂等、永久记忆保护、CLI `export-sync`/`import-sync`、MCP 只读工具、Android `mobile_runtime` 导出/预览/导入包装与 StudyLedger HTTP 双库往返） |
+| 13 | `tests/test_sync_bundle.py`（零依赖离线同步包：export/verify 往返、篡改/坏 sha256 拒绝、作用域/权限/遗忘/过期不泄露、export/preview 只读零建表、identical/new/conflict 分类、二次导入幂等、永久记忆保护、CLI `export-sync`/`import-sync`、MCP 只读工具、Android `mobile_runtime` 导出/预览/导入包装与 StudyLedger HTTP 双库往返、整数浮点时间戳原文与超限 pretty-print 回退） |
+| 5 | `tests/test_android_sync_ui.py`（独立 APK 原生离线同步：SAF `ACTION_CREATE_DOCUMENT`/`ACTION_OPEN_DOCUMENT`、无外置存储权限、有界 UTF-8 读取、取消/旋转生命周期、禁止记录包内容、宿主 `SyncBundleIo` 超限/非法 UTF-8/NUL 拒绝、篡改包预览失败、`export_sync_bundle_json` 整数/小数时间戳往返） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -219,7 +220,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **996 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **1004 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

@@ -19,7 +19,9 @@ from layered_memory.cli import main as cli_main
 from layered_memory.mcp_stdio import McpMemoryServer, ServerConfig, bind_access
 from layered_memory.sync_bundle import (
     FORMAT_VERSION,
+    MAX_BUNDLE_BYTES,
     apply_sync_import,
+    dump_sync_bundle,
     export_sync_bundle,
     items_sha256,
     preview_sync_import,
@@ -295,6 +297,23 @@ class SyncBundleExportVerifyTests(SyncBundleTestCase):
             export_sync_bundle(self.svc, self.access, limit=0)
         with self.assertRaises(ValueError):
             export_sync_bundle(self.svc, self.access, since=float("nan"))
+
+    def test_dump_preserves_integral_floats_and_fits_size_limit(self) -> None:
+        self.make("meal", "integral timestamp meal", now=1798565094.0)
+        bundle = export_sync_bundle(self.svc, self.access)
+        dumped = dump_sync_bundle(bundle)
+        self.assertIn("1798565094.0", dumped)
+        self.assertTrue(verify_sync_bundle(dumped)["valid"])
+        self.assertLessEqual(len(dumped.encode("utf-8")), MAX_BUNDLE_BYTES)
+        pretty_bytes = len(dumped.encode("utf-8"))
+        compact = dump_sync_bundle(bundle, max_bytes=pretty_bytes - 1)
+        self.assertNotEqual(compact, dumped)
+        self.assertLessEqual(len(compact.encode("utf-8")), pretty_bytes - 1)
+        self.assertTrue(verify_sync_bundle(compact)["valid"])
+        self.assertEqual(
+            json.loads(compact)["sha256"],
+            bundle["sha256"],
+        )
 
 
 class SyncBundleImportTests(SyncBundleTestCase):

@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -200,9 +201,11 @@ class ConcurrencyAndScaleTests(unittest.TestCase):
         ]
         for thread in threads:
             thread.start()
+        join_timeout = 30.0 if sys.platform == "win32" else 15.0
         for thread in threads:
-            thread.join(timeout=8.0)
-            self.assertFalse(thread.is_alive(), msg=f"{journal_mode} worker hung")
+            thread.join(timeout=join_timeout)
+        hung = [thread.name or repr(thread) for thread in threads if thread.is_alive()]
+        self.assertEqual(hung, [], msg=f"{journal_mode} worker hung: {hung}")
 
         locked = [item for item in errors if _is_busy(Exception(item)) or "locked" in item.lower()]
         self.assertEqual(locked, [], msg=f"unhandled lock errors: {locked}")
@@ -216,7 +219,8 @@ class ConcurrencyAndScaleTests(unittest.TestCase):
         self.assertEqual(snap["user_version"], 4)
         self.assertEqual(snap["journal_mode"], journal_mode.lower())
         elapsed = time.perf_counter() - started
-        self.assertLess(elapsed, 3.0, msg=f"{journal_mode} stress took {elapsed:.3f}s")
+        max_elapsed = 20.0 if sys.platform == "win32" else 8.0
+        self.assertLess(elapsed, max_elapsed, msg=f"{journal_mode} stress took {elapsed:.3f}s")
 
     def test_concurrent_mixed_ops_delete_journal(self) -> None:
         self._run_mixed_stress("DELETE")

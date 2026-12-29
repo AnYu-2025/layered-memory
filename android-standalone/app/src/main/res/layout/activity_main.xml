@@ -280,6 +280,82 @@
                 android:textSize="14sp" />
 
             <TextView
+                android:id="@+id/sync_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="12dp"
+                android:text="@string/sync_hint"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_sync_export"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:enabled="false"
+                android:text="@string/sync_export" />
+
+            <Button
+                android:id="@+id/btn_sync_import"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:enabled="false"
+                android:text="@string/sync_import" />
+
+            <RadioGroup
+                android:id="@+id/sync_conflict_policy"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <RadioButton
+                    android:id="@+id/sync_policy_skip"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="@string/sync_policy_skip"
+                    android:textColor="@color/text" />
+
+                <RadioButton
+                    android:id="@+id/sync_policy_keep_local"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/sync_policy_keep_local"
+                    android:textColor="@color/text" />
+
+                <RadioButton
+                    android:id="@+id/sync_policy_record_as_point"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/sync_policy_record_as_point"
+                    android:textColor="@color/text" />
+            </RadioGroup>
+
+            <TextView
+                android:id="@+id/sync_preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btn_sync_apply"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:enabled="false"
+                android:text="@string/sync_apply" />
+
+            <TextView
+                android:id="@+id/sync_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:paddingTop="4dp"
+                android:textColor="@color/text"
+                android:textSize="14sp" />
+
+            <TextView
                 android:id="@+id/recall_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

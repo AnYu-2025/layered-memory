@@ -77,15 +77,36 @@ def items_sha256(items: Sequence[Mapping[str, Any]]) -> str:
     return hashlib.sha256(_canonical_bytes(list(items))).hexdigest()
 
 
-def dump_sync_bundle(bundle: Mapping[str, Any]) -> str:
-    """Serialize a bundle with stable key order and a trailing newline."""
-    return json.dumps(
+def dump_sync_bundle(
+    bundle: Mapping[str, Any],
+    *,
+    max_bytes: int = MAX_BUNDLE_BYTES,
+) -> str:
+    """Serialize a bundle with stable key order and a trailing newline.
+
+    Pretty-print when the result still fits ``max_bytes``. Fall back to compact
+    JSON so a bundle that verified under the compact size cap can be reimported
+    from the exported document.
+    """
+    pretty = json.dumps(
         bundle,
         ensure_ascii=False,
         allow_nan=False,
         sort_keys=True,
         indent=2,
     ) + "\n"
+    if len(pretty.encode("utf-8")) <= max_bytes:
+        return pretty
+    compact = json.dumps(
+        bundle,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ) + "\n"
+    if len(compact.encode("utf-8")) > max_bytes:
+        raise ValueError(f"sync bundle exceeds {max_bytes} bytes")
+    return compact
 
 
 def _reject_json_constant(value: str) -> None:
@@ -371,6 +392,7 @@ def export_sync_bundle(
     if len(encoded) > MAX_BUNDLE_BYTES:
         raise ValueError(f"sync bundle exceeds {MAX_BUNDLE_BYTES} bytes")
     json.dumps(bundle, ensure_ascii=False, allow_nan=False)
+    dump_sync_bundle(bundle)
     return bundle
 
 

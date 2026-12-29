@@ -62,6 +62,7 @@ public final class MainActivity extends Activity {
     private JSONObject engineInfo;
     private volatile boolean engineReady;
     private BackupExport backupExport;
+    private SyncBundlePanel syncPanel;
     private OcrCaptureHelper ocrHelper;
     private boolean studyLoaded;
     private boolean workbenchLoaded;
@@ -100,7 +101,7 @@ public final class MainActivity extends Activity {
         workbenchHost = (FrameLayout) findViewById(R.id.workbench_host);
 
         bindTabs();
-        bindActions();
+        bindActions(savedInstanceState);
         if (ocrHelper != null) {
             ocrHelper.restoreState(savedInstanceState);
             ocrHelper.sweepStaleCaptures();
@@ -152,7 +153,7 @@ public final class MainActivity extends Activity {
                         });
     }
 
-    private void bindActions() {
+    private void bindActions(Bundle savedInstanceState) {
         findViewById(R.id.btn_record)
                 .setOnClickListener(
                         new View.OnClickListener() {
@@ -256,6 +257,25 @@ public final class MainActivity extends Activity {
             if (!result.getBoolean("ok")) throw new IllegalStateException("Backup failed");
             return result.getLong("size_bytes");
         });
+        syncPanel = new SyncBundlePanel(
+                this,
+                new SyncBundlePanel.Bridge() {
+                    @Override
+                    public JSONObject callJson(String method, Object... args) throws Exception {
+                        return MainActivity.this.callJson(method, args);
+                    }
+
+                    @Override
+                    public String callText(String method, Object... args) throws Exception {
+                        return MainActivity.this.callText(method, args);
+                    }
+
+                    @Override
+                    public boolean engineReady() {
+                        return engineReady;
+                    }
+                },
+                savedInstanceState);
     }
 
     @Override
@@ -263,6 +283,9 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(outState);
         if (ocrHelper != null) {
             ocrHelper.saveState(outState);
+        }
+        if (syncPanel != null) {
+            syncPanel.saveState(outState);
         }
     }
 
@@ -286,6 +309,10 @@ public final class MainActivity extends Activity {
         if (request == BackupExport.REQUEST) {
             showTab(TAB_RECALL);
             backupExport.onResult(result, data);
+            return;
+        }
+        if (syncPanel != null && syncPanel.onActivityResult(request, result, data)) {
+            showTab(TAB_RECALL);
             return;
         }
         if (ocrHelper != null) {
@@ -425,6 +452,9 @@ public final class MainActivity extends Activity {
                                                     engineStatus.setText(banner);
                                                     if (engineReady) {
                                                         backupExport.engineReady();
+                                                        if (syncPanel != null) {
+                                                            syncPanel.engineReady();
+                                                        }
                                                         if (currentTab == TAB_WORKBENCH) {
                                                             maybeLoadWorkbench();
                                                         } else if (currentTab == TAB_STUDY
@@ -726,6 +756,14 @@ public final class MainActivity extends Activity {
         return new JSONObject(json);
     }
 
+    private String callText(String method, Object... args) throws Exception {
+        if (runtime == null) {
+            throw new IllegalStateException("Python runtime is not ready");
+        }
+        PyObject result = runtime.callAttr(method, args);
+        return result == null ? "" : result.toString();
+    }
+
     private void waitForEngine() {
         for (int i = 0; i < 100 && (runtime == null || !engineReady); i++) {
             try {
@@ -1009,6 +1047,9 @@ public final class MainActivity extends Activity {
             ocrHelper.cleanup();
         }
         backupExport.destroy();
+        if (syncPanel != null) {
+            syncPanel.destroy();
+        }
         if (studyView != null) {
             try {
                 studyView.destroy();
