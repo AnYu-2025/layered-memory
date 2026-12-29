@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**953 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
+当前计数：**960 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -135,7 +135,8 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 2 | `tests/test_repo_hygiene.py`（`.gitattributes` LF 规则与已跟踪 `.py`/`.java`/`.md`/`.sh`/`.yml` 源文件无 CRLF；SHA 钉扎文件保持原 CRLF 字节） |
 | 8 | `tests/test_android_backup_runtime.py`（私有暂存、跨端双库还原、失败清理、并发与快照重名保护） |
 | 6 | `tests/test_web_private_ui.py`（嵌入式页面鉴权、重复令牌、来源校验与桌面兼容） |
-| 9 | `tests/test_grounding.py`（确定性主张接地与记忆溯源：supported/weakly_supported/contradicted/ungrounded、中英文否定/数字/版本冲突、stdlib-only 导入、中英文句读批量与 grounded_ratio、跨 owner/project/session/过期/遗忘/L2 隔离、provenance 范围内/越权零泄露、可选图谱/审计表与新库零建表、CLI/Web/MCP `--read-only` 与提权拒绝） |
+| 11 | `tests/test_grounding.py`（确定性主张接地与记忆溯源：supported/weakly_supported/contradicted/ungrounded、中英文否定/数字/版本冲突、双语日期/百分比归一、中文并非/不再/禁用/停用/改用极性、CJK 近邻专名消歧、stdlib-only 导入、中英文句读批量与 grounded_ratio、跨 owner/project/session/过期/遗忘/L2 隔离、provenance 范围内/越权零泄露、可选图谱/审计表与新库零建表、CLI/Web/MCP `--read-only` 与提权拒绝） |
+| 5 | `tests/test_invariants_fuzz.py`（确定性属性/不变量 fuzz：随机多步 record/confirm/edit/forget/ticket/attest/decay 后 Schema v4 与 doctor `ok`、跨 principal/scope 的 search/ground_claim/provenance 隔离、30/45/60/75/90 衰减单调与永久钉扎、票据/证据重放拒绝、grounding 只读零建表） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -215,7 +216,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **953 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **960 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

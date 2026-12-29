@@ -4,8 +4,8 @@ Zero-dependency, strictly read-only companion over a MemoryService database.
 Never writes memory rows and never creates ``memory_links`` or
 ``memory_audit_log``. Visibility, expiry, owner, scope, project, session,
 and L1 summary access always go through public ``MemoryService`` helpers
-plus the same ``tokens`` / ``relevance`` scoring used by search. Reports
-contain L1 summaries only — never raw L2 field values or secrets.
+plus ``relevance`` scoring and CJK phrase / bilingual fact normalization.
+Reports contain L1 summaries only — never raw L2 field values or secrets.
 """
 
 # SPDX-License-Identifier: MIT
@@ -27,7 +27,6 @@ from layered_memory.service import (
     bounded_int,
     relevance,
     stamp,
-    tokens,
 )
 
 
@@ -45,13 +44,30 @@ STRONG_RELEVANCE = 0.70
 
 _SENTENCE_SPLIT = re.compile(r"[.!?。！？\n]+")
 _EN_WORD = re.compile(r"[a-z0-9_]+")
-_LITERAL = re.compile(
-    r"\b\d{4}-\d{2}-\d{2}\b"
-    r"|\b\d{4}/\d{2}/\d{2}\b"
-    r"|\bv?\d+(?:\.\d+){1,3}\b"
-    r"|\b\d+\b",
-    re.IGNORECASE,
-)
+_CJK_RUN = re.compile(r"[\u3400-\u9fff]+")
+_ASCII_TOKEN = r"0-9A-Za-z_"
+_LEFT = rf"(?<![{_ASCII_TOKEN}])"
+_RIGHT = rf"(?![{_ASCII_TOKEN}])"
+_CJK_DATE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?")
+_ISO_DATE = re.compile(_LEFT + r"(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?" + _RIGHT)
+_PERCENT = re.compile(_LEFT + r"(\d+(?:\.\d+)?)\s*[%％]")
+_CN_PERCENT = re.compile(r"百分之\s*([0-9]+|[零〇一二两三四五六七八九十百]+)")
+_VERSION_OR_DECIMAL = re.compile(_LEFT + r"v?(\d+(?:\.\d+){1,3})" + _RIGHT, re.IGNORECASE)
+_INTEGER = re.compile(_LEFT + r"(\d+)" + _RIGHT)
+_CN_DIGIT = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
 _STOPWORDS = frozenset({
     "a",
     "an",
@@ -89,7 +105,18 @@ _NEGATION_EN = frozenset({
     "without",
     "cannot",
 })
-_NEGATION_CJK = ("不是", "不要", "禁止", "取消")
+_NEGATION_CJK = (
+    "不是",
+    "不要",
+    "禁止",
+    "取消",
+    "并非",
+    "不再",
+    "禁用",
+    "停用",
+    "并未",
+)
+_SHIFT_CJK = ("改用", "改为", "换成")
 
 REASON_HINTS: dict[str, str] = {
     "strong_coverage": "A confirmed in-scope L1 memory covers the claim terms.",
@@ -193,13 +220,259 @@ def split_claims(text: str) -> list[str]:
     return claims
 
 
+def _normalize_surface(text: str) -> str:
+    def _replace_cjk_date(match: re.Match[str]) -> str:
+        canon = _canon_date(match.group(1), match.group(2), match.group(3))
+        return f" {canon} " if canon is not None else match.group(0)
+
+    def _replace_iso_date(match: re.Match[str]) -> str:
+        canon = _canon_date(match.group(1), match.group(2), match.group(3))
+        return f" {canon} " if canon is not None else match.group(0)
+
+    def _replace_percent(match: re.Match[str]) -> str:
+        return f" {_canon_percent(match.group(1))} "
+
+    def _replace_cn_percent(match: re.Match[str]) -> str:
+        value = _parse_cn_number(match.group(1))
+        if value is None:
+            return match.group(0)
+        return f" {_canon_percent(str(value))} "
+
+    normalized = _CJK_DATE.sub(_replace_cjk_date, text)
+    normalized = _ISO_DATE.sub(_replace_iso_date, normalized)
+    normalized = _PERCENT.sub(_replace_percent, normalized)
+    normalized = _CN_PERCENT.sub(_replace_cn_percent, normalized)
+    return normalized
+
+
+def _cjk_runs(text: str) -> list[str]:
+    return _CJK_RUN.findall(_normalize_surface(text))
+
+
+def _has_cjk_phrase(text: str) -> bool:
+    return any(len(run) >= 2 for run in _cjk_runs(text))
+
+
+def _blank_span(match: re.Match[str]) -> str:
+    return " " * (match.end() - match.start())
+
+
+def _parse_cn_number(raw: str) -> float | None:
+    text = raw.strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return float(text)
+    if text == "十":
+        return 10.0
+    if text in {"百", "一百"}:
+        return 100.0
+    if text.startswith("十") and len(text) == 2:
+        ones = _CN_DIGIT.get(text[1])
+        return None if ones is None else 10.0 + float(ones)
+    if "十" in text:
+        left, _, right = text.partition("十")
+        tens = _CN_DIGIT.get(left)
+        if tens is None:
+            return None
+        if not right:
+            return float(tens * 10)
+        ones = _CN_DIGIT.get(right)
+        return None if ones is None else float(tens * 10 + ones)
+    if text in _CN_DIGIT:
+        return float(_CN_DIGIT[text])
+    return None
+
+
+def _canon_percent(raw: str) -> str:
+    value = float(raw)
+    if value.is_integer():
+        return f"pct:{int(value)}"
+    rendered = f"{value:.4f}".rstrip("0").rstrip(".")
+    return f"pct:{rendered}"
+
+
+def _canon_date(year: str, month: str, day: str | None) -> str | None:
+    year_i, month_i = int(year), int(month)
+    if not 1 <= month_i <= 12:
+        return None
+    if day is None:
+        return f"date:{year_i:04d}-{month_i:02d}"
+    day_i = int(day)
+    if not 1 <= day_i <= 31:
+        return None
+    return f"date:{year_i:04d}-{month_i:02d}-{day_i:02d}"
+
+
+def _is_ratio_literal(raw: str) -> bool:
+    try:
+        value = float(raw)
+    except ValueError:
+        return False
+    return 0.0 < value <= 1.0 and "." in raw
+
+
+class _Facts:
+    __slots__ = ("dates", "percents", "numbers", "ratios")
+
+    def __init__(
+        self,
+        dates: frozenset[str],
+        percents: frozenset[str],
+        numbers: frozenset[str],
+        ratios: frozenset[str],
+    ) -> None:
+        self.dates = dates
+        self.percents = percents
+        self.numbers = numbers
+        self.ratios = ratios
+
+
+def _extract_facts(text: str) -> _Facts:
+    dates: set[str] = set()
+    percents: set[str] = set()
+    numbers: set[str] = set()
+    ratios: set[str] = set()
+    consumed = text
+
+    for match in _CJK_DATE.finditer(text):
+        canon = _canon_date(match.group(1), match.group(2), match.group(3))
+        if canon is not None:
+            dates.add(canon)
+    consumed = _CJK_DATE.sub(_blank_span, consumed)
+
+    for match in _ISO_DATE.finditer(consumed):
+        canon = _canon_date(match.group(1), match.group(2), match.group(3))
+        if canon is not None:
+            dates.add(canon)
+    consumed = _ISO_DATE.sub(_blank_span, consumed)
+
+    for match in _PERCENT.finditer(consumed):
+        percents.add(_canon_percent(match.group(1)))
+    consumed = _PERCENT.sub(_blank_span, consumed)
+
+    for match in _CN_PERCENT.finditer(consumed):
+        value = _parse_cn_number(match.group(1))
+        if value is not None:
+            percents.add(_canon_percent(str(value)))
+    consumed = _CN_PERCENT.sub(_blank_span, consumed)
+
+    for match in _VERSION_OR_DECIMAL.finditer(consumed):
+        raw = match.group(1).lower()
+        numbers.add(raw)
+        if _is_ratio_literal(raw):
+            ratios.add(_canon_percent(str(float(raw) * 100.0)))
+    consumed = _VERSION_OR_DECIMAL.sub(_blank_span, consumed)
+
+    for match in _INTEGER.finditer(consumed):
+        numbers.add(match.group(1))
+
+    return _Facts(
+        frozenset(dates),
+        frozenset(percents),
+        frozenset(numbers),
+        frozenset(ratios),
+    )
+
+
+def _date_parts(item: str) -> tuple[str, str | None]:
+    body = item.split(":", 1)[1]
+    bits = body.split("-")
+    year_month = "-".join(bits[:2])
+    day = bits[2] if len(bits) == 3 else None
+    return year_month, day
+
+
+def _dates_compatible(left: frozenset[str], right: frozenset[str]) -> bool:
+    if not left or not right:
+        return True
+
+    def _side_ok(source: frozenset[str], other: frozenset[str]) -> bool:
+        other_parts = [_date_parts(item) for item in other]
+        for item in source:
+            year_month, day = _date_parts(item)
+            matched = False
+            for other_ym, other_day in other_parts:
+                if year_month != other_ym:
+                    continue
+                if day and other_day and day != other_day:
+                    continue
+                matched = True
+                break
+            if not matched:
+                return False
+        return True
+
+    return _side_ok(left, right) and _side_ok(right, left)
+
+
+def _facts_conflict(claim: str, summary: str) -> bool:
+    left = _extract_facts(claim)
+    right = _extract_facts(summary)
+    if left.dates and right.dates and not _dates_compatible(left.dates, right.dates):
+        return True
+    left_pct = set(left.percents)
+    right_pct = set(right.percents)
+    if left.percents or right.percents:
+        left_pct.update(left.ratios)
+        right_pct.update(right.ratios)
+        if left_pct and right_pct and left_pct != right_pct:
+            return True
+    left_nums = left.numbers
+    right_nums = right.numbers
+    if left.percents or right.percents:
+        left_nums = frozenset(item for item in left.numbers if not _is_ratio_literal(item))
+        right_nums = frozenset(item for item in right.numbers if not _is_ratio_literal(item))
+    return bool(left_nums and right_nums and left_nums != right_nums)
+
+
 def _content_terms(text: str) -> set[str]:
-    found = tokens(text.lower())
-    return {term for term in found if term not in _STOPWORDS and term not in _NEGATION_EN}
+    normalized = _normalize_surface(text)
+    found = {
+        word
+        for word in _EN_WORD.findall(normalized.lower())
+        if word not in _STOPWORDS and word not in _NEGATION_EN
+    }
+    facts = _extract_facts(text)
+    found.update(facts.dates)
+    found.update(facts.percents)
+    found.update(facts.ratios)
+    for run in _CJK_RUN.findall(normalized):
+        if len(run) < 2:
+            continue
+        found.add(run)
+        found.update(run[i:i + 2] for i in range(len(run) - 1))
+        if len(run) >= 3:
+            found.update(run[i:i + 3] for i in range(len(run) - 2))
+    for marker in (*_NEGATION_CJK, *_SHIFT_CJK):
+        found.discard(marker)
+    return found
 
 
 def _matched_terms(claim: str, summary: str) -> list[str]:
     return sorted(_content_terms(claim) & _content_terms(summary))
+
+
+def _cjk_alignment(claim: str, summary: str) -> float:
+    claim_norm = _normalize_surface(claim)
+    summary_norm = _normalize_surface(summary)
+    runs = [run for run in _CJK_RUN.findall(claim_norm) if len(run) >= 2]
+    if not runs:
+        return 1.0
+    scores: list[float] = []
+    for run in runs:
+        if run in summary_norm:
+            scores.append(1.0)
+            continue
+        grams = [run[i:i + 2] for i in range(len(run) - 1)]
+        trigrams = [run[i:i + 3] for i in range(len(run) - 2)] if len(run) >= 3 else []
+        pool = grams + trigrams
+        hit = sum(1 for gram in pool if gram in summary_norm)
+        score = (hit / len(pool)) if pool else 0.0
+        if trigrams and any(gram not in summary_norm for gram in trigrams):
+            score = min(score, PARTIAL_COVERAGE - 0.01)
+        scores.append(score)
+    return sum(scores) / len(scores)
 
 
 def _coverage(claim: str, summary: str) -> float:
@@ -207,37 +480,54 @@ def _coverage(claim: str, summary: str) -> float:
     if not claim_terms:
         return 0.0
     matched = claim_terms & _content_terms(summary)
-    return len(matched) / len(claim_terms)
+    term_cov = len(matched) / len(claim_terms)
+    if _has_cjk_phrase(claim):
+        alignment = _cjk_alignment(claim, summary)
+        if alignment < 1.0:
+            return min(term_cov, alignment)
+    if not _facts_conflict(claim, summary):
+        left = _extract_facts(claim)
+        right = _extract_facts(summary)
+        left_pct = set(left.percents) | set(left.ratios)
+        right_pct = set(right.percents) | set(right.ratios)
+        if left_pct and right_pct and left_pct == right_pct:
+            return max(term_cov, STRONG_COVERAGE)
+        if left.dates and right.dates and _dates_compatible(left.dates, right.dates):
+            return max(term_cov, STRONG_COVERAGE)
+    return term_cov
 
 
 def _has_negation(text: str) -> bool:
     words = set(_EN_WORD.findall(text.lower()))
     if words & _NEGATION_EN:
         return True
-    return any(marker in text for marker in _NEGATION_CJK)
+    if any(marker in text for marker in _NEGATION_CJK):
+        return True
+    return any(marker in text for marker in _SHIFT_CJK)
 
 
-def _literals(text: str) -> set[str]:
-    return {item.lower() for item in _LITERAL.findall(text)}
+def _fact_tokens(text: str) -> set[str]:
+    facts = _extract_facts(text)
+    return set(facts.dates) | set(facts.percents) | set(facts.numbers)
 
 
 def _subject_overlap(claim: str, summary: str) -> set[str]:
-    claim_terms = _content_terms(claim) - _literals(claim)
-    summary_terms = _content_terms(summary) - _literals(summary)
+    claim_terms = _content_terms(claim) - _fact_tokens(claim)
+    summary_terms = _content_terms(summary) - _fact_tokens(summary)
     return claim_terms & summary_terms
 
 
 def _conflict_signals(claim: str, summary: str) -> list[str]:
     shared = _subject_overlap(claim, summary)
     topical = bool(shared) or relevance(claim, summary) >= RELEVANCE_FLOOR
+    if _has_cjk_phrase(claim) and _cjk_alignment(claim, summary) < PARTIAL_COVERAGE:
+        topical = bool(shared)
     if not topical:
         return []
     signals: list[str] = []
     if _has_negation(claim) != _has_negation(summary) and (len(shared) >= 1 or topical):
         signals.append("polarity_conflict")
-    claim_lits = _literals(claim)
-    memory_lits = _literals(summary)
-    if claim_lits and memory_lits and claim_lits != memory_lits and shared:
+    if _facts_conflict(claim, summary) and shared:
         signals.append("numeric_conflict")
     return signals
 
@@ -246,6 +536,8 @@ def _support_score(claim: str, summary: str) -> float:
     rel = relevance(claim, summary)
     cov = _coverage(claim, summary)
     score = max(rel, cov)
+    if _has_cjk_phrase(claim):
+        score = min(score, max(cov, _cjk_alignment(claim, summary)))
     if score < 0.0:
         return 0.0
     if score > 1.0:
@@ -438,13 +730,17 @@ class GroundingEngine:
             access, now=now, include_unconfirmed=include_unconfirmed
         )
         scored: list[dict[str, Any]] = []
+        cjk_claim = _has_cjk_phrase(claim)
         for item in candidates:
             summary = str(item["summary"])
             matched = _matched_terms(claim, summary)
             score = _support_score(claim, summary)
             coverage = _coverage(claim, summary)
             conflicts = _conflict_signals(claim, summary)
-            if score < PARTIAL_COVERAGE and coverage < PARTIAL_COVERAGE and not conflicts:
+            if cjk_claim:
+                if coverage < PARTIAL_COVERAGE and not conflicts:
+                    continue
+            elif score < PARTIAL_COVERAGE and coverage < PARTIAL_COVERAGE and not conflicts:
                 if relevance(claim, summary) < RELEVANCE_FLOOR:
                     continue
             scored.append({
@@ -515,13 +811,19 @@ class GroundingEngine:
         best_confirmed = confirmed[0] if confirmed else None
         best_any = scored[0]
 
+        cjk_claim = _has_cjk_phrase(claim)
+
         def _strong(item: Mapping[str, Any]) -> bool:
+            if cjk_claim:
+                return float(item["coverage"]) >= STRONG_COVERAGE
             return (
                 float(item["coverage"]) >= STRONG_COVERAGE
                 or relevance(claim, str(item["summary"])) >= STRONG_RELEVANCE
             )
 
         def _partial(item: Mapping[str, Any]) -> bool:
+            if cjk_claim:
+                return float(item["coverage"]) >= PARTIAL_COVERAGE
             return (
                 float(item["coverage"]) >= PARTIAL_COVERAGE
                 or relevance(claim, str(item["summary"])) >= RELEVANCE_FLOOR

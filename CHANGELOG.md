@@ -4,6 +4,11 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Deterministic invariant fuzzing and CJK/English grounding quality:
+  - Added `tests/test_invariants_fuzz.py`, a stdlib `random.Random(seed)` property suite over `MemoryService` and read-only grounding. After randomized record/consolidate/confirm/edit/forget/ticket/attest/decay sequences it checks `PRAGMA application_id == 0x4D454D33`, `PRAGMA user_version == 4`, and doctor `status == "ok"`; multi-principal search/`ground_claim`/`memory_provenance` isolation; staged 30/45/60/75/90-day decay monotonicity with permanent-pin survival; ticket and attestation replay rejection; and grounding read-only purity (no row mutation, no lazy companion tables).
+  - Strengthened `src/layered_memory/grounding.py` CJK phrase alignment and bilingual fact normalization: `2026年12月` matches `2026-12`, `50%` matches `0.5` and `百分之五十`, and Chinese cues `并非` / `不再` / `禁用` / `停用` / `改用` flip polarity. Near-name CJK claims such as `南京大学` vs `北京大学` no longer count as supported. Public `ground_claim` / `ground_claims` / `memory_provenance` APIs and verdicts are unchanged.
+  - Added 7 regression tests, bringing the suite to 960. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged.
+
 - Repository LF guard and Android standalone offline share/grounding:
   - Added a root `.gitattributes` that keeps source, docs, and config files on LF, Windows `*.bat` / `*.ps1` on CRLF, and common binaries marked binary. Hash-pinned `src/layered_memory/service.py` and `upstream/layered_memory.py` stay `-text` so their CRLF SHA-256 bytes are unchanged. Original zip tests `tests/test_layered_memory.py` and `upstream/test_layered_memory.py` were normalized to LF.
   - Added `tests/test_repo_hygiene.py` to lock the attribute rules and scan tracked `.py` / `.java` / `.md` / `.sh` / `.yml` files for unexpected CRLF.

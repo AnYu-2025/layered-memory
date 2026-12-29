@@ -261,6 +261,103 @@ class GroundingCoreTests(GroundingTestCase):
         self.assertEqual(same["verdict"], "supported")
         self.assertEqual(same["citations"][0]["conflict_signals"], [])
 
+    def test_bilingual_dates_percentages_and_cjk_cues(self) -> None:
+        month = self.make("month", "发布日期是 2026-12")
+        self.confirm(month)
+        month_claim = ground_claim(
+            self.svc, "发布日期是 2026年12月", self.access, now=NOW
+        )
+        self.assertEqual(month_claim["verdict"], "supported")
+        self.assertEqual(month_claim["citations"][0]["memory_id"], month)
+        self.assertEqual(month_claim["citations"][0]["conflict_signals"], [])
+
+        day = self.make("day", "发布日期是 2026-12-15")
+        self.confirm(day)
+        day_claim = ground_claim(
+            self.svc, "发布日期是 2026年12月15日", self.access, now=NOW
+        )
+        self.assertEqual(day_claim["verdict"], "supported")
+        self.assertEqual(day_claim["citations"][0]["conflict_signals"], [])
+
+        slash = self.make("slash", "release date is 2026/12/15")
+        self.confirm(slash)
+        slash_claim = ground_claim(
+            self.svc, "release date is 2026-12-15", self.access, now=NOW
+        )
+        self.assertEqual(slash_claim["verdict"], "supported")
+
+        month_conflict = self.make("month-conflict", "截止日期是 2026-01")
+        self.confirm(month_conflict)
+        bad_month = ground_claim(
+            self.svc, "截止日期是 2026年12月", self.access, now=NOW
+        )
+        self.assertEqual(bad_month["verdict"], "contradicted")
+        self.assertIn("numeric_conflict", bad_month["citations"][0]["conflict_signals"])
+
+        ratio = self.make("ratio", "成功率是 0.5")
+        self.confirm(ratio)
+        percent = ground_claim(self.svc, "成功率是 50%", self.access, now=NOW)
+        self.assertEqual(percent["verdict"], "supported")
+        self.assertEqual(percent["citations"][0]["conflict_signals"], [])
+
+        cn_percent = self.make("cn-percent", "合格率是 50%")
+        self.confirm(cn_percent)
+        spoken = ground_claim(
+            self.svc, "合格率是百分之五十", self.access, now=NOW
+        )
+        self.assertEqual(spoken["verdict"], "supported")
+
+        wide = self.make("wide", "覆盖率是 80％")
+        self.confirm(wide)
+        pct_conflict = ground_claim(self.svc, "覆盖率是 50%", self.access, now=NOW)
+        self.assertEqual(pct_conflict["verdict"], "contradicted")
+        self.assertIn("numeric_conflict", pct_conflict["citations"][0]["conflict_signals"])
+
+        cues = (
+            ("bingfei", "该功能已经启用", "该功能并非启用"),
+            ("buzai", "导出仍然开放", "导出不再开放"),
+            ("jinyong", "接口保持开放", "接口已经禁用"),
+            ("tingyong", "服务继续运行", "服务已经停用"),
+            ("gaiyong", "缓存使用 Redis", "缓存改用 Memcached"),
+            ("gawei", "队列改为本地盘", "队列使用内存盘"),
+        )
+        for key, summary, claim in cues:
+            memory_id = self.make(key, summary)
+            self.confirm(memory_id)
+            report = ground_claim(self.svc, claim, self.access, now=NOW)
+            self.assertEqual(report["verdict"], "contradicted", (claim, report))
+            self.assertTrue(report["citations"], claim)
+            self.assertIn(
+                "polarity_conflict",
+                report["citations"][0]["conflict_signals"],
+                claim,
+            )
+
+    def test_cjk_bigram_disambiguation_rejects_near_university_names(self) -> None:
+        peking = self.make("pku", "北京大学录取分数已经公布")
+        self.confirm(peking)
+        nearby = ground_claim(
+            self.svc, "南京大学录取分数已经公布", self.access, now=NOW
+        )
+        self.assertNotEqual(nearby["verdict"], "supported")
+        self.assertNotIn(peking, json.dumps(nearby["citations"], ensure_ascii=False))
+        exact = ground_claim(
+            self.svc, "北京大学录取分数已经公布", self.access, now=NOW
+        )
+        self.assertEqual(exact["verdict"], "supported")
+        self.assertEqual(exact["citations"][0]["memory_id"], peking)
+
+        scheme = self.make("scheme", "项目使用北京大学方案")
+        self.confirm(scheme)
+        other = ground_claim(
+            self.svc, "项目使用南京大学方案", self.access, now=NOW
+        )
+        self.assertNotEqual(other["verdict"], "supported")
+        self.assertTrue(
+            all(item["memory_id"] != scheme for item in other["citations"])
+            or other["verdict"] != "supported"
+        )
+
     def test_grounding_module_imports_with_stdlib_only(self) -> None:
         source = Path("src/layered_memory/grounding.py")
         if not source.is_file():
