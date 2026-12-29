@@ -4,6 +4,12 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Android standalone OCR lifecycle, offline voice preference, and WebView self-healing (PR #37 follow-up):
+  - Saved/restored `OcrCaptureHelper.pendingPhoto` across Activity recreation with canonical path confinement inside `cacheDir/ocr_captures/`, skipped premature cleanup during configuration changes or background recreation, and swept stale `board_*.jpg` leftovers on startup.
+  - Added `RecognizerIntent.EXTRA_PREFER_OFFLINE = true` to `startVoiceInput()` and documented dependence on the device's offline Chinese speech pack.
+  - Updated `MainActivity.configureStudyView()` `onRenderProcessGone` to remove, destroy, and clear the dead `studyView` so re-selecting the tab rebuilds it cleanly.
+  - Added 1 regression test in `tests/test_android_standalone_scaffold.py`. The suite now has **941 tests**.
+
 - Android standalone StudyLedger + offline Chinese OCR / voice capture (`android-standalone/`, `src/layered_memory/study_web.py`, `study_ui.html`):
   - Added `require_ui_token=True` bootstrap protection (`401 Unauthorized` on anonymous/invalid token, `403 CSRFError` on duplicate token headers) and `create_study_server(...)` helper to `study_web.py`.
   - Embedded `StudyWebApp` (`android_standalone_offline`) inside `mobile_runtime.py` (`start_study_server`, cleaned up in `stop_server`, reported in `runtime_status`) sharing the on-device `layered_memory.db` and `memory.study.db` pair included in encrypted `.lmb` backups.

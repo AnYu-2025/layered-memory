@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Bundle;
 import android.provider.MediaStore;
 import android.speech.RecognizerIntent;
 
@@ -31,6 +32,7 @@ final class OcrCaptureHelper {
     static final int REQUEST_GALLERY_OCR = 4102;
     static final int REQUEST_VOICE_ASR = 4103;
     static final int REQUEST_CAMERA_PERMISSION = 4104;
+    private static final String STATE_PENDING_PHOTO = "lm_ocr_pending_photo";
 
     interface Callback {
         void onCaptured(String sourceType, String sourceRef, String rawText);
@@ -45,6 +47,74 @@ final class OcrCaptureHelper {
     OcrCaptureHelper(Activity activity, Callback callback) {
         this.activity = activity;
         this.callback = callback;
+    }
+
+    void saveState(Bundle outState) {
+        if (outState != null && pendingPhoto != null) {
+            outState.putString(STATE_PENDING_PHOTO, pendingPhoto.getAbsolutePath());
+        }
+    }
+
+    void restoreState(Bundle savedInstanceState) {
+        if (savedInstanceState == null) {
+            return;
+        }
+        String savedPath = savedInstanceState.getString(STATE_PENDING_PHOTO);
+        if (savedPath == null || savedPath.isEmpty()) {
+            return;
+        }
+        try {
+            File dir = new File(activity.getCacheDir(), "ocr_captures");
+            File candidate = new File(savedPath);
+            String dirPrefix = dir.getCanonicalPath() + File.separator;
+            String candidateCanonical = candidate.getCanonicalPath();
+            if (candidateCanonical.startsWith(dirPrefix) && candidate.isFile()) {
+                pendingPhoto = candidate;
+            }
+        } catch (IOException | RuntimeException ignored) {
+            pendingPhoto = null;
+        }
+    }
+
+    void sweepStaleCaptures() {
+        try {
+            File dir = new File(activity.getCacheDir(), "ocr_captures");
+            if (!dir.isDirectory()) {
+                return;
+            }
+            String activeCanonical = null;
+            if (pendingPhoto != null) {
+                try {
+                    activeCanonical = pendingPhoto.getCanonicalPath();
+                } catch (IOException ignored) {
+                    activeCanonical = null;
+                }
+            }
+            File[] files = dir.listFiles();
+            if (files == null) {
+                return;
+            }
+            for (File file : files) {
+                if (file == null || !file.isFile()) {
+                    continue;
+                }
+                String name = file.getName();
+                if (!name.startsWith("board_") || !name.endsWith(".jpg")) {
+                    continue;
+                }
+                try {
+                    if (activeCanonical != null
+                            && activeCanonical.equals(file.getCanonicalPath())) {
+                        continue;
+                    }
+                } catch (IOException ignored) {
+                    continue;
+                }
+                deleteQuietly(file);
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort stale cache cleanup.
+        }
     }
 
     void startCameraOcr() {
@@ -101,6 +171,7 @@ final class OcrCaptureHelper {
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "请口述课堂要点（将自动脱敏抽取草稿）");
             activity.startActivityForResult(intent, REQUEST_VOICE_ASR);
         } catch (RuntimeException exc) {
