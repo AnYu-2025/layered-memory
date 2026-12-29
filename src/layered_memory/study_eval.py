@@ -15,20 +15,39 @@ import argparse
 import json
 import math
 import platform
+import re
 import sqlite3
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Iterable
 
 from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.policy import scan_text
 from layered_memory.service import DAY, Access, Detail, MemoryService, tokens
 from layered_memory.study_glossary import write_stdout_utf8 as _write_stdout_utf8
 from layered_memory.study_guardrail import StudyLedgerService
 
 
 MAX_BENCH_COUNT = 5000
+PLAN_B_MIN_QUOTAS: dict[str, int] = {
+    "ocr_cases": 20,
+    "errata_cases": 15,
+    "distractor_notes": 100,
+    "distractor_courses": 2,
+    "target_course_notes": 5,
+    "cross_course_queries": 5,
+    "decay_notes": 6,
+}
+_PLACEHOLDER_RE = re.compile(r"TODO_|待填写|REPLACE_WITH_REAL", re.IGNORECASE)
+_CORPUS_PII_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("email", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")),
+    ("id_card", re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")),
+    ("phone", re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)")),
+    ("student_id", re.compile(r"(?i)(?:学号|student[_\s\-]?id)[:：\s]*[A-Za-z0-9_\-]{4,24}")),
+)
 HONESTY_NOTICE_SYNTHETIC = (
     "SYNTHETIC SMOKE CORPUS ONLY: These metrics verify algorithm behavior on a deterministic "
     "built-in test fixture and are NOT real student/user study results."
@@ -230,6 +249,146 @@ def load_corpus_file(path: Path | str) -> dict[str, Any]:
     out = dict(validated)
     out["corpus_origin"] = "external_corpus"
     return out
+
+
+def _iter_corpus_strings(obj: Any, prefix: str = "") -> Iterable[tuple[str, str]]:
+    if isinstance(obj, str):
+        yield prefix or "$", obj
+    elif isinstance(obj, Mapping):
+        for k, v in obj.items():
+            sub = f"{prefix}.{k}" if prefix else str(k)
+            yield from _iter_corpus_strings(v, sub)
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            sub = f"{prefix}[{idx}]"
+            yield from _iter_corpus_strings(item, sub)
+
+
+def check_plan_b_quotas(corpus: Mapping[str, Any]) -> dict[str, Any]:
+    """Check Plan B Section 6.2 sample quotas, template placeholders, and PII/secret hygiene."""
+    data = validate_eval_corpus(dict(corpus))
+    target_course = str(data["target_course"]).strip()
+    distractor_courses = {
+        str(item.get("course_id") or "").strip()
+        for item in data["distractor_notes"]
+        if isinstance(item, Mapping)
+    } - {"", target_course}
+    decay_perm = sum(
+        1 for item in data["decay_notes"] if isinstance(item, Mapping) and bool(item.get("permanent"))
+    )
+    decay_eph = sum(
+        1 for item in data["decay_notes"] if isinstance(item, Mapping) and not bool(item.get("permanent"))
+    )
+    counts: dict[str, int] = {
+        "ocr_cases": len(data["ocr_cases"]),
+        "errata_cases": len(data["errata_cases"]),
+        "distractor_notes": len(data["distractor_notes"]),
+        "distractor_courses": len(distractor_courses),
+        "target_course_notes": len(data["target_course_notes"]),
+        "cross_course_queries": len(data["cross_course_queries"]),
+        "decay_notes": len(data["decay_notes"]),
+        "decay_permanent_count": decay_perm,
+        "decay_ephemeral_count": decay_eph,
+    }
+    unmet: list[str] = []
+    for key, minimum in PLAN_B_MIN_QUOTAS.items():
+        if counts.get(key, 0) < minimum:
+            unmet.append(f"{key}: {counts.get(key, 0)} < {minimum}")
+    if decay_perm < 1:
+        unmet.append("decay_permanent_count: 0 < 1")
+    if decay_eph < 1:
+        unmet.append("decay_ephemeral_count: 0 < 1")
+
+    placeholder_hits: list[str] = []
+    privacy_findings: list[dict[str, Any]] = []
+    for field_path, text in _iter_corpus_strings(data):
+        if not text:
+            continue
+        if _PLACEHOLDER_RE.search(text):
+            placeholder_hits.append(field_path)
+        for rule_name, pattern in _CORPUS_PII_PATTERNS:
+            hits = pattern.findall(text)
+            if hits:
+                privacy_findings.append({"path": field_path, "rule": rule_name, "count": len(hits)})
+        secret_matches = scan_text(text)
+        if secret_matches:
+            rule_counts: dict[str, int] = {}
+            for m in secret_matches:
+                rule_counts[m.rule] = rule_counts.get(m.rule, 0) + 1
+            for rule_name, cnt in sorted(rule_counts.items()):
+                privacy_findings.append({"path": field_path, "rule": rule_name, "count": cnt})
+
+    ready = not unmet and not placeholder_hits and not privacy_findings
+    return {
+        "ready": ready,
+        "target_course": target_course,
+        "counts": counts,
+        "quotas": dict(PLAN_B_MIN_QUOTAS),
+        "unmet_quotas": unmet,
+        "placeholder_hits": placeholder_hits,
+        "privacy_findings": privacy_findings,
+        "honesty_notice": (
+            "PLAN B QUOTA & HYGIENE CHECK: Validates minimum sample sizes, unreplaced placeholders, "
+            "and secret/PII hygiene without echoing raw sensitive text."
+        ),
+    }
+
+
+def format_quota_markdown(report: Mapping[str, Any]) -> str:
+    status = "READY" if report.get("ready") else "NOT READY"
+    lines = [
+        f"# 方案 B 实验一语料就绪检查（{status}）",
+        "",
+        f"> {report.get('honesty_notice', '')}",
+        "",
+        f"- 目标课程：`{report.get('target_course', '')}`",
+        "",
+        "| 检查项 | 当前数量 | 方案 B 最低要求 | 状态 |",
+        "| --- | ---: | ---: | :---: |",
+    ]
+    counts = report.get("counts") or {}
+    quotas = report.get("quotas") or {}
+    for key, minimum in quotas.items():
+        actual = int(counts.get(key, 0))
+        ok = "OK" if actual >= int(minimum) else "不足"
+        lines.append(f"| `{key}` | {actual} | {minimum} | {ok} |")
+    lines.append(f"| `decay_permanent_count` | {counts.get('decay_permanent_count', 0)} | 1 | {'OK' if int(counts.get('decay_permanent_count', 0)) >= 1 else '不足'} |")
+    lines.append(f"| `decay_ephemeral_count` | {counts.get('decay_ephemeral_count', 0)} | 1 | {'OK' if int(counts.get('decay_ephemeral_count', 0)) >= 1 else '不足'} |")
+    placeholders = list(report.get("placeholder_hits") or [])
+    privacy = list(report.get("privacy_findings") or [])
+    lines.extend(["", f"- 未替换模板占位符：{len(placeholders)} 处"])
+    for item in placeholders[:20]:
+        lines.append(f"  - `{item}`")
+    lines.append(f"- 隐私 / 密钥风险项：{len(privacy)} 项（不回显原文）")
+    for item in privacy[:20]:
+        lines.append(f"  - `{item['path']}` (`{item['rule']}`, count={item['count']})")
+    return "\n".join(lines) + "\n"
+
+
+def format_benchmark_markdown(bench_report: Mapping[str, Any]) -> str:
+    """Format a standalone delete-vs-WAL SQLite scale benchmark as Markdown."""
+    lines = ["## SQLite delete vs WAL 规模微基准", ""]
+    dev_meta = bench_report.get("device_meta") or {}
+    if dev_meta:
+        meta_desc = " / ".join(f"{k}={v}" for k, v in dev_meta.items())
+        lines.extend([f"- 测试设备信息：`{meta_desc}`", ""])
+    lines.extend([
+        "| 模式 | 条数 | 应用层重开初始化 ms | 写入 ms/条 | 检索 P50 ms | 检索 P95 ms | +30d 衰减 ms | 主库字节 | 旁路库字节 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for row in bench_report.get("results") or []:
+        lines.append(
+            f"| `{row['journal_mode']}` | {row['count']} | {row.get('cold_start_ms', 0.0)} | "
+            f"{row['record_ms_per_item']} | "
+            f"{row['search_p50_ms']} | {row['search_p95_ms']} | {row['decay_30d_ms']} | "
+            f"{row['primary_db_bytes']} | {row['sidecar_db_bytes']} |"
+        )
+    lines.extend([
+        "",
+        "> 注：`应用层重开初始化 ms`（`cold_start_ms`）为同进程热页缓存下的重新打开初始化耗时。",
+        "",
+    ])
+    return "\n".join(lines)
 
 
 def run_controlled_eval(corpus: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -576,27 +735,7 @@ def format_eval_markdown(
     ]
     if bench_report is not None:
         lines.extend([
-            "## 二、SQLite delete vs WAL 规模微基准",
-            "",
-        ])
-        dev_meta = bench_report.get("device_meta") or {}
-        if dev_meta:
-            meta_desc = " / ".join(f"{k}={v}" for k, v in dev_meta.items())
-            lines.extend([f"- 测试设备信息：`{meta_desc}`", ""])
-        lines.extend([
-            "| 模式 | 条数 | 应用层重开初始化 ms | 写入 ms/条 | 检索 P50 ms | 检索 P95 ms | +30d 衰减 ms | 主库字节 | 旁路库字节 |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ])
-        for row in bench_report["results"]:
-            lines.append(
-                f"| `{row['journal_mode']}` | {row['count']} | {row.get('cold_start_ms', 0.0)} | "
-                f"{row['record_ms_per_item']} | "
-                f"{row['search_p50_ms']} | {row['search_p95_ms']} | {row['decay_30d_ms']} | "
-                f"{row['primary_db_bytes']} | {row['sidecar_db_bytes']} |"
-            )
-        lines.extend([
-            "",
-            "> 注：`应用层重开初始化 ms`（`cold_start_ms`）为同进程热页缓存下的重新打开初始化耗时。",
+            "## 二、" + format_benchmark_markdown(bench_report).lstrip("# ").strip(),
             "",
         ])
     return "\n".join(lines)
@@ -608,6 +747,7 @@ def build_eval_parser() -> argparse.ArgumentParser:
         description="Run reproducible StudyLedger vs flat-RAG evaluation and SQLite delete/WAL benchmarks.",
     )
     parser.add_argument("--corpus", type=Path, default=None, help="Optional JSON corpus path (default: synthetic_smoke)")
+    parser.add_argument("--check-quotas", action="store_true", help="Validate Plan B quotas, placeholders, and PII/secret hygiene, then exit (0=ready, 1=not ready)")
     parser.add_argument("--bench-counts", default="50,200", help="Comma-separated counts for SQLite benchmark")
     parser.add_argument("--no-bench", action="store_true", help="Skip the SQLite delete vs WAL benchmark")
     parser.add_argument("--device-model", default="", help="Optional real test device model label")
@@ -623,6 +763,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_eval_parser()
     args = parser.parse_args(argv)
     corpus = load_corpus_file(args.corpus) if args.corpus is not None else None
+    if args.check_quotas:
+        target = build_synthetic_smoke_corpus() if corpus is None else corpus
+        quota_report = check_plan_b_quotas(target)
+        if args.format == "json":
+            text = json.dumps(quota_report, ensure_ascii=False, indent=2)
+        else:
+            text = format_quota_markdown(quota_report)
+        if args.output is not None:
+            args.output.write_text(text, encoding="utf-8")
+        else:
+            _write_stdout_utf8(text)
+        return 0 if quota_report["ready"] else 1
     eval_report = run_controlled_eval(corpus)
     bench_report: dict[str, Any] | None = None
     if not args.no_bench:

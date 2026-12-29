@@ -1,0 +1,70 @@
+{
+  "corpus_origin": "template_unfilled",
+  "target_course": "TODO_REPLACE_WITH_REAL_COURSE_ID",
+  "notes": "Plan B Experiment 1 starter template. Replace ALL TODO_ entries with desensitized real course materials (minimum quotas: >=20 ocr_cases, >=15 errata_cases, >=100 distractor_notes across >=2 distractor courses, >=5 target_course_notes, >=5 cross_course_queries, >=6 decay_notes including >=1 permanent and >=1 non-permanent). Verify with: layered-memory-eval --corpus <this_file> --check-quotas",
+  "glossary": [
+    {
+      "canonical_key": "TODO_TERM_KEY_01",
+      "term": "TODO_REPLACE_WITH_REAL_TERM",
+      "aliases": ["TODO_ALIAS_EN_OR_CN"]
+    }
+  ],
+  "ocr_cases": [
+    {
+      "canonical_key": "TODO_OCR_01",
+      "source_type": "ocr_board",
+      "course_week": "TODO_WEEK_01",
+      "question": "TODO_REPLACE_WITH_REAL_QUESTION",
+      "typo_token": "TODO_REAL_OCR_TYPO",
+      "raw_transcript": "TODO_REPLACE_WITH_REAL_OCR_OR_ASR_RAW_TEXT",
+      "typo_summary": "TODO_REPLACE_WITH_REAL_TYPO_SUMMARY",
+      "corrected_summary": "TODO_REPLACE_WITH_REAL_CORRECTED_SUMMARY",
+      "query": "TODO_REPLACE_WITH_REAL_QUERY"
+    }
+  ],
+  "errata_cases": [
+    {
+      "canonical_key": "TODO_ERRATA_01",
+      "course_week_old": "TODO_WEEK_03",
+      "course_week_new": "TODO_WEEK_08",
+      "question": "TODO_REPLACE_WITH_REAL_CONFLICT_QUESTION",
+      "old_summary": "TODO_REPLACE_WITH_REAL_OLD_STATEMENT old_marker_01",
+      "old_marker": "old_marker_01",
+      "new_summary": "TODO_REPLACE_WITH_REAL_NEW_ERRATA_STATEMENT new_marker_01",
+      "new_marker": "new_marker_01",
+      "query": "TODO_REPLACE_WITH_REAL_ERRATA_QUERY"
+    }
+  ],
+  "target_course_notes": [
+    {
+      "canonical_key": "TODO_TARGET_01",
+      "summary": "TODO_REPLACE_WITH_REAL_TARGET_COURSE_NOTE"
+    }
+  ],
+  "distractor_notes": [
+    {
+      "course_id": "TODO_DISTRACTOR_COURSE_A",
+      "summary": "TODO_REPLACE_WITH_REAL_DISTRACTOR_NOTE_A"
+    },
+    {
+      "course_id": "TODO_DISTRACTOR_COURSE_B",
+      "summary": "TODO_REPLACE_WITH_REAL_DISTRACTOR_NOTE_B"
+    }
+  ],
+  "cross_course_queries": [
+    "TODO_REPLACE_WITH_REAL_CROSS_COURSE_QUERY_01"
+  ],
+  "decay_notes": [
+    {
+      "canonical_key": "TODO_DECAY_TEMP_01",
+      "summary": "TODO_REPLACE_WITH_REAL_TEMPORARY_NOTE",
+      "permanent": false
+    },
+    {
+      "canonical_key": "TODO_DECAY_PERM_01",
+      "summary": "TODO_REPLACE_WITH_REAL_CORE_PERMANENT_NOTE",
+      "permanent": true
+    }
+  ],
+  "decay_query": "TODO_REPLACE_WITH_REAL_DECAY_QUERY"
+}

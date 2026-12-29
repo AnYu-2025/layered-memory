@@ -132,6 +132,96 @@ class StudyEvalTest(unittest.TestCase):
             _write_stdout_utf8("中文输出 OK")
         self.assertEqual(raw_buf.getvalue().decode("utf-8").strip(), "中文输出 OK")
 
+    def _full_quota_corpus(self) -> dict[str, object]:
+        return {
+            "target_course": "CS-OS-REAL",
+            "glossary": [{"canonical_key": "tlb", "term": "TLB", "aliases": ["快表"]}],
+            "ocr_cases": [
+                {
+                    "canonical_key": f"ocr-{i}",
+                    "question": f"问题 {i}",
+                    "typo_token": f"错字{i}",
+                    "raw_transcript": f"原文 错字{i}",
+                    "typo_summary": f"错字{i} 摘要 {i}",
+                    "corrected_summary": f"修正 摘要 {i}",
+                    "query": f"摘要 {i}",
+                }
+                for i in range(20)
+            ],
+            "errata_cases": [
+                {
+                    "canonical_key": f"err-{i}",
+                    "question": f"勘误 {i}",
+                    "old_summary": f"旧版 oldm{i}",
+                    "old_marker": f"oldm{i}",
+                    "new_summary": f"新版 newm{i}",
+                    "new_marker": f"newm{i}",
+                    "query": f"勘误 {i}",
+                }
+                for i in range(15)
+            ],
+            "target_course_notes": [
+                {"canonical_key": f"tc-{i}", "summary": f"目标课笔记 {i}"} for i in range(5)
+            ],
+            "distractor_notes": [
+                {"course_id": "CS-NET" if i % 2 == 0 else "CS-DB", "summary": f"干扰笔记 {i}"}
+                for i in range(100)
+            ],
+            "cross_course_queries": [f"查询 {i}" for i in range(5)],
+            "decay_notes": [
+                {"canonical_key": f"d-{i}", "summary": f"临时笔记 {i}", "permanent": i == 0}
+                for i in range(6)
+            ],
+            "decay_query": "笔记",
+        }
+
+    def test_template_passes_schema_but_fails_plan_b_quotas(self) -> None:
+        from layered_memory.study_eval import check_plan_b_quotas, format_quota_markdown
+
+        tpl_path = Path(__file__).resolve().parents[1] / "examples" / "study_corpus_template.json"
+        loaded = load_corpus_file(tpl_path)
+        report = check_plan_b_quotas(loaded)
+        self.assertFalse(report["ready"])
+        self.assertTrue(report["unmet_quotas"])
+        self.assertTrue(report["placeholder_hits"])
+        md = format_quota_markdown(report)
+        self.assertIn("NOT READY", md)
+
+    def test_check_plan_b_quotas_ready_and_flags_privacy_leak(self) -> None:
+        from layered_memory.study_eval import check_plan_b_quotas
+
+        clean = self._full_quota_corpus()
+        ok_report = check_plan_b_quotas(clean)
+        self.assertTrue(ok_report["ready"], ok_report)
+
+        dirty = self._full_quota_corpus()
+        dirty_notes = dirty["target_course_notes"]
+        assert isinstance(dirty_notes, list)
+        dirty_notes[0]["summary"] = "联系 13800138000 或 a@b.com"
+        bad_report = check_plan_b_quotas(dirty)
+        self.assertFalse(bad_report["ready"])
+        rules = {item["rule"] for item in bad_report["privacy_findings"]}
+        self.assertIn("phone", rules)
+        self.assertIn("email", rules)
+        self.assertNotIn("13800138000", json.dumps(bad_report, ensure_ascii=False))
+
+    def test_cli_check_quotas_exit_codes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="lm-quota-cli-") as tmp:
+            tpl_path = Path(__file__).resolve().parents[1] / "examples" / "study_corpus_template.json"
+            buf_fail = io.StringIO()
+            with redirect_stdout(buf_fail):
+                rc_fail = eval_main(["--corpus", str(tpl_path), "--check-quotas", "--format", "json"])
+            self.assertEqual(rc_fail, 1)
+            self.assertFalse(json.loads(buf_fail.getvalue())["ready"])
+
+            full_path = Path(tmp) / "full.json"
+            full_path.write_text(json.dumps(self._full_quota_corpus(), ensure_ascii=False), encoding="utf-8")
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                rc_ok = eval_main(["--corpus", str(full_path), "--check-quotas", "--format", "json"])
+            self.assertEqual(rc_ok, 0)
+            self.assertTrue(json.loads(buf_ok.getvalue())["ready"])
+
 
 if __name__ == "__main__":
     unittest.main()

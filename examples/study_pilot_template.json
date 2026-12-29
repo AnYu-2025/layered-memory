@@ -1,0 +1,27 @@
+{
+  "data_origin": "template_unfilled",
+  "protocol_version": "plan-b-exp3-v1",
+  "target_course": "TODO_REPLACE_WITH_REAL_COURSE_ID",
+  "window_days": "5-7 days (preliminary target: 10-15 real participants)",
+  "closed_book_delay_hours": 48,
+  "p_value": null,
+  "honesty_notice": "TEMPLATE ONLY: Do NOT fabricate participant counts, scores, or quotes. Raw participant_code values are immediately pseudonymized with per-DB random-salt HMAC-SHA256 by StudyPilotService.enroll_participant; p_value stays intentionally omitted (null).",
+  "participants": [
+    {
+      "participant_code": "TODO_PARTICIPANT_CODE_01",
+      "arm": "control_direct_summary",
+      "trial_days_completed": null,
+      "consent_confirmed": false
+    },
+    {
+      "participant_code": "TODO_PARTICIPANT_CODE_02",
+      "arm": "treatment_guardrail_recall",
+      "trial_days_completed": null,
+      "consent_confirmed": false
+    }
+  ],
+  "quiz_records_schema_note": "Submit real attempts via layered-memory-pilot quiz or POST /api/study/pilot/quiz with study_ts and quiz_ts (>=48h apart). Free-text quiz responses are scored and discarded immediately.",
+  "deidentified_feedback_notes": [
+    "TODO_REPLACE_WITH_REAL_DESENSITIZED_OBSERVATION"
+  ]
+}

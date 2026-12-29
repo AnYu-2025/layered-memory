@@ -916,6 +916,27 @@ class StudyWebServerTest(unittest.TestCase):
         )
         self.assertEqual(st_cross, 403)
 
+    def test_eval_benchmark_endpoint_isolated_and_validates_counts(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+        st, _, data = self._req(
+            port,
+            "POST",
+            "/api/study/eval/benchmark",
+            headers=h,
+            body=json.dumps({"counts": [10], "compare_wal": True, "device_meta": {"model": "TestHandset"}}).encode("utf-8"),
+        )
+        self.assertEqual(st, 200)
+        assert isinstance(data, dict)
+        modes = {r["journal_mode"] for r in data["result"]["report"]["results"]}
+        self.assertEqual(modes, {"delete", "wal"})
+        self.assertIn("TestHandset", data["result"]["markdown"])
+        for bad in ({"counts": []}, {"counts": [True]}, {"counts": [2001]}, {"counts": [1, 2, 3, 4, 5, 6]}):
+            st_bad, _, _ = self._req(
+                port, "POST", "/api/study/eval/benchmark", headers=h, body=json.dumps(bad).encode("utf-8")
+            )
+            self.assertEqual(st_bad, 400, msg=str(bad))
+
 
 if __name__ == "__main__":
     unittest.main()

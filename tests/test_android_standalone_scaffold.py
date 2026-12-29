@@ -408,3 +408,13 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         ):
             self.assertIn(token, activity_java)
         self.assertIn("EXTRA_PREFER_OFFLINE", readme)
+
+    def test_mobile_runtime_on_device_benchmark_isolated(self) -> None:
+        runtime = _load_runtime()
+        res = runtime.run_on_device_benchmark((10,), compare_wal=True, device_meta={"model": "OPPO-Test"})
+        self.assertTrue(res["ok"])
+        modes = {row["journal_mode"] for row in res["report"]["results"]}
+        self.assertEqual(modes, {"delete", "wal"})
+        self.assertIn("OPPO-Test", res["markdown"])
+        with self.assertRaises(ValueError):
+            runtime.run_on_device_benchmark((2500,))
