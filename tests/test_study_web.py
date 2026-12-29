@@ -927,6 +927,7 @@ class StudyWebServerTest(unittest.TestCase):
             "/api/study/eval/benchmark",
             headers=h,
             body=json.dumps({"counts": [10], "compare_wal": True, "device_meta": {"model": "TestHandset"}}).encode("utf-8"),
+            timeout=30.0,
         )
         self.assertEqual(st, 200)
         assert isinstance(data, dict)
