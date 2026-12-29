@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import platform
 import re
 import subprocess
@@ -23,6 +24,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,16 @@ PROPS_OF_INTEREST = (
     "ro.build.version.sdk",
     "ro.build.version.oplusrom",
     "ro.build.display.id",
+)
+_STUDY_API_META_KEYS = (
+    "model",
+    "soc",
+    "os",
+    "ram",
+    "ro.product.manufacturer",
+    "ro.product.model",
+    "ro.build.version.sdk",
+    "ro.build.version.oplusrom",
 )
 _PROP_LINE_RE = re.compile(r"^\[([^\]]+)\]:\s*\[(.*)\]$")
 _MEMTOTAL_RE = re.compile(r"^MemTotal:\s*(\d+)\s*kB", re.MULTILINE | re.IGNORECASE)
@@ -190,6 +202,37 @@ def _measure_cold_starts(
     }
 
 
+def _sanitize_md_code(value: Any) -> str:
+    """Keep inline Markdown code spans single-line and free of raw backticks."""
+    return str(value).replace("\r", " ").replace("\n", " ").replace("`", "'").strip()
+
+
+def summarize_device_meta_for_api(device_meta: Mapping[str, Any], *, max_keys: int = 12) -> dict[str, str]:
+    """Select a concise device metadata subset within the StudyLedger API key limit (<= 12)."""
+    limit = min(max(1, max_keys), 12)
+    summary: dict[str, str] = {}
+    for key in _STUDY_API_META_KEYS:
+        if len(summary) >= limit:
+            break
+        val = device_meta.get(key)
+        if val is None:
+            continue
+        ks = str(key).strip()[:32]
+        vs = str(val).strip()[:128]
+        if ks and vs:
+            summary[ks] = vs
+    if summary:
+        return summary
+    for key, val in device_meta.items():
+        if len(summary) >= limit:
+            break
+        ks = str(key).strip()[:32]
+        vs = str(val).strip()[:128]
+        if ks and vs:
+            summary[ks] = vs
+    return summary
+
+
 def _run_forwarded_study_benchmark(
     adb: str,
     *,
@@ -202,7 +245,8 @@ def _run_forwarded_study_benchmark(
     local_port_raw = _run_adb(adb, ["forward", "tcp:0", f"tcp:{int(remote_port)}"], serial=serial).strip()
     local_port = int(local_port_raw)
     try:
-        payload = json.dumps({"counts": counts, "compare_wal": True, "device_meta": device_meta}).encode("utf-8")
+        api_meta = summarize_device_meta_for_api(device_meta)
+        payload = json.dumps({"counts": counts, "compare_wal": True, "device_meta": api_meta}).encode("utf-8")
         req = urllib.request.Request(
             f"http://127.0.0.1:{local_port}/api/study/eval/benchmark",
             data=payload,
@@ -231,15 +275,15 @@ def format_oppo_bench_markdown(report: dict[str, Any]) -> str:
     lines = [
         "# 方案 B 实验二：真机 / 基线性能压测报告",
         "",
-        f"> **执行目标**：`{target}`  ",
+        f"> **执行目标**：`{_sanitize_md_code(target)}`  ",
         f"> **诚实声明**：{report.get('honesty_notice', '')}",
         "",
         "## 一、设备与产物信息",
         "",
-        f"- 机型：`{meta.get('model', '待填写')}`",
-        f"- SoC / 平台：`{meta.get('soc', '待填写')}`",
-        f"- 系统版本：`{meta.get('os', '待填写')}`",
-        f"- 内存：`{meta.get('ram', '待填写')}`",
+        f"- 机型：`{_sanitize_md_code(meta.get('model', '待填写'))}`",
+        f"- SoC / 平台：`{_sanitize_md_code(meta.get('soc', '待填写'))}`",
+        f"- 系统版本：`{_sanitize_md_code(meta.get('os', '待填写'))}`",
+        f"- 内存：`{_sanitize_md_code(meta.get('ram', '待填写'))}`",
     ]
     sizes = report.get("sizes") or {}
     if sizes:
@@ -273,7 +317,7 @@ def format_oppo_bench_markdown(report: dict[str, Any]) -> str:
 
 def _parse_counts(raw: str) -> list[int]:
     counts = [int(p.strip()) for p in raw.split(",") if p.strip()]
-    if not counts or any(c < 1 or c > 2000 for c in counts):
+    if not counts or len(counts) > 5 or any(c < 1 or c > 2000 for c in counts):
         raise ValueError("counts must be 1..5 integers within [1, 2000]")
     return counts
 
@@ -290,7 +334,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ready-timeout", type=float, default=20.0, help="Seconds to wait for LM_STANDALONE ready")
     parser.add_argument("--counts", default="100,500,2000", help="Scale benchmark counts (comma-separated)")
     parser.add_argument("--study-port", type=int, default=None, help="Optional StudyLedger loopback port on device")
-    parser.add_argument("--study-token", default=None, help="Optional StudyLedger X-LM-Operator-Token")
+    parser.add_argument(
+        "--study-token",
+        default=None,
+        help="Optional StudyLedger X-LM-Operator-Token (prefer LM_STUDY_TOKEN env var to avoid exposing it in ps)",
+    )
     parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON report output path")
     parser.add_argument("--markdown-out", type=Path, default=None, help="Optional Markdown report output path")
     return parser
@@ -332,12 +380,13 @@ def main(argv: list[str] | None = None) -> int:
         sizes = _probe_apk_and_db_sizes(args.adb, serial=args.serial)
         cold = _measure_cold_starts(args.adb, args.cold_runs, serial=args.serial, ready_timeout_sec=args.ready_timeout)
         scale_bench: dict[str, Any] | None = None
-        if args.study_port is not None and args.study_token:
+        study_token = (args.study_token or os.environ.get("LM_STUDY_TOKEN") or "").strip()
+        if args.study_port is not None and study_token:
             scale_bench = _run_forwarded_study_benchmark(
                 args.adb,
                 serial=args.serial,
                 remote_port=args.study_port,
-                token=args.study_token,
+                token=study_token,
                 counts=counts,
                 device_meta=dev_meta,
             )
