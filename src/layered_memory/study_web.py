@@ -28,7 +28,12 @@ from urllib.parse import parse_qs, urlparse
 from layered_memory import DAY, Access, Detail, MemoryService, __version__
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.grounding import ground_claim
-from layered_memory.study_eval import format_eval_markdown, run_controlled_eval
+from layered_memory.study_eval import (
+    format_benchmark_markdown,
+    format_eval_markdown,
+    run_controlled_eval,
+    run_scale_benchmark,
+)
 from layered_memory.study_guardrail import StudyLedgerService
 from layered_memory.study_ingest import StudyIngestService
 from layered_memory.study_pilot import StudyPilotService, format_pilot_markdown, run_pilot_smoke
@@ -433,6 +438,41 @@ class StudyWebApp:
                 "result": {
                     "report": report,
                     "markdown": format_eval_markdown(report),
+                },
+            }
+
+        if path == "/api/study/eval/benchmark":
+            raw_counts = payload.get("counts", [100, 500])
+            if not isinstance(raw_counts, list) or not raw_counts or len(raw_counts) > 5:
+                raise ValueError("counts must be a non-empty list of 1 to 5 integers")
+            counts: list[int] = []
+            for item in raw_counts:
+                if isinstance(item, bool) or not isinstance(item, int):
+                    raise ValueError("counts entries must be integers (not booleans)")
+                if item < 1 or item > 2000:
+                    raise ValueError(f"benchmark count {item} out of range [1, 2000]")
+                counts.append(item)
+            compare_wal = _req_bool(payload.get("compare_wal", True), "compare_wal")
+            raw_meta = payload.get("device_meta")
+            device_meta: dict[str, str] = {}
+            if raw_meta is not None:
+                if not isinstance(raw_meta, dict) or len(raw_meta) > 12:
+                    raise ValueError("device_meta must be a JSON object with at most 12 entries")
+                for k, v in raw_meta.items():
+                    ks = str(k).strip()[:32]
+                    vs = str(v).strip()[:128]
+                    if ks and vs:
+                        device_meta[ks] = vs
+            bench_report = run_scale_benchmark(
+                counts,
+                compare_wal=compare_wal,
+                device_meta=device_meta or None,
+            )
+            return {
+                "ok": True,
+                "result": {
+                    "report": bench_report,
+                    "markdown": format_benchmark_markdown(bench_report),
                 },
             }
 

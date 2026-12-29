@@ -4,6 +4,15 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Direction 2 experiment templates, Plan B quota/hygiene validator, and OPPO real-device benchmark harness:
+  - Added `examples/study_corpus_template.json` and `examples/study_pilot_template.json` (strictly `template_unfilled` placeholders with `p_value: null` and zero fabricated numbers).
+  - Added `check_plan_b_quotas`, `format_quota_markdown`, `format_benchmark_markdown`, and CLI `--check-quotas` to `src/layered_memory/study_eval.py` (enforcing Plan B Section 6.2 quotas, placeholder detection, and PII/secret scanning without echoing raw sensitive text).
+  - Added isolated `POST /api/study/eval/benchmark` (`study_web.py`), `mobile_runtime.run_on_device_benchmark(...)`, and an in-app **端侧规模压测（delete vs WAL）** panel with one-click Markdown copy in `study_ui.html`.
+  - Added `scripts/oppo_device_bench.py` (real-device `adb` hardware/APK/DB/cold-start probe + optional forwarded scale benchmark with `<=12`-key `device_meta` summary cap, `1..5` count validation, and `LM_STUDY_TOKEN` env fallback, plus explicitly labeled `--mode host-baseline`) and `docs/EXPERIMENTS-GUIDE.md`.
+  - Sanitized backticks and newlines in `format_benchmark_markdown()` and `format_oppo_bench_markdown()` inline device metadata spans.
+    - Added 12 regression tests across `tests/test_study_eval.py`, `tests/test_study_web.py`, `tests/test_android_standalone_scaffold.py`, and `tests/test_oppo_device_bench.py`. After syncing with `main` (PR #31 / #40 / #41 / #42 / #43), the suite now has **988 tests**.
+    
+
 - Zero-dependency portable offline sync bundles for Phone ↔ Desktop:
   - Added `src/layered_memory/sync_bundle.py` with read-only `export_sync_bundle`, `verify_sync_bundle`, and `preview_sync_import`, plus `apply_sync_import` that records new L1 memories through public `MemoryService.record_point` / `consolidate`. Bundles use `format_version: 1`, `schema_version: 4`, and a SHA-256 over canonical sorted JSON of `items`. Forgotten, expired, out-of-scope, and permission-gated memories are excluded. Confirmed/permanent local memories are never overwritten; `conflict_policy` is `skip`, `keep_local`, or `record_as_point`. Applying the same bundle twice writes nothing on the second pass.
   - Wired CLI `export-sync` / `import-sync` (`--dry-run` preview by default, `--apply` + `--conflict-policy`), read-only MCP tools `memory_export_sync_bundle` / `memory_preview_sync_import`, and Android standalone `mobile_runtime.export_sync_bundle` / `preview_sync_import`.

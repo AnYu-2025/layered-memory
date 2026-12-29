@@ -472,6 +472,34 @@ def export_snapshot(dest_dir: str | None = None) -> dict[str, Any]:
         return {**manifest.to_dict(), "ok": True, "path": str(out_path)}
 
 
+def run_on_device_benchmark(
+    counts: list[int] | tuple[int, ...] = (100, 500, 2000),
+    *,
+    compare_wal: bool = True,
+    device_meta: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run an isolated delete-vs-WAL scale benchmark without touching user data."""
+    from layered_memory.study_eval import format_benchmark_markdown, run_scale_benchmark
+
+    clean_counts: list[int] = []
+    for item in counts:
+        if isinstance(item, bool) or not isinstance(item, int) or item < 1 or item > 2000:
+            raise ValueError(f"benchmark count {item!r} must be an integer in [1, 2000]")
+        clean_counts.append(item)
+    if not clean_counts or len(clean_counts) > 5:
+        raise ValueError("counts must contain 1 to 5 integers")
+    report = run_scale_benchmark(
+        clean_counts,
+        compare_wal=bool(compare_wal),
+        device_meta=device_meta,
+    )
+    return {
+        "ok": True,
+        "report": report,
+        "markdown": format_benchmark_markdown(report),
+    }
+
+
 def record_shared_text(text: str) -> dict[str, Any]:
     """Record ACTION_SEND text as a point and consolidate it immediately."""
     body = (text or "").strip()

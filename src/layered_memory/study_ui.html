@@ -693,6 +693,8 @@
     lastErrataResult: null,
     relayExportText: "",
     evalSmokeResult: null,
+    benchResult: null,
+    benchPreset: "50,200",
     lastDraftResult: null,
     activeHints: [],
     pilotSmokeResult: null,
@@ -1522,9 +1524,26 @@
       <div class="card">
         <h2>可控对照评测冒烟（合成语料 · 非真实用户数据）</h2>
         <p class="muted">在隔离临时目录运行 Naive Flat RAG 基线 vs StudyLedger 对照实验，不修改当前课程数据库，结果明确标注为 <code>synthetic_smoke</code>。</p>
-        <div class="btn-row" style="margin-top:4px;margin-bottom:8px;">
+        <div class="btn-row" style="margin-top:4px;margin-bottom:8px;align-items:center;">
           <button class="btn teal sm" id="btn-run-eval-smoke">运行对照评测冒烟（合成语料）</button>
+          <select id="sel-bench-preset" style="width:auto;min-width:150px;">
+            <option value="50,200" ${StudyStore.benchPreset === "50,200" ? "selected" : ""}>快速压测 (50 / 200)</option>
+            <option value="100,500,2000" ${StudyStore.benchPreset === "100,500,2000" ? "selected" : ""}>方案B全量 (100 / 500 / 2000)</option>
+          </select>
+          <button class="btn secondary sm" id="btn-run-scale-bench">端侧规模压测（delete vs WAL）</button>
+          ${StudyStore.benchResult ? `<button class="btn secondary sm" id="btn-copy-bench-md">复制 Markdown 压测表</button>` : ""}
         </div>
+        ${StudyStore.benchResult ? (() => {
+          const br = StudyStore.benchResult.report;
+          return `
+            <div class="note-sub" style="margin:6px 0;">规模压测环境：<code>${esc(br.platform)}</code> / Python <code>${esc(br.python_version)}</code>（隔离临时目录运行，不影响当前课程数据）</div>
+            <div class="table-wrap" style="margin-bottom:10px;"><table>
+              <thead><tr><th>模式</th><th>条数</th><th>重开初始化 ms</th><th>写入 ms/条</th><th>检索 P50 ms</th><th>检索 P95 ms</th><th>+30d 衰减 ms</th><th>主库字节</th><th>旁路库字节</th></tr></thead>
+              <tbody>
+                ${(br.results || []).map((row) => `<tr><td><code>${esc(row.journal_mode)}</code></td><td>${esc(row.count)}</td><td>${esc(row.cold_start_ms)}</td><td>${esc(row.record_ms_per_item)}</td><td>${esc(row.search_p50_ms)}</td><td>${esc(row.search_p95_ms)}</td><td>${esc(row.decay_30d_ms)}</td><td>${esc(row.primary_db_bytes)}</td><td>${esc(row.sidecar_db_bytes)}</td></tr>`).join("")}
+              </tbody>
+            </table></div>`;
+        })() : ""}
         ${StudyStore.evalSmokeResult ? (() => {
           const ev = StudyStore.evalSmokeResult.report;
           const m = ev.metrics;
@@ -2360,6 +2379,39 @@
       } catch (e) {
         btnEval.disabled = false;
         showToast(e.message, "error");
+      }
+    };
+
+    const selBenchPreset = document.getElementById("sel-bench-preset");
+    if (selBenchPreset) selBenchPreset.onchange = () => {
+      StudyStore.benchPreset = selBenchPreset.value || "50,200";
+    };
+    const btnBench = document.getElementById("btn-run-scale-bench");
+    if (btnBench) btnBench.onclick = async () => {
+      try {
+        btnBench.disabled = true;
+        const preset = (document.getElementById("sel-bench-preset") || {}).value || StudyStore.benchPreset || "50,200";
+        StudyStore.benchPreset = preset;
+        const counts = preset.split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 1);
+        showToast(`正在隔离临时库执行规模压测 (${counts.join("/")})，请稍候…`);
+        const r = await StudyApi.post("/api/study/eval/benchmark", { counts, compare_wal: true });
+        StudyStore.benchResult = r.result;
+        render();
+        showToast("端侧规模压测完成（delete vs WAL）");
+      } catch (e) {
+        btnBench.disabled = false;
+        showToast(e.message, "error");
+      }
+    };
+    const btnCopyBench = document.getElementById("btn-copy-bench-md");
+    if (btnCopyBench) btnCopyBench.onclick = async () => {
+      const md = (StudyStore.benchResult && StudyStore.benchResult.markdown) || "";
+      if (!md) return;
+      try {
+        await navigator.clipboard.writeText(md);
+        showToast("已复制 Markdown 压测表");
+      } catch (_e) {
+        showToast("剪贴板不可用，请手动选中表格复制", "warn");
       }
     };
 
