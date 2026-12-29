@@ -97,6 +97,10 @@ public final class MainActivity extends Activity {
 
         bindTabs();
         bindActions();
+        if (ocrHelper != null) {
+            ocrHelper.restoreState(savedInstanceState);
+            ocrHelper.sweepStaleCaptures();
+        }
         showTab(TAB_STUDY);
         startEmbeddedEngine();
         if (savedInstanceState == null) handleShareIntent(getIntent());
@@ -232,6 +236,14 @@ public final class MainActivity extends Activity {
             if (!result.getBoolean("ok")) throw new IllegalStateException("Backup failed");
             return result.getLong("size_bytes");
         });
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (ocrHelper != null) {
+            ocrHelper.saveState(outState);
+        }
     }
 
     @Override
@@ -733,7 +745,16 @@ public final class MainActivity extends Activity {
                     @Override
                     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                         studyLoaded = false;
-                        studyStatus.setText("StudyLedger renderer restarted; use native tabs.");
+                        if (studyView != null) {
+                            studyHost.removeView(studyView);
+                            try {
+                                studyView.destroy();
+                            } catch (Throwable ignored) {
+                                // Renderer already exited.
+                            }
+                            studyView = null;
+                        }
+                        studyStatus.setText("StudyLedger renderer restarted; tap StudyLedger to reload.");
                         return true;
                     }
                 });
@@ -885,7 +906,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (ocrHelper != null) {
+        if (ocrHelper != null && isFinishing() && !isChangingConfigurations()) {
             ocrHelper.cleanup();
         }
         backupExport.destroy();

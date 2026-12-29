@@ -382,3 +382,29 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         self.assertIn("start_study_server", activity_java)
         self.assertIn("StudyAndroid", activity_java)
         self.assertIn("__studyReceiveNativeInput", activity_java)
+
+    def test_android_ocr_lifecycle_offline_voice_and_webview_recovery(self) -> None:
+        pkg = APP / "src" / "main" / "java" / "com" / "layeredmemory" / "standalone"
+        ocr_java = _read(pkg / "OcrCaptureHelper.java")
+        activity_java = _read(pkg / "MainActivity.java")
+        readme = _read(STANDALONE / "README.md")
+        for token in (
+            "STATE_PENDING_PHOTO",
+            "saveState",
+            "restoreState",
+            "sweepStaleCaptures",
+            "getCanonicalPath",
+            "EXTRA_PREFER_OFFLINE",
+        ):
+            self.assertIn(token, ocr_java)
+        self.assertNotIn("Log.", ocr_java)
+        for token in (
+            "onSaveInstanceState",
+            "restoreState",
+            "sweepStaleCaptures",
+            "isFinishing() && !isChangingConfigurations()",
+            "studyHost.removeView(studyView)",
+            "studyView = null",
+        ):
+            self.assertIn(token, activity_java)
+        self.assertIn("EXTRA_PREFER_OFFLINE", readme)
