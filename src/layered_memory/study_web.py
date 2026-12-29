@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 from layered_memory import DAY, Access, Detail, MemoryService, __version__
 from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.grounding import ground_claim
 from layered_memory.study_eval import format_eval_markdown, run_controlled_eval
 from layered_memory.study_guardrail import StudyLedgerService
 from layered_memory.study_ingest import StudyIngestService
@@ -103,6 +104,32 @@ def _req_str(val: Any, name: str, *, allow_empty: bool = False) -> str:
     if not allow_empty and not val.strip():
         raise ValueError(f"{name} must not be empty")
     return val if allow_empty else val.strip()
+
+
+STUDY_GROUND_CLAIM_MAX_CHARS = 2000
+STUDY_GROUND_CLAIM_MAX_LIMIT = 20
+STUDY_GROUND_CLAIM_DEFAULT_LIMIT = 5
+
+
+def _req_ground_limit(val: Any) -> int:
+    if val is None:
+        return STUDY_GROUND_CLAIM_DEFAULT_LIMIT
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError("limit must be an integer (not boolean)")
+    if val < 1 or val > STUDY_GROUND_CLAIM_MAX_LIMIT:
+        raise ValueError(f"limit must be within [1, {STUDY_GROUND_CLAIM_MAX_LIMIT}]; got {val}")
+    return val
+
+
+def _req_ground_claim(val: Any) -> str:
+    if not isinstance(val, str):
+        raise ValueError("claim must be a string")
+    text = val.strip()
+    if not text:
+        raise ValueError("claim must not be empty")
+    if len(text) > STUDY_GROUND_CLAIM_MAX_CHARS:
+        raise ValueError(f"claim exceeds {STUDY_GROUND_CLAIM_MAX_CHARS} characters")
+    return text
 
 
 def _as_str_list(val: Any) -> list[str]:
@@ -588,6 +615,29 @@ class StudyWebApp:
                     _req_str(payload.get("canonical_key"), "canonical_key"),
                 )
                 return {"ok": True, "result": {"deleted": deleted}}
+
+            if path == "/api/study/ground-claim":
+                claim = _req_ground_claim(payload.get("claim"))
+                limit = _req_ground_limit(payload.get("limit") if "limit" in payload else None)
+                include_unconfirmed = payload.get("include_unconfirmed", True)
+                if not isinstance(include_unconfirmed, bool):
+                    raise ValueError("include_unconfirmed must be a boolean")
+                report = ground_claim(
+                    self.svc,
+                    claim,
+                    acc,
+                    limit=limit,
+                    now=eff_now,
+                    include_unconfirmed=include_unconfirmed,
+                )
+                citations = list(report.get("citations") or [])
+                matches = [item for item in citations if not item.get("conflict_signals")]
+                contradictions = [item for item in citations if item.get("conflict_signals")]
+                result = dict(report)
+                result["matches"] = matches
+                result["contradictions"] = contradictions
+                result["read_only"] = True
+                return {"ok": True, "result": result}
 
             if path == "/api/study/search/hybrid":
                 query = _req_str(payload.get("query", ""), "query", allow_empty=True)

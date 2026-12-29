@@ -4,6 +4,13 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- StudyLedger read-only claim grounding, concurrency stress, and core-ops benchmark:
+  - Added `POST /api/study/ground-claim` in `study_web.py`, guarded by the same `X-LM-Operator-Token` + CSRF + Origin / `Sec-Fetch-Site` checks as other StudyLedger POST endpoints. The handler validates a non-empty `claim` (max 2000 characters) and optional integer `limit` in `[1, 20]` (booleans rejected), then calls read-only `ground_claim(...)` against the local `MemoryService` and returns `verdict`, `confidence`, `matches`, and `contradictions` without mutating the database or creating lazy tables.
+  - Added a compact **声明核验（Grounding）** card on the StudyLedger search view so desktop and Android standalone users can paste a note or errata claim and inspect the verdict pill plus L1 evidence snippets. Every rendered field goes through `esc(...)`.
+  - Added `tests/test_concurrency_and_scale.py` for threaded `record_point` + `consolidate` + `search` + `ground_claim` + `preview_decay` + `doctor` under DELETE and WAL, requiring no unhandled `database is locked`, `PRAGMA integrity_check == "ok"`, `application_id == 0x4D454D33`, and `user_version == 4`.
+  - Added stdlib-only `scripts/bench_core_ops.py` (`--counts 100,500`, `--json`, `--markdown`) that measures live p50/p95 latencies in an isolated `TemporaryDirectory` and never opens a user database.
+  - Added 6 regression tests, bringing the suite to 966. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged.
+
 - Deterministic invariant fuzzing and CJK/English grounding quality:
   - Added `tests/test_invariants_fuzz.py`, a stdlib `random.Random(seed)` property suite over `MemoryService` and read-only grounding. After randomized record/consolidate/confirm/edit/forget/ticket/attest/decay sequences it checks `PRAGMA application_id == 0x4D454D33`, `PRAGMA user_version == 4`, and doctor `status == "ok"`; multi-principal search/`ground_claim`/`memory_provenance` isolation; staged 30/45/60/75/90-day decay monotonicity with permanent-pin survival; ticket and attestation replay rejection; and grounding read-only purity (no row mutation, no lazy companion tables).
   - Strengthened `src/layered_memory/grounding.py` CJK phrase alignment and bilingual fact normalization: `2026年12月` matches `2026-12`, `50%` matches `0.5` and `百分之五十`, and Chinese cues `并非` / `不再` / `禁用` / `停用` / `改用` flip polarity. Near-name CJK claims such as `南京大学` vs `北京大学` no longer count as supported. Public `ground_claim` / `ground_claims` / `memory_provenance` APIs and verdicts are unchanged.
