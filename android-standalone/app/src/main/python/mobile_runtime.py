@@ -27,6 +27,7 @@ from layered_memory.doctor import report_json, run_doctor as doctor_run
 from layered_memory.grounding import ground_claim
 from layered_memory.snapshots import create_snapshot, verify_snapshot
 from layered_memory.sync_bundle import (
+    apply_sync_import as apply_sync_import_payload,
     export_sync_bundle as export_sync_bundle_payload,
     preview_sync_import as preview_sync_import_payload,
 )
@@ -545,6 +546,30 @@ def preview_sync_import(bundle: Any) -> dict[str, Any]:
     if isinstance(bundle, str):
         parsed = json.loads(bundle)
     payload = preview_sync_import_payload(service, _access(), parsed)
+    payload["ok"] = True
+    return payload
+
+
+def apply_sync_import(
+    bundle: Any,
+    conflict_policy: str = "skip",
+) -> dict[str, Any]:
+    """Apply a verified sync bundle onto the on-device database.
+
+    ``bundle`` may be a dict or a JSON object string from the Java host.
+    Confirmed or permanent local memories are never overwritten. Stdlib-only;
+    never logs bundle contents or operator tokens.
+    """
+    service = _require_service()
+    parsed: Any = bundle
+    if isinstance(bundle, str):
+        parsed = json.loads(bundle)
+    payload = apply_sync_import_payload(
+        service,
+        _access(),
+        parsed,
+        conflict_policy=str(conflict_policy),
+    )
     payload["ok"] = True
     return payload
 

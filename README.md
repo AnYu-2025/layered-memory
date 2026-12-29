@@ -33,7 +33,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警、声明溯源/主张接地与零依赖离线同步包等表征测试。全量 **990** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警、声明溯源/主张接地与零依赖离线同步包等表征测试。全量 **996** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -249,7 +249,9 @@ layered-memory --db memory.db --owner u --session s --project p provenance --id 
 
 ### 零依赖离线同步包
 
-`src/layered_memory/sync_bundle.py` 在不改 Schema v4、`service.py` 的前提下，把当前 `Access` 可见、未遗忘、未过期的 L1 记忆导出为确定性 JSON 信封（`format_version: 1`，`schema_version: 4`，`sha256` 覆盖 canonical `items`）。`export-sync` 只读，可写 `--out` 或 stdout。`import-sync` 默认 `--dry-run` 预览，把每条来件标成 `identical` / `new` / `conflict`，并标明本地是否已确认/永久。`--apply` 支持 `--conflict-policy skip|keep_local|record_as_point`，永不覆盖已确认的本地记忆；同一包二次导入写入数为 0。MCP 只读工具为 `memory_export_sync_bundle` 与 `memory_preview_sync_import`。Android standalone 通过 `mobile_runtime.export_sync_bundle` / `preview_sync_import` 使用同一套 stdlib 实现。
+`src/layered_memory/sync_bundle.py` 在不改 Schema v4、`service.py` 的前提下，把当前 `Access` 可见、未遗忘、未过期的 L1 记忆导出为确定性 JSON 信封（`format_version: 1`，`schema_version: 4`，`sha256` 覆盖 canonical `items`）。`export-sync` 只读，可写 `--out` 或 stdout。`import-sync` 默认 `--dry-run` 预览，把每条来件标成 `identical` / `new` / `conflict`，并标明本地是否已确认/永久。`--apply` 支持 `--conflict-policy skip|keep_local|record_as_point`，永不覆盖已确认的本地记忆；同一包二次导入写入数为 0。MCP 只读工具为 `memory_export_sync_bundle` 与 `memory_preview_sync_import`。Android standalone 通过 `mobile_runtime.export_sync_bundle` / `preview_sync_import` / `apply_sync_import` 使用同一套 stdlib 实现。
+
+StudyLedger 工作台提供 token 保护的 `POST /api/study/sync/export`、`POST /api/study/sync/preview` 与 `POST /api/study/sync/apply`（同样走 CSRF + Origin / `Sec-Fetch-Site` 守卫）。导出与预览只读；预览返回 `{counts: {new, identical, conflict}, items}`；导入校验 SHA-256 与 `conflict_policy`（`skip` / `keep_local` / `record_as_point`），永不覆盖已确认/永久的本地记忆。账本页提供「手机↔电脑离线同步包（Sync Bundle）」面板：一键导出 `.json`、只读预览差异、选择冲突策略后幂等导入。
 
 StudyLedger 工作台提供同样只读的 `POST /api/study/ground-claim`（`X-LM-Operator-Token` + CSRF + Origin / `Sec-Fetch-Site` 守卫），以及检索页上的「声明核验（Grounding）」卡片。桌面与 Android 独立 APK 均可粘贴笔记或勘误声明，查看 `supported` / `weakly_supported` / `contradicted` / `ungrounded` 与 L1 证据摘录。核心操作延迟可用 `PYTHONPATH=src python3 scripts/bench_core_ops.py --counts 100,500 --json` 在隔离临时库上实测。
 

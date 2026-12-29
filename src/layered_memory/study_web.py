@@ -38,6 +38,15 @@ from layered_memory.study_guardrail import StudyLedgerService
 from layered_memory.study_ingest import StudyIngestService
 from layered_memory.study_pilot import StudyPilotService, format_pilot_markdown, run_pilot_smoke
 from layered_memory.study_relay import StudyRelayService
+from layered_memory.sync_bundle import (
+    CONFLICT_POLICIES,
+    MAX_BUNDLE_BYTES,
+    MAX_LIMIT as SYNC_MAX_LIMIT,
+    apply_sync_import,
+    export_sync_bundle,
+    preview_sync_import,
+    verify_sync_bundle,
+)
 from layered_memory.web import (
     DEFAULT_MAX_BODY_BYTES,
     DEFAULT_REQUEST_TIMEOUT_SEC,
@@ -114,6 +123,8 @@ def _req_str(val: Any, name: str, *, allow_empty: bool = False) -> str:
 STUDY_GROUND_CLAIM_MAX_CHARS = 2000
 STUDY_GROUND_CLAIM_MAX_LIMIT = 20
 STUDY_GROUND_CLAIM_DEFAULT_LIMIT = 5
+STUDY_SYNC_MAX_LIMIT = SYNC_MAX_LIMIT
+STUDY_SYNC_CONFLICT_POLICIES = CONFLICT_POLICIES
 
 
 def _req_ground_limit(val: Any) -> int:
@@ -135,6 +146,62 @@ def _req_ground_claim(val: Any) -> str:
     if len(text) > STUDY_GROUND_CLAIM_MAX_CHARS:
         raise ValueError(f"claim exceeds {STUDY_GROUND_CLAIM_MAX_CHARS} characters")
     return text
+
+
+def _req_sync_limit(val: Any) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError("limit must be an integer (not boolean)")
+    if val < 1 or val > STUDY_SYNC_MAX_LIMIT:
+        raise ValueError(f"limit must be within [1, {STUDY_SYNC_MAX_LIMIT}]; got {val}")
+    return val
+
+
+def _opt_sync_since(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, bool):
+        raise ValueError("since must be a finite number (not boolean)")
+    if not isinstance(val, (int, float)):
+        raise ValueError("since must be a finite number")
+    number = float(val)
+    if not math.isfinite(number):
+        raise ValueError("since must be a finite number")
+    return number
+
+
+def _req_sync_bundle(val: Any) -> dict[str, Any]:
+    payload: Any = val
+    if isinstance(val, str):
+        encoded = val.encode("utf-8")
+        if len(encoded) > MAX_BUNDLE_BYTES:
+            raise ValueError(f"sync bundle payload exceeds {MAX_BUNDLE_BYTES} bytes")
+        if "\x00" in val:
+            raise ValueError("sync bundle payload contains NUL bytes")
+        try:
+            payload = json.loads(val)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"bundle is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("bundle must be a JSON object")
+    try:
+        serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"bundle is not JSON-serializable: {exc}") from exc
+    if len(serialized.encode("utf-8")) > MAX_BUNDLE_BYTES:
+        raise ValueError(f"sync bundle payload exceeds {MAX_BUNDLE_BYTES} bytes")
+    verified = verify_sync_bundle(payload)
+    if not verified["valid"]:
+        errors = verified.get("errors") or ["invalid sync bundle"]
+        raise ValueError("sync bundle failed verification: " + "; ".join(str(e) for e in errors))
+    return payload
+
+
+def _req_conflict_policy(val: Any) -> str:
+    if val is None:
+        return "skip"
+    if not isinstance(val, str) or val not in STUDY_SYNC_CONFLICT_POLICIES:
+        raise ValueError("conflict_policy must be skip, keep_local, or record_as_point")
+    return val
 
 
 def _as_str_list(val: Any) -> list[str]:
@@ -678,6 +745,59 @@ class StudyWebApp:
                 result["contradictions"] = contradictions
                 result["read_only"] = True
                 return {"ok": True, "result": result}
+
+            if path == "/api/study/sync/export":
+                export_kwargs: dict[str, Any] = {}
+                if "limit" in payload and payload["limit"] is not None:
+                    export_kwargs["limit"] = _req_sync_limit(payload["limit"])
+                if "since" in payload:
+                    export_kwargs["since"] = _opt_sync_since(payload["since"])
+                readonly = MemoryService(str(self.db_path), read_only=True)
+                bundle = export_sync_bundle(readonly, acc, **export_kwargs)
+                verified = verify_sync_bundle(bundle)
+                if not verified["valid"]:
+                    raise ValueError(
+                        "exported sync bundle failed verification: "
+                        + "; ".join(str(e) for e in (verified.get("errors") or []))
+                    )
+                return {
+                    "ok": True,
+                    "result": bundle,
+                    "item_count": len(bundle.get("items") or []),
+                    "sha256": bundle.get("sha256"),
+                    "read_only": True,
+                }
+
+            if path == "/api/study/sync/preview":
+                sync_preview_bundle = _req_sync_bundle(payload.get("bundle"))
+                readonly = MemoryService(str(self.db_path), read_only=True)
+                preview = preview_sync_import(readonly, acc, sync_preview_bundle)
+                return {
+                    "ok": True,
+                    "result": {
+                        "counts": {
+                            "new": int(preview["new"]),
+                            "identical": int(preview["identical"]),
+                            "conflict": int(preview["conflict"]),
+                        },
+                        "items": preview["items"],
+                        "item_count": preview["item_count"],
+                        "sha256": preview["sha256"],
+                        "source_fingerprint": preview["source_fingerprint"],
+                        "dry_run": True,
+                        "read_only": True,
+                    },
+                }
+
+            if path == "/api/study/sync/apply":
+                sync_apply_bundle = _req_sync_bundle(payload.get("bundle"))
+                policy = _req_conflict_policy(
+                    payload["conflict_policy"] if "conflict_policy" in payload else None
+                )
+                applied = apply_sync_import(
+                    self.svc, acc, sync_apply_bundle, conflict_policy=policy
+                )
+                return {"ok": True, "result": applied}
 
             if path == "/api/study/search/hybrid":
                 query = _req_str(payload.get("query", ""), "query", allow_empty=True)

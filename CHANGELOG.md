@@ -4,6 +4,12 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- StudyLedger Sync Bundle web API, UI panel, and Android apply wrapper:
+  - Added token-protected `POST /api/study/sync/export`, `POST /api/study/sync/preview`, and `POST /api/study/sync/apply` in `study_web.py`, guarded by the same `X-LM-Operator-Token` + CSRF + Origin / `Sec-Fetch-Site` checks as other StudyLedger POST endpoints. Export accepts an optional integer `limit` in `[1, 500]` (booleans rejected) and optional `since`, then calls read-only `export_sync_bundle(...)`. Preview accepts a bounded `{bundle}` payload, rejects tampered SHA-256 with HTTP 400, and returns `{counts: {new, identical, conflict}, items}` without mutating the database or creating lazy tables. Apply validates `conflict_policy` (`skip` / `keep_local` / `record_as_point`) and never overwrites confirmed/permanent local memories.
+  - Added a compact **手机↔电脑离线同步包（Sync Bundle）** panel on the StudyLedger ledger view: one-click `.json` export, file picker / JSON paste, read-only preview pills, conflict-policy selector, and idempotent import. Every rendered field goes through `esc(...)`.
+  - Added `mobile_runtime.apply_sync_import(...)` next to the existing Android export/preview wrappers. The helper is stdlib-only and never logs bundle contents or operator tokens. `backupProvider` remains `org.bouncycastle:bcprov-jdk15to18:1.87`.
+  - Added 6 regression tests, bringing the suite to 996 after merging PR #39 and PR #45. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged.
+
 - CI and test suite acceleration (zero new dependencies, zero skipped tests):
   - Added stdlib-only LPT parallel runner `scripts/run_tests_parallel.py` (Windows `spawn`-safe, auto workers `<= 4` via `--jobs` / `LM_TEST_JOBS`) and wired it into `scripts/verify_all.py` and `scripts/ci.sh` (with `--jobs 1` serial fallback).
   - Lowered `HTTPServer.serve_forever` shutdown poll interval from default `0.5s` / `0.05s` to `0.01s` across 23 test files to eliminate idle teardown latency.
@@ -16,8 +22,7 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
   - Added isolated `POST /api/study/eval/benchmark` (`study_web.py`), `mobile_runtime.run_on_device_benchmark(...)`, and an in-app **端侧规模压测（delete vs WAL）** panel with one-click Markdown copy in `study_ui.html`.
   - Added `scripts/oppo_device_bench.py` (real-device `adb` hardware/APK/DB/cold-start probe + optional forwarded scale benchmark with `<=12`-key `device_meta` summary cap, `1..5` count validation, and `LM_STUDY_TOKEN` env fallback, plus explicitly labeled `--mode host-baseline`) and `docs/EXPERIMENTS-GUIDE.md`.
   - Sanitized backticks and newlines in `format_benchmark_markdown()` and `format_oppo_bench_markdown()` inline device metadata spans.
-    - Added 12 regression tests across `tests/test_study_eval.py`, `tests/test_study_web.py`, `tests/test_android_standalone_scaffold.py`, and `tests/test_oppo_device_bench.py`. After syncing with `main` (PR #31 / #40 / #41 / #42 / #43), the suite now has **988 tests**.
-    
+  - Added 12 regression tests across `tests/test_study_eval.py`, `tests/test_study_web.py`, `tests/test_android_standalone_scaffold.py`, and `tests/test_oppo_device_bench.py`. After syncing with `main` (PR #31 / #40 / #41 / #42 / #43), the suite now has **988 tests**.
 
 - Zero-dependency portable offline sync bundles for Phone ↔ Desktop:
   - Added `src/layered_memory/sync_bundle.py` with read-only `export_sync_bundle`, `verify_sync_bundle`, and `preview_sync_import`, plus `apply_sync_import` that records new L1 memories through public `MemoryService.record_point` / `consolidate`. Bundles use `format_version: 1`, `schema_version: 4`, and a SHA-256 over canonical sorted JSON of `items`. Forgotten, expired, out-of-scope, and permission-gated memories are excluded. Confirmed/permanent local memories are never overwritten; `conflict_policy` is `skip`, `keep_local`, or `record_as_point`. Applying the same bundle twice writes nothing on the second pass.

@@ -527,7 +527,178 @@ class SyncBundleSurfaceTests(SyncBundleTestCase):
         source = RUNTIME.read_text(encoding="utf-8")
         self.assertIn("def export_sync_bundle", source)
         self.assertIn("def preview_sync_import", source)
+        self.assertIn("def apply_sync_import", source)
         self.assertNotIn("pip install", source)
+
+    def test_mobile_runtime_apply_sync_import_round_trip(self) -> None:
+        runtime = _load_runtime()
+        source_path = Path(self.temp.name) / "android-src.db"
+        dest_path = Path(self.temp.name) / "android-dest.db"
+        self.addCleanup(runtime.stop_server)
+
+        status = runtime.init_and_start_server(str(source_path), "127.0.0.1", 0)
+        self.assertTrue(status["ok"], status)
+        recorded = runtime.record_point("午饭", "猪脚饭", "android-apply-meal")
+        consolidated = runtime.consolidate_memory(
+            recorded["point_id"],
+            summary="猪脚饭 dinner",
+            fact_key="meal",
+        )
+        self.assertTrue(consolidated["ok"], consolidated)
+        exported = runtime.export_sync_bundle()
+        self.assertTrue(exported["ok"], exported)
+        self.assertTrue(verify_sync_bundle(exported)["valid"])
+        runtime.stop_server()
+
+        status = runtime.init_and_start_server(str(dest_path), "127.0.0.1", 0)
+        self.assertTrue(status["ok"], status)
+        preview = runtime.preview_sync_import(exported)
+        self.assertTrue(preview["ok"], preview)
+        self.assertEqual(preview["new"], 1)
+        applied = runtime.apply_sync_import(exported, conflict_policy="skip")
+        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["created"], 1)
+        self.assertEqual(applied["writes"], 1)
+        again = runtime.apply_sync_import(json.dumps(exported), conflict_policy="skip")
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(again["created"], 0)
+        self.assertEqual(again["writes"], 0)
+        replay_preview = runtime.preview_sync_import(exported)
+        self.assertEqual(replay_preview["identical"], 1)
+        source = RUNTIME.read_text(encoding="utf-8")
+        self.assertIn("never logs bundle contents or operator tokens", source)
+        self.assertNotIn("Log.d", source)
+        self.assertNotIn("logcat", source.lower())
+
+    def test_studyledger_http_two_db_sync_round_trip(self) -> None:
+        import http.client
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        from layered_memory.study_web import StudyWebApp, make_study_handler
+
+        def start(db_path: Path) -> tuple[Any, int, ThreadingHTTPServer]:
+            app = StudyWebApp(db_path, initial_now=self.now)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), make_study_handler(app))
+            thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+            thread.start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(thread.join, 2.0)
+            self.addCleanup(server.shutdown)
+            return app, int(server.server_address[1]), server
+
+        def post(port: int, app: Any, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+            try:
+                raw = json.dumps(payload).encode("utf-8")
+                conn.request(
+                    "POST",
+                    path,
+                    body=raw,
+                    headers={
+                        "X-LM-Operator-Token": app.operator_token,
+                        "Content-Type": "application/json",
+                    },
+                )
+                resp = conn.getresponse()
+                body = json.loads(resp.read().decode("utf-8"))
+                return resp.status, body
+            finally:
+                conn.close()
+
+        db_a = Path(self.temp.name) / "http-a.db"
+        db_b = Path(self.temp.name) / "http-b.db"
+        app_a, port_a, _ = start(db_a)
+        app_b, port_b, _ = start(db_b)
+
+        st_cap, cap = post(
+            port_a,
+            app_a,
+            "/api/study/capture",
+            {
+                "question": "午饭吃什么",
+                "raw_transcript": "午饭吃猪脚饭",
+                "summary": "午饭吃猪脚饭",
+                "canonical_key": "http-sync-meal",
+                "source_key": "http-sync-meal",
+            },
+        )
+        self.assertEqual(st_cap, 200, cap)
+        memory_id = str(cap["result"]["memory_id"])
+        version = int(cap["result"]["version"])
+        app_a.svc.confirm_memory(
+            app_a.build_access(), memory_id, version, include_summary=True, now=app_a.current_now
+        )
+
+        st_export, exported = post(port_a, app_a, "/api/study/sync/export", {})
+        self.assertEqual(st_export, 200, exported)
+        bundle = exported["result"]
+        self.assertTrue(verify_sync_bundle(bundle)["valid"])
+
+        st_preview, preview = post(
+            port_b, app_b, "/api/study/sync/preview", {"bundle": bundle}
+        )
+        self.assertEqual(st_preview, 200, preview)
+        self.assertEqual(preview["result"]["counts"]["new"], 1)
+
+        st_apply, applied = post(
+            port_b,
+            app_b,
+            "/api/study/sync/apply",
+            {"bundle": bundle, "conflict_policy": "skip"},
+        )
+        self.assertEqual(st_apply, 200, applied)
+        self.assertEqual(applied["result"]["created"], 1)
+
+        st_again, again = post(
+            port_b,
+            app_b,
+            "/api/study/sync/apply",
+            {"bundle": bundle, "conflict_policy": "skip"},
+        )
+        self.assertEqual(st_again, 200, again)
+        self.assertEqual(again["result"]["writes"], 0)
+
+        st_local, local_cap = post(
+            port_b,
+            app_b,
+            "/api/study/capture",
+            {
+                "question": "冲突午饭",
+                "raw_transcript": "本地云吞面",
+                "summary": "本地云吞面",
+                "canonical_key": "http-sync-conflict",
+                "source_key": "http-sync-conflict-local",
+            },
+        )
+        self.assertEqual(st_local, 200, local_cap)
+        local_id = str(local_cap["result"]["memory_id"])
+        local_ver = int(local_cap["result"]["version"])
+        app_b.svc.confirm_memory(
+            app_b.build_access(), local_id, local_ver, include_summary=True, now=app_b.current_now
+        )
+        conflict_bundle = dict(bundle)
+        conflict_items = [dict(item) for item in bundle["items"]]
+        conflict_items[0] = dict(conflict_items[0])
+        conflict_items[0]["key"] = "http-sync-conflict"
+        conflict_items[0]["topic"] = "http-sync-conflict"
+        conflict_items[0]["summary"] = "对端想覆盖成本地没有的摘要"
+        conflict_bundle["items"] = conflict_items
+        from layered_memory.sync_bundle import items_sha256
+
+        conflict_bundle["sha256"] = items_sha256(conflict_items)
+        st_conflict, conflict_apply = post(
+            port_b,
+            app_b,
+            "/api/study/sync/apply",
+            {"bundle": conflict_bundle, "conflict_policy": "skip"},
+        )
+        self.assertEqual(st_conflict, 200, conflict_apply)
+        hit = app_b.svc.get_memory(app_b.build_access(), local_id)
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit.summary, "本地云吞面")
+        self.assertTrue(hit.permanent)
 
 
 if __name__ == "__main__":

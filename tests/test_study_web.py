@@ -1169,6 +1169,274 @@ class StudyWebServerTest(unittest.TestCase):
         for lazy in ("memory_links", "memory_audit_log", "memory_proposals", "memory_watches"):
             self.assertNotIn(lazy, self._table_names(app.db_path))
 
+    def _auth_headers(self, app: StudyWebApp) -> dict[str, str]:
+        return {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+    def _post_json(
+        self,
+        port: int,
+        path: str,
+        app: StudyWebApp,
+        payload: dict[str, Any],
+    ) -> tuple[int, dict[str, Any] | str]:
+        st, _, body = self._req(
+            port,
+            "POST",
+            path,
+            headers=self._auth_headers(app),
+            body=json.dumps(payload).encode("utf-8"),
+        )
+        return st, body
+
+    def test_sync_bundle_endpoints_auth_guards(self) -> None:
+        app, port = self._start_server()
+        payload = json.dumps({}).encode("utf-8")
+        for path in (
+            "/api/study/sync/export",
+            "/api/study/sync/preview",
+            "/api/study/sync/apply",
+        ):
+            st_missing, _, body_missing = self._req(port, "POST", path, body=payload)
+            self.assertEqual(st_missing, 403, msg=path)
+            self.assertIsInstance(body_missing, dict)
+            self.assertEqual(body_missing["type"], "CSRFError")
+
+            st_bad, _, body_bad = self._req(
+                port,
+                "POST",
+                path,
+                headers={"X-LM-Operator-Token": "wrong-token", "Content-Type": "application/json"},
+                body=payload,
+            )
+            self.assertEqual(st_bad, 403, msg=path)
+            self.assertIsInstance(body_bad, dict)
+            self.assertEqual(body_bad["type"], "CSRFError")
+
+            st_origin, _, body_origin = self._req(
+                port,
+                "POST",
+                path,
+                headers={
+                    "X-LM-Operator-Token": app.operator_token,
+                    "Origin": "http://evil.example",
+                    "Content-Type": "application/json",
+                },
+                body=payload,
+            )
+            self.assertEqual(st_origin, 403, msg=path)
+            self.assertIsInstance(body_origin, dict)
+            self.assertEqual(body_origin["type"], "OriginError")
+
+            st_fetch, _, body_fetch = self._req(
+                port,
+                "POST",
+                path,
+                headers={
+                    "X-LM-Operator-Token": app.operator_token,
+                    "Sec-Fetch-Site": "cross-site",
+                    "Content-Type": "application/json",
+                },
+                body=payload,
+            )
+            self.assertEqual(st_fetch, 403, msg=path)
+            self.assertIsInstance(body_fetch, dict)
+            self.assertEqual(body_fetch["type"], "OriginError")
+
+        from layered_memory.study_web import create_study_server
+
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-sync-priv-")
+        self.addCleanup(tmp.cleanup)
+        priv_app, server = create_study_server(
+            Path(tmp.name) / "priv.db",
+            host="127.0.0.1",
+            port=0,
+            require_ui_token=True,
+        )
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2.0)
+        self.addCleanup(server.shutdown)
+        priv_port = int(server.server_port)
+        st_ui, _, body_ui = self._req(priv_port, "GET", "/")
+        self.assertEqual(st_ui, 401)
+        self.assertIsInstance(body_ui, dict)
+        self.assertEqual(body_ui["type"], "Unauthorized")
+        self.assertNotIn(priv_app.operator_token, str(body_ui))
+
+    def test_sync_bundle_endpoints_reject_tamper_policy_and_bool_limit(self) -> None:
+        app, port = self._start_server()
+        self._capture_and_confirm(
+            app, port,
+            summary="sync export lunch is pork rice",
+            source_key="sync-meal",
+            canonical_key="sync-meal",
+        )
+        st_export, exported = self._post_json(port, "/api/study/sync/export", app, {})
+        self.assertEqual(st_export, 200)
+        assert isinstance(exported, dict)
+        bundle = dict(exported["result"])
+
+        tampered = dict(bundle)
+        tampered["sha256"] = "0" * 64
+        st_preview, preview_body = self._post_json(
+            port, "/api/study/sync/preview", app, {"bundle": tampered}
+        )
+        self.assertEqual(st_preview, 400)
+        assert isinstance(preview_body, dict)
+        self.assertFalse(preview_body.get("ok", True))
+
+        st_apply_bad, apply_bad = self._post_json(
+            port, "/api/study/sync/apply", app, {"bundle": tampered, "conflict_policy": "skip"}
+        )
+        self.assertEqual(st_apply_bad, 400)
+        assert isinstance(apply_bad, dict)
+        self.assertFalse(apply_bad.get("ok", True))
+
+        st_policy, policy_body = self._post_json(
+            port,
+            "/api/study/sync/apply",
+            app,
+            {"bundle": bundle, "conflict_policy": "overwrite"},
+        )
+        self.assertEqual(st_policy, 400)
+        assert isinstance(policy_body, dict)
+        self.assertFalse(policy_body.get("ok", True))
+
+        for bad_limit in (True, False, 0, 501, 1.5, "10"):
+            st_limit, limit_body = self._post_json(
+                port, "/api/study/sync/export", app, {"limit": bad_limit}
+            )
+            self.assertEqual(st_limit, 400, msg=repr(bad_limit))
+            assert isinstance(limit_body, dict)
+            self.assertFalse(limit_body.get("ok", True))
+
+    def test_sync_bundle_export_preview_are_read_only_and_ui(self) -> None:
+        app, port = self._start_server()
+        st_html, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st_html, 200)
+        assert isinstance(html, str)
+        self.assertIn("手机↔电脑离线同步包（Sync Bundle）", html)
+        self.assertIn('id="btn-export-sync-bundle"', html)
+        self.assertIn('id="btn-preview-sync-bundle"', html)
+        self.assertIn('id="btn-apply-sync-bundle"', html)
+        self.assertIn("/api/study/sync/export", html)
+        self.assertIn("/api/study/sync/preview", html)
+        self.assertIn("/api/study/sync/apply", html)
+        self.assertIn("esc(exported.item_count)", html)
+        self.assertIn("esc(shaPrefix)", html)
+        self.assertIn("esc(counts.new)", html)
+        self.assertIn("esc(row.summary", html)
+
+        self._capture_and_confirm(
+            app, port,
+            summary="readonly sync memory about tlb",
+            source_key="sync-ro",
+            canonical_key="sync-ro",
+        )
+        before_tables = self._table_names(app.db_path)
+        before_hash = self._db_sha256(app.db_path)
+        sidecar = Path(str(app.study.sidecar_path))
+        before_sidecar_tables = self._table_names(sidecar) if sidecar.is_file() else set()
+
+        st_export, exported = self._post_json(
+            port, "/api/study/sync/export", app, {"limit": 10}
+        )
+        self.assertEqual(st_export, 200)
+        assert isinstance(exported, dict)
+        self.assertTrue(exported["read_only"])
+        bundle = exported["result"]
+        self.assertEqual(bundle["format_version"], 1)
+        self.assertEqual(bundle["schema_version"], 4)
+        self.assertGreaterEqual(len(bundle["items"]), 1)
+        self.assertEqual(len(str(bundle["sha256"])), 64)
+
+        st_preview, preview = self._post_json(
+            port, "/api/study/sync/preview", app, {"bundle": bundle}
+        )
+        self.assertEqual(st_preview, 200)
+        assert isinstance(preview, dict)
+        result = preview["result"]
+        self.assertTrue(result["read_only"])
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["counts"]["identical"], len(bundle["items"]))
+        self.assertEqual(result["counts"]["new"], 0)
+        self.assertIn("items", result)
+
+        self.assertEqual(self._table_names(app.db_path), before_tables)
+        self.assertEqual(self._db_sha256(app.db_path), before_hash)
+        if sidecar.is_file():
+            self.assertEqual(self._table_names(sidecar), before_sidecar_tables)
+        for lazy in ("memory_links", "memory_audit_log", "memory_proposals", "memory_watches"):
+            self.assertNotIn(lazy, self._table_names(app.db_path))
+
+    def test_sync_bundle_http_two_db_round_trip(self) -> None:
+        app_a, port_a = self._start_server()
+        app_b, port_b = self._start_server()
+        self._capture_and_confirm(
+            app_a, port_a,
+            summary="phone lunch is pork rice",
+            source_key="sync-http-meal",
+            canonical_key="sync-http-meal",
+        )
+        self._capture_and_confirm(
+            app_a, port_a,
+            summary="phone tea is milk tea",
+            source_key="sync-http-tea",
+            canonical_key="sync-http-tea",
+        )
+        local_id = self._capture_and_confirm(
+            app_b, port_b,
+            summary="desktop lunch is wonton noodles",
+            source_key="sync-http-local-meal",
+            canonical_key="sync-http-meal",
+        )
+
+        st_export, exported = self._post_json(port_a, "/api/study/sync/export", app_a, {})
+        self.assertEqual(st_export, 200)
+        assert isinstance(exported, dict)
+        bundle = exported["result"]
+
+        st_preview, preview = self._post_json(
+            port_b, "/api/study/sync/preview", app_b, {"bundle": bundle}
+        )
+        self.assertEqual(st_preview, 200)
+        assert isinstance(preview, dict)
+        counts = preview["result"]["counts"]
+        self.assertEqual(counts["conflict"], 1)
+        self.assertEqual(counts["new"], 1)
+
+        st_apply, applied = self._post_json(
+            port_b,
+            "/api/study/sync/apply",
+            app_b,
+            {"bundle": bundle, "conflict_policy": "skip"},
+        )
+        self.assertEqual(st_apply, 200)
+        assert isinstance(applied, dict)
+        self.assertEqual(applied["result"]["created"], 1)
+        self.assertGreaterEqual(applied["result"]["protected_permanent"], 1)
+        hit = app_b.svc.get_memory(app_b.build_access(), local_id)
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit.summary, "desktop lunch is wonton noodles")
+        self.assertTrue(hit.permanent)
+
+        st_again, again = self._post_json(
+            port_b,
+            "/api/study/sync/apply",
+            app_b,
+            {"bundle": bundle, "conflict_policy": "skip"},
+        )
+        self.assertEqual(st_again, 200)
+        assert isinstance(again, dict)
+        self.assertEqual(again["result"]["created"], 0)
+        self.assertEqual(again["result"]["writes"], 0)
+        hit_again = app_b.svc.get_memory(app_b.build_access(), local_id)
+        self.assertIsNotNone(hit_again)
+        assert hit_again is not None
+        self.assertEqual(hit_again.summary, "desktop lunch is wonton noodles")
+
 
 if __name__ == "__main__":
     unittest.main()

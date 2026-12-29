@@ -692,6 +692,12 @@
     groundingClaimDraft: "",
     lastErrataResult: null,
     relayExportText: "",
+    syncBundleText: "",
+    syncImportDraft: "",
+    lastSyncExport: null,
+    lastSyncPreview: null,
+    lastSyncApply: null,
+    syncConflictPolicy: "skip",
     evalSmokeResult: null,
     benchResult: null,
     benchPreset: "50,200",
@@ -1436,6 +1442,82 @@
       </div>`;
   }
 
+  function renderSyncBundleCard() {
+    const exported = StudyStore.lastSyncExport;
+    const preview = StudyStore.lastSyncPreview;
+    const applied = StudyStore.lastSyncApply;
+    const policy = StudyStore.syncConflictPolicy || "skip";
+    const shaPrefix = exported && exported.sha256 ? String(exported.sha256).slice(0, 12) : "";
+    const counts = preview && preview.counts ? preview.counts : null;
+    const previewItems = preview && Array.isArray(preview.items) ? preview.items : [];
+    const exportMeta = exported
+      ? `<div class="note-head" style="margin:8px 0;">
+           <span class="pill ok">已导出 ${esc(exported.item_count)} 条</span>
+           <span class="pill mono">SHA-256 ${esc(shaPrefix)}…</span>
+           <span class="pill">只读导出</span>
+         </div>`
+      : '<p class="muted">导出当前课程可见的 L1 记忆为带 SHA-256 校验的离线 JSON 包，不改写数据库。</p>';
+    const previewPills = counts
+      ? `<div class="note-head" style="margin:8px 0;" id="sync-preview-pills">
+           <span class="pill ok">new ${esc(counts.new)}</span>
+           <span class="pill">identical ${esc(counts.identical)}</span>
+           <span class="pill ${Number(counts.conflict) > 0 ? "danger" : ""}">conflict ${esc(counts.conflict)}</span>
+           <span class="pill">只读预览</span>
+         </div>`
+      : "";
+    const previewRows = previewItems.length
+      ? `<div class="table-wrap" style="margin-top:8px;"><table>
+           <thead><tr><th>键</th><th>状态</th><th>摘要</th><th>本地永久</th></tr></thead>
+           <tbody>${previewItems.map((row) => `<tr>
+             <td class="mono">${esc(row.key || row.topic || "")}</td>
+             <td>${esc(row.status)}</td>
+             <td>${esc(row.summary || "")}</td>
+             <td>${esc(row.local_permanent ? "是" : "否")}</td>
+           </tr>`).join("")}</tbody>
+         </table></div>`
+      : "";
+    const applyMeta = applied
+      ? `<div class="note-head" style="margin:8px 0;" id="sync-apply-summary">
+           <span class="pill ok">写入 ${esc(applied.writes)}</span>
+           <span class="pill">新建 ${esc(applied.created)}</span>
+           <span class="pill">跳过 ${esc(applied.skipped)}</span>
+           <span class="pill ${Number(applied.protected_permanent) > 0 ? "danger" : ""}">保护永久 ${esc(applied.protected_permanent)}</span>
+           <span class="pill">策略 ${esc(applied.conflict_policy || policy)}</span>
+         </div>`
+      : "";
+    return `
+      <div class="card" id="card-sync-bundle">
+        <h2>手机↔电脑离线同步包（Sync Bundle）</h2>
+        <p class="muted">在手机与电脑之间传递 Schema v4 L1 记忆。导出与预览只读；导入幂等，永不覆盖已确认/永久的本地记忆。</p>
+        <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
+          <button type="button" class="btn teal sm" id="btn-export-sync-bundle">导出同步包 (.json)</button>
+          <button type="button" class="btn secondary sm" id="btn-copy-sync-bundle">复制同步包</button>
+        </div>
+        ${exportMeta}
+        <textarea id="sync-export-json" class="code-area" placeholder="点击「导出同步包」生成 JSON，可下载或复制到另一台设备…">${esc(StudyStore.syncBundleText || "")}</textarea>
+        <h3 style="margin-top:12px;">导入对端同步包</h3>
+        <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
+          <button type="button" class="btn secondary sm" id="btn-upload-sync-file">选择 JSON 文件</button>
+          <input type="file" id="sync-file-input" accept=".json,application/json" hidden>
+          <label class="inline-chk" for="sync-conflict-policy">冲突策略
+            <select id="sync-conflict-policy">
+              <option value="skip" ${policy === "skip" ? "selected" : ""}>skip（跳过冲突）</option>
+              <option value="keep_local" ${policy === "keep_local" ? "selected" : ""}>keep_local（保留本地）</option>
+              <option value="record_as_point" ${policy === "record_as_point" ? "selected" : ""}>record_as_point（记为观察点）</option>
+            </select>
+          </label>
+        </div>
+        <textarea id="sync-import-json" class="code-area" placeholder="粘贴对端导出的同步包 JSON…">${esc(StudyStore.syncImportDraft || "")}</textarea>
+        <div class="btn-row">
+          <button type="button" class="btn secondary" id="btn-preview-sync-bundle">预览差异（只读）</button>
+          <button type="button" class="btn teal" id="btn-apply-sync-bundle">安全导入（幂等）</button>
+        </div>
+        ${previewPills}
+        ${previewRows}
+        ${applyMeta}
+      </div>`;
+  }
+
   function renderLedger(s) {
     const forecastRows = s.decay_forecasts.map((f) => {
       const pct = Math.min(100, Math.round((f.age_days / 90) * 100));
@@ -1521,6 +1603,7 @@
             ${s.relay_history.map((r) => `<tr><td class="mono">${esc(r.packet_id)}</td><td>${esc(r.direction)}</td><td>${esc(r.source_device)}</td><td>${esc(r.item_count)}</td><td class="mono">${esc(String(r.sha256).slice(0, 12))}…</td></tr>`).join("")}
           </tbody></table></div>` : ""}
       </div>
+      ${renderSyncBundleCard()}
       <div class="card">
         <h2>可控对照评测冒烟（合成语料 · 非真实用户数据）</h2>
         <p class="muted">在隔离临时目录运行 Naive Flat RAG 基线 vs StudyLedger 对照实验，不修改当前课程数据库，结果明确标注为 <code>synthetic_smoke</code>。</p>
@@ -2293,6 +2376,125 @@
               (errs ? `，失败 ${errs} 条` : ""),
           errs ? "error" : "ok"
         );
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnExportSync = document.getElementById("btn-export-sync-bundle");
+    if (btnExportSync) btnExportSync.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/sync/export", { limit: 500 });
+        const bundle = r.result || {};
+        StudyStore.syncBundleText = JSON.stringify(bundle, null, 2);
+        StudyStore.lastSyncExport = {
+          item_count: r.item_count != null ? r.item_count : ((bundle.items && bundle.items.length) || 0),
+          sha256: r.sha256 || bundle.sha256 || "",
+        };
+        render();
+        const blob = new Blob([StudyStore.syncBundleText], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `studyledger-sync-${StudyStore.course}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const prefix = String(StudyStore.lastSyncExport.sha256 || "").slice(0, 12);
+        showToast(`已导出同步包 ${StudyStore.lastSyncExport.item_count} 条 · SHA-256 ${prefix}…`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnCopySync = document.getElementById("btn-copy-sync-bundle");
+    if (btnCopySync) btnCopySync.onclick = async () => {
+      const area = document.getElementById("sync-export-json");
+      const text = area ? area.value : (StudyStore.syncBundleText || "");
+      if (!text) { showToast("请先导出同步包", "error"); return; }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else if (area) {
+          area.select();
+          document.execCommand("copy");
+        }
+        showToast("已复制同步包到剪贴板");
+      } catch (_e) {
+        if (area) { area.focus(); area.select(); }
+        showToast("浏览器禁止自动复制，已全选文本请按 Ctrl+C", "error");
+      }
+    };
+
+    const syncImportEl = document.getElementById("sync-import-json");
+    if (syncImportEl) {
+      syncImportEl.addEventListener("input", () => {
+        StudyStore.syncImportDraft = syncImportEl.value;
+      });
+    }
+    const policyEl = document.getElementById("sync-conflict-policy");
+    if (policyEl) {
+      policyEl.onchange = () => {
+        StudyStore.syncConflictPolicy = policyEl.value || "skip";
+      };
+    }
+    const btnUploadSync = document.getElementById("btn-upload-sync-file");
+    const fileInputSync = document.getElementById("sync-file-input");
+    if (btnUploadSync && fileInputSync) {
+      btnUploadSync.onclick = () => fileInputSync.click();
+      fileInputSync.onchange = () => {
+        const f = fileInputSync.files && fileInputSync.files[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          StudyStore.syncImportDraft = String(reader.result || "");
+          const area = document.getElementById("sync-import-json");
+          if (area) area.value = StudyStore.syncImportDraft;
+          showToast(`已载入文件：${f.name}`);
+          fileInputSync.value = "";
+        };
+        reader.onerror = () => showToast("读取文件失败", "error");
+        reader.readAsText(f, "utf-8");
+      };
+    }
+
+    function parseSyncImportBundle() {
+      const area = document.getElementById("sync-import-json");
+      const raw = area ? area.value : (StudyStore.syncImportDraft || "");
+      StudyStore.syncImportDraft = raw;
+      if (!String(raw).trim()) throw new Error("请先粘贴或选择同步包 JSON");
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("同步包必须是 JSON 对象");
+      }
+      return parsed;
+    }
+
+    const btnPreviewSync = document.getElementById("btn-preview-sync-bundle");
+    if (btnPreviewSync) btnPreviewSync.onclick = async () => {
+      try {
+        const bundle = parseSyncImportBundle();
+        const r = await StudyApi.post("/api/study/sync/preview", { bundle });
+        StudyStore.lastSyncPreview = r.result;
+        StudyStore.lastSyncApply = null;
+        render();
+        const counts = (r.result && r.result.counts) || {};
+        showToast(`预览完成：new ${counts.new || 0} · identical ${counts.identical || 0} · conflict ${counts.conflict || 0}`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnApplySync = document.getElementById("btn-apply-sync-bundle");
+    if (btnApplySync) btnApplySync.onclick = async () => {
+      try {
+        const bundle = parseSyncImportBundle();
+        const policy = (document.getElementById("sync-conflict-policy") || {}).value
+          || StudyStore.syncConflictPolicy
+          || "skip";
+        StudyStore.syncConflictPolicy = policy;
+        const r = await StudyApi.post("/api/study/sync/apply", {
+          bundle,
+          conflict_policy: policy,
+        });
+        StudyStore.lastSyncApply = r.result;
+        showToast(`安全导入完成，写入 ${r.result.writes} 条`);
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
     };
