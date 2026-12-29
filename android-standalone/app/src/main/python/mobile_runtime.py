@@ -26,6 +26,10 @@ from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import report_json, run_doctor as doctor_run
 from layered_memory.grounding import ground_claim
 from layered_memory.snapshots import create_snapshot, verify_snapshot
+from layered_memory.sync_bundle import (
+    export_sync_bundle as export_sync_bundle_payload,
+    preview_sync_import as preview_sync_import_payload,
+)
 from layered_memory.study_web import create_study_server
 from layered_memory.web import create_server
 
@@ -508,6 +512,41 @@ def record_shared_text(text: str) -> dict[str, Any]:
         fact_key=f"share-{recorded['point_id']}",
     )
     return {"ok": True, "record": recorded, "consolidate": consolidated}
+
+
+def export_sync_bundle(
+    since: float | None = None,
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Export an Access-scoped offline sync bundle from the on-device database.
+
+    Read-only. Uses the same trusted operator Access as the other native
+    bridge methods. Stdlib-only; never writes Schema v4 rows.
+    """
+    service = _require_service()
+    payload = export_sync_bundle_payload(
+        service,
+        _access(),
+        since=since,
+        limit=int(limit),
+    )
+    payload["ok"] = True
+    return payload
+
+
+def preview_sync_import(bundle: Any) -> dict[str, Any]:
+    """Preview an incoming sync bundle against the on-device database.
+
+    Read-only. ``bundle`` may be a dict or a JSON object string from the
+    Java host. Never applies writes.
+    """
+    service = _require_service()
+    parsed: Any = bundle
+    if isinstance(bundle, str):
+        parsed = json.loads(bundle)
+    payload = preview_sync_import_payload(service, _access(), parsed)
+    payload["ok"] = True
+    return payload
 
 
 def verify_claim(

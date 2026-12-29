@@ -53,6 +53,11 @@ from layered_memory.packer import pack_context
 from layered_memory.policy import DEFAULT_MAX_BYTES as POLICY_MAX_BYTES
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.snapshots import snapshot_readiness
+from layered_memory.sync_bundle import (
+    MAX_BUNDLE_BYTES as SYNC_MAX_BUNDLE_BYTES,
+    export_sync_bundle,
+    preview_sync_import,
+)
 from layered_memory.explain import explain_recall, why_not
 from layered_memory.grounding import ground_claim, ground_claims, memory_provenance
 from layered_memory.federation import (
@@ -814,6 +819,28 @@ def tool_definitions() -> list[JsonDict]:
             read_only=False,
         ),
         _tool(
+            "memory_export_sync_bundle",
+            "Export an Access-scoped offline sync bundle of live L1 memories. "
+            "Read-only; never returns field values. Access and now are server-bound.",
+            {
+                "since": num_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_preview_sync_import",
+            "Preview a sync bundle against local Access-scoped memories. "
+            "Read-only; classifies identical, new, and conflict items. "
+            "Accepts an inline bundle only.",
+            {
+                "bundle": {"type": "object"},
+            },
+            ["bundle"],
+            read_only=True,
+        ),
+        _tool(
             "memory_policy_scan",
             "Scan inline text for leaked secret patterns and return findings plus "
             "redacted_text. Read-only; findings never echo raw secret values.",
@@ -1307,6 +1334,8 @@ class McpMemoryServer:
             "memory_handoff_export": McpMemoryServer._tool_handoff_export,
             "memory_handoff_verify": McpMemoryServer._tool_handoff_verify,
             "memory_handoff_import": McpMemoryServer._tool_handoff_import,
+            "memory_export_sync_bundle": McpMemoryServer._tool_export_sync_bundle,
+            "memory_preview_sync_import": McpMemoryServer._tool_preview_sync_import,
             "memory_explain_recall": McpMemoryServer._tool_explain_recall,
             "memory_why_not": McpMemoryServer._tool_why_not,
             "memory_ground_claim": McpMemoryServer._tool_ground_claim,
@@ -2750,6 +2779,51 @@ class McpMemoryServer:
             actor=self.access.session,
         )
         return result.to_dict()
+
+    def _tool_export_sync_bundle(self, args: Mapping[str, Any]) -> JsonDict:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "input", "filename", "filepath", "output", "db"}
+        )
+        if blocked:
+            raise ValueError(
+                "memory_export_sync_bundle cannot accept filesystem paths: "
+                + ", ".join(blocked)
+            )
+        _reject_unknown(args, frozenset({"since", "limit"}))
+        since = args.get("since")
+        if since is not None and (
+            isinstance(since, bool) or not isinstance(since, (int, float))
+        ):
+            raise ValueError("since must be a finite timestamp")
+        limit = _as_int(args, "limit", required=False, lower=1, upper=500)
+        bundle = export_sync_bundle(
+            self.service,
+            self.access,
+            since=None if since is None else float(since),
+            limit=500 if limit is None else limit,
+        )
+        json.dumps(bundle, ensure_ascii=False, allow_nan=False)
+        return bundle
+
+    def _tool_preview_sync_import(self, args: Mapping[str, Any]) -> JsonDict:
+        blocked = sorted(
+            key for key in args
+            if key in {"path", "file", "input", "filename", "filepath"}
+        )
+        if blocked:
+            raise ValueError(
+                "memory_preview_sync_import accepts an inline bundle only: "
+                + ", ".join(blocked)
+            )
+        _reject_unknown(args, frozenset({"bundle"}))
+        bundle = args.get("bundle")
+        if not isinstance(bundle, dict):
+            raise ValueError("bundle must be an object")
+        encoded = json.dumps(bundle, ensure_ascii=False, allow_nan=False)
+        if len(encoded.encode("utf-8")) > SYNC_MAX_BUNDLE_BYTES:
+            raise ValueError(f"sync bundle payload exceeds {SYNC_MAX_BUNDLE_BYTES} bytes")
+        return preview_sync_import(self.service, self.access, bundle)
 
     def _tool_policy_scan(self, args: Mapping[str, Any]) -> JsonDict:
         blocked = sorted(
