@@ -222,6 +222,23 @@ class StudyEvalTest(unittest.TestCase):
             self.assertEqual(rc_ok, 0)
             self.assertTrue(json.loads(buf_ok.getvalue())["ready"])
 
+    def test_format_benchmark_markdown_sanitizes_backticks_and_newlines(self) -> None:
+        from layered_memory.study_eval import format_benchmark_markdown
+
+        md = format_benchmark_markdown({
+            "device_meta": {
+                "model": "OPPO `Find`\nX8\r\nPro",
+                "os`key": "ColorOS\n15",
+            },
+            "results": [],
+        })
+        meta_lines = [line for line in md.splitlines() if line.startswith("- 测试设备信息：")]
+        self.assertEqual(len(meta_lines), 1)
+        line = meta_lines[0]
+        self.assertEqual(line.count("`"), 2)
+        self.assertIn("OPPO 'Find' X8  Pro", line)
+        self.assertIn("os'key=ColorOS 15", line)
+
 
 if __name__ == "__main__":
     unittest.main()
