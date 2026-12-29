@@ -66,6 +66,16 @@ _HEAVY_MODULES = (
 )
 _HEAVY_RANK = {name: idx for idx, name in enumerate(_HEAVY_MODULES)}
 
+# Timing- and SQLite-lock-sensitive stress suites run sequentially after the
+# parallel pool exits so they never contend on CPU/NTFS locks with other workers.
+_SERIAL_ISOLATED_MODULES = frozenset({
+    "test_concurrency_and_scale",
+    "test_concurrent_decay",
+    "test_invariants_fuzz",
+    "test_stress_concurrency",
+    "test_stress_seeded",
+})
+
 _WORKER_TESTS_DIR = ""
 
 
@@ -182,15 +192,22 @@ def main(argv: list[str] | None = None) -> int:
         for mod in modules:
             results.append(_run_module(mod, verbose=args.verbose))
     else:
-        max_workers = min(jobs, len(modules))
-        with concurrent.futures.ProcessPoolExecutor(
-            max_workers=max_workers,
-            initializer=_init_worker,
-            initargs=(str(root), str(tests_dir)),
-        ) as pool:
-            futures = [pool.submit(_run_module, mod, args.verbose) for mod in modules]
-            for fut in concurrent.futures.as_completed(futures):
-                results.append(fut.result())
+        parallel_modules = [m for m in modules if m not in _SERIAL_ISOLATED_MODULES]
+        serial_modules = sorted(m for m in modules if m in _SERIAL_ISOLATED_MODULES)
+        if parallel_modules:
+            max_workers = min(jobs, len(parallel_modules))
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=max_workers,
+                initializer=_init_worker,
+                initargs=(str(root), str(tests_dir)),
+            ) as pool:
+                futures = [pool.submit(_run_module, mod, args.verbose) for mod in parallel_modules]
+                for fut in concurrent.futures.as_completed(futures):
+                    results.append(fut.result())
+        if serial_modules:
+            _configure_sys_path(root, tests_dir)
+            for mod in serial_modules:
+                results.append(_run_module(mod, verbose=args.verbose))
 
     elapsed_total = time.perf_counter() - start
     total_run = sum(r[1] for r in results)
