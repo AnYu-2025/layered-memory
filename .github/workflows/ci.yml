@@ -51,6 +51,7 @@ jobs:
     runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
+      LM_TEST_JOBS: "2"
     steps:
       - uses: actions/checkout@v7
 
