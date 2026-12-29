@@ -472,7 +472,7 @@ class DoctorAndWebFuzzTests(unittest.TestCase):
             allow_reset=False,
         )
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(thread.join, 2.0)

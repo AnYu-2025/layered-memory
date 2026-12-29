@@ -159,7 +159,7 @@ class StudyRevisionTest(unittest.TestCase):
         app = StudyWebApp(self.db, owner="stu", default_course="net", default_lecture="L1")
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_study_handler(app))
         self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(thread.join, 2)
         self.addCleanup(server.shutdown)
