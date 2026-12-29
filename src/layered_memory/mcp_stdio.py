@@ -54,6 +54,7 @@ from layered_memory.policy import DEFAULT_MAX_BYTES as POLICY_MAX_BYTES
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.snapshots import snapshot_readiness
 from layered_memory.explain import explain_recall, why_not
+from layered_memory.grounding import ground_claim, ground_claims, memory_provenance
 from layered_memory.federation import (
     FederatedSource,
     federated_pack,
@@ -1023,6 +1024,30 @@ def tool_definitions() -> list[JsonDict]:
             destructive=True,
         ),
         _tool(
+            "memory_ground_claim",
+            "Ground a claim, claim list, or multi-sentence text against Access-scoped "
+            "L1 memories. Read-only; never returns field values. Access and now are server-bound.",
+            {
+                "claim": str_prop,
+                "claims": {"type": "array", "items": {"type": "string"}},
+                "text": str_prop,
+                "include_unconfirmed": bool_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            [],
+            read_only=True,
+        ),
+        _tool(
+            "memory_provenance",
+            "Return L1-safe provenance for one memory id. Read-only; inaccessible ids "
+            "return found=false with no metadata leakage. Access and now are server-bound.",
+            {
+                "memory_id": str_prop,
+            },
+            ["memory_id"],
+            read_only=True,
+        ),
+        _tool(
             "memory_audit_events",
             "List owner-scoped tamper-evident audit events for the bound Access. "
             "Never returns memory text and cannot override owner.",
@@ -1284,6 +1309,8 @@ class McpMemoryServer:
             "memory_handoff_import": McpMemoryServer._tool_handoff_import,
             "memory_explain_recall": McpMemoryServer._tool_explain_recall,
             "memory_why_not": McpMemoryServer._tool_why_not,
+            "memory_ground_claim": McpMemoryServer._tool_ground_claim,
+            "memory_provenance": McpMemoryServer._tool_provenance,
             "memory_list_proposals": McpMemoryServer._tool_list_proposals,
             "memory_propose": McpMemoryServer._tool_propose,
             "memory_review_proposal": McpMemoryServer._tool_review_proposal,
@@ -2369,6 +2396,50 @@ class McpMemoryServer:
             include_graph=_as_bool(args, "include_graph", default=False),
             hops=1 if hops is None else hops,
             exclude_superseded=_as_bool(args, "exclude_superseded", default=False),
+        )
+
+    def _tool_ground_claim(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(
+            args,
+            frozenset({"claim", "claims", "text", "include_unconfirmed", "limit"}),
+        )
+        claim = _as_raw_str(args, "claim", required=False, max_bytes=4096)
+        text = _as_raw_str(args, "text", required=False, max_bytes=65536)
+        claims = _as_str_list(args, "claims", required=False)
+        provided = [name for name, value in (("claim", claim), ("claims", claims), ("text", text)) if value is not None]
+        if len(provided) != 1:
+            raise ValueError("memory_ground_claim requires exactly one of claim, claims, or text")
+        limit = _as_int(args, "limit", required=False, lower=1, upper=50)
+        include_unconfirmed = _as_bool(args, "include_unconfirmed", default=False)
+        cap = 5 if limit is None else limit
+        if claim is not None:
+            return ground_claim(
+                self.service,
+                claim,
+                self.access,
+                limit=cap,
+                now=self._now(),
+                include_unconfirmed=include_unconfirmed,
+            )
+        return ground_claims(
+            self.service,
+            claims=claims,
+            text=text,
+            access=self.access,
+            limit=cap,
+            now=self._now(),
+            include_unconfirmed=include_unconfirmed,
+        )
+
+    def _tool_provenance(self, args: Mapping[str, Any]) -> JsonDict:
+        _reject_unknown(args, frozenset({"memory_id"}))
+        memory_id = _as_str(args, "memory_id", required=True, max_bytes=256)
+        assert memory_id is not None
+        return memory_provenance(
+            self.service,
+            memory_id,
+            self.access,
+            now=self._now(),
         )
 
     def _reject_federation_paths(self, args: Mapping[str, Any]) -> None:

@@ -130,12 +130,19 @@ def workbench_capabilities(
         for route in module_routes:
             if route not in routes:
                 routes.append(route)
+    for route in (
+        "POST /api/grounding/verify",
+        "GET /api/grounding/provenance",
+    ):
+        if route not in routes:
+            routes.append(route)
     payload = {
         "ok": True,
         "version": __version__,
         "offline": True,
         "read_only": bool(read_only),
         "federated_sources": int(federated_sources),
+        "grounding": True,
         "modules": modules,
         "routes": routes,
     }

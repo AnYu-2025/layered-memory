@@ -4,6 +4,8 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Added a zero-dependency deterministic memory provenance and claim grounding engine (`src/layered_memory/grounding.py`). `ground_claim`, `ground_claims`, and `memory_provenance` are strictly read-only, Access-scoped, and L1-safe: they never write the database, never create `memory_links` or `memory_audit_log`, and never leak L2 field values, other-owner rows, or inaccessible ids. Multi-sentence `text` splits on English `. ! ?` and Chinese `。！？` plus newlines. Verdicts are `supported`, `weakly_supported`, `contradicted`, or `ungrounded`, using public `tokens` / `relevance` plus deterministic polarity and numeric/version/port/date conflict signals. Wired CLI `ground-claim` / `provenance`, local Web `POST /api/grounding/verify` and `GET /api/grounding/provenance`, MCP `memory_ground_claim` / `memory_provenance`, and workbench capability `"grounding": true` without adding a panel. Added 9 regression tests, bringing the suite to 950. Package version remains 0.4.2; `service.py` and `upstream/` are unchanged.
+
 - Android standalone OCR lifecycle, offline voice preference, and WebView self-healing (PR #37 follow-up):
   - Saved/restored `OcrCaptureHelper.pendingPhoto` across Activity recreation with canonical path confinement inside `cacheDir/ocr_captures/`, skipped premature cleanup during configuration changes or background recreation, and swept stale `board_*.jpg` leftovers on startup.
   - Added `RecognizerIntent.EXTRA_PREFER_OFFLINE = true` to `startVoiceInput()` and documented dependence on the device's offline Chinese speech pack.

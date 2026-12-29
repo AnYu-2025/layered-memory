@@ -72,6 +72,7 @@ from layered_memory.ingest import DEFAULT_MAX_BYTES, export_markdown, ingest_tex
 from layered_memory.packer import pack_context
 from layered_memory.policy import evaluate_policy, scan_payload
 from layered_memory.explain import explain_recall, why_not
+from layered_memory.grounding import ground_claim, ground_claims, memory_provenance
 from layered_memory.federation import (
     FederatedSource,
     federated_pack,
@@ -683,6 +684,9 @@ class MemoryWebApp:
                 return self.run_scenarios(scenario_id, target=target)
 
             access, dropped = self.resolve_access(payload)
+            if path == "/api/grounding/verify":
+                return self._dispatch_grounding_verify(payload, access, dropped)
+
             if path == "/api/pack":
                 blocked = sorted(
                     key for key in payload
@@ -2416,6 +2420,119 @@ class MemoryWebApp:
         json.dumps(result, ensure_ascii=False, allow_nan=False)
         return {"ok": True, "dropped_permissions": dropped, **result}
 
+    def _dispatch_grounding_verify(
+        self,
+        payload: dict[str, Any],
+        access: Access,
+        dropped: list[str],
+    ) -> dict[str, Any]:
+        blocked = sorted(
+            key for key in payload
+            if key in {"owner", "permissions", "db", "access", "path"}
+        )
+        if blocked:
+            raise ValueError(
+                "grounding verify cannot override server Access: " + ", ".join(blocked)
+            )
+        allowed = {
+            "claim",
+            "claims",
+            "text",
+            "include_unconfirmed",
+            "limit",
+            "now",
+            "session",
+            "project",
+            "active_permissions",
+        }
+        extra = sorted(key for key in payload if key not in allowed)
+        if extra:
+            raise ValueError(
+                "grounding verify does not accept unknown parameters: " + ", ".join(extra)
+            )
+        include_unconfirmed = payload.get("include_unconfirmed", False)
+        if not isinstance(include_unconfirmed, bool):
+            raise ValueError("include_unconfirmed must be a boolean")
+        limit_raw = payload.get("limit", 5)
+        if isinstance(limit_raw, bool) or not isinstance(limit_raw, int):
+            raise ValueError("limit must be an integer")
+        now_override = _opt_float(payload.get("now"))
+        at = self.current_now if now_override is None else now_override
+        claim = payload.get("claim")
+        claims = payload.get("claims")
+        text = payload.get("text")
+        provided = [
+            name
+            for name, value in (("claim", claim), ("claims", claims), ("text", text))
+            if value is not None
+        ]
+        if len(provided) != 1:
+            raise ValueError("grounding verify requires exactly one of claim, claims, or text")
+        if claim is not None:
+            if not isinstance(claim, str):
+                raise ValueError("claim must be a string")
+            result = ground_claim(
+                self.service,
+                claim,
+                access,
+                limit=limit_raw,
+                now=at,
+                include_unconfirmed=include_unconfirmed,
+            )
+        else:
+            if claims is not None and (
+                isinstance(claims, (str, bytes)) or not isinstance(claims, list)
+            ):
+                raise ValueError("claims must be a list of strings")
+            if text is not None and not isinstance(text, str):
+                raise ValueError("text must be a string")
+            result = ground_claims(
+                self.service,
+                claims=claims,
+                text=text,
+                access=access,
+                limit=limit_raw,
+                now=at,
+                include_unconfirmed=include_unconfirmed,
+            )
+        json.dumps(result, ensure_ascii=False, allow_nan=False)
+        return {"ok": True, "dropped_permissions": dropped, **result}
+
+    def dispatch_grounding_provenance(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only provenance. Query clocks never mutate current_now."""
+        with self._lock:
+            allowed = {"session", "project", "now", "memory_id"}
+            extra = sorted(key for key in query if key not in allowed)
+            if extra:
+                raise ValueError(
+                    "grounding provenance does not accept client-supplied owner, permissions, or unknown parameters"
+                )
+            memory_values = query.get("memory_id") or []
+            memory_id = memory_values[0] if memory_values else ""
+            if memory_id in (None, ""):
+                raise ValueError("memory_id is required")
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+            at = self.current_now if now_val is None else now_val
+            result = memory_provenance(
+                self.service,
+                str(memory_id),
+                access,
+                now=at,
+            )
+            json.dumps(result, ensure_ascii=False, allow_nan=False)
+            return {"ok": True, "dropped_permissions": dropped, **result}
+
     def dispatch_timeline(self, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated read-only episodic timeline. Query clocks never mutate current_now."""
         with self._lock:
@@ -3158,6 +3275,30 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                         self._send_json(HTTPStatus.OK, app.dispatch_explain_recall(qs))
                     else:
                         self._send_json(HTTPStatus.OK, app.dispatch_why_not(qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            if parsed.path == "/api/grounding/provenance":
+                origin_err = self._check_origin_and_fetch_site()
+                if origin_err is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                    return
+                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    )
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    self._send_json(HTTPStatus.OK, app.dispatch_grounding_provenance(qs))
                 except PermissionError as exc:
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
                 except LookupError as exc:
