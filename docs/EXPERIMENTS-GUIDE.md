@@ -37,7 +37,7 @@
    ```powershell
    python scripts/oppo_device_bench.py --mode device --cold-runs 5 --markdown-out exp2_oppo.md --json-out exp2_oppo.json
    ```
-3. 如需经 `adb forward` 同步触发手机端 `100 / 500 / 2000` 压测，可额外传入 `--study-port <手机回环端口> --study-token <令牌>`（`--study-token` 仅限本机临时使用，切勿写入文档或日志）。
+3. 如需经 `adb forward` 同步触发手机端 `100 / 500 / 2000` 压测，建议先通过环境变量 `LM_STUDY_TOKEN` 传入令牌（避免命令行参数暴露在进程列表中），再传入 `--study-port <手机回环端口>`（亦兼容 `--study-token <令牌>`，仅限本机临时使用，切勿写入文档或日志）。
 4. 如需在电脑上单独跑一份**对照参考基线**（报告会强制标注 `host_pc_reference`）：
    ```powershell
    python scripts/oppo_device_bench.py --mode host-baseline --counts 100,500,2000 --markdown-out exp2_host_ref.md
