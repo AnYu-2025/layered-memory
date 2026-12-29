@@ -48,6 +48,7 @@ public final class MainActivity extends Activity {
     private EditText captureAnswer;
     private EditText captureSource;
     private EditText searchQuery;
+    private EditText claimQuery;
     private View studyPanel;
     private View capturePanel;
     private View recallPanel;
@@ -65,6 +66,8 @@ public final class MainActivity extends Activity {
     private boolean studyLoaded;
     private boolean workbenchLoaded;
     private int currentTab = 3;
+    private String lastSharedText = "";
+    private String pendingStudyShare = "";
     private final StringBuilder workbenchConsole = new StringBuilder();
 
     private static final int TAB_CAPTURE = 0;
@@ -87,6 +90,7 @@ public final class MainActivity extends Activity {
         captureAnswer = (EditText) findViewById(R.id.capture_answer);
         captureSource = (EditText) findViewById(R.id.capture_source);
         searchQuery = (EditText) findViewById(R.id.search_query);
+        claimQuery = (EditText) findViewById(R.id.claim_query);
         studyPanel = findViewById(R.id.study_panel);
         capturePanel = findViewById(R.id.capture_panel);
         recallPanel = findViewById(R.id.recall_panel);
@@ -179,6 +183,22 @@ public final class MainActivity extends Activity {
                             @Override
                             public void onClick(View v) {
                                 runEngineTask("search");
+                            }
+                        });
+        findViewById(R.id.btn_verify_claim)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                runEngineTask("verify_claim");
+                            }
+                        });
+        findViewById(R.id.btn_share_to_study)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                sendCaptureTextToStudy();
                             }
                         });
         findViewById(R.id.btn_preview_decay)
@@ -394,7 +414,10 @@ public final class MainActivity extends Activity {
                                     engineInfo = status;
                                     engineReady = status.optBoolean("ok", false);
                                     final String banner = formatBanner(status);
-                                    Log.i(TAG, banner.replace('\n', ' '));
+                                    Log.i(TAG, "engine ready schema_version="
+                                            + status.optInt("schema_version")
+                                            + " application_id="
+                                            + status.optString("application_id_hex"));
                                     runOnUiThread(
                                             new Runnable() {
                                                 @Override
@@ -404,7 +427,9 @@ public final class MainActivity extends Activity {
                                                         backupExport.engineReady();
                                                         if (currentTab == TAB_WORKBENCH) {
                                                             maybeLoadWorkbench();
-                                                        } else if (currentTab == TAB_STUDY) {
+                                                        } else if (currentTab == TAB_STUDY
+                                                                || (pendingStudyShare != null
+                                                                        && !pendingStudyShare.isEmpty())) {
                                                             maybeLoadStudy();
                                                         }
                                                     }
@@ -441,10 +466,16 @@ public final class MainActivity extends Activity {
         if (shared == null || shared.trim().isEmpty()) {
             return;
         }
-        showTab(0);
+        lastSharedText = shared;
+        final boolean studyWasActive = currentTab == TAB_STUDY;
+        showTab(TAB_CAPTURE);
         captureQuestion.setText("shared note");
         captureAnswer.setText(shared);
+        captureSource.setText("android-share");
         captureStatus.setText("Recording shared text on-device…");
+        if (studyWasActive) {
+            queueShareForStudy(shared);
+        }
         new Thread(
                         new Runnable() {
                             @Override
@@ -453,7 +484,8 @@ public final class MainActivity extends Activity {
                                 try {
                                     JSONObject result = callJson("record_shared_text", shared);
                                     final String text = "Shared capture: point_id="
-                                            + result.getJSONObject("record").getInt("point_id");
+                                            + result.getJSONObject("record").getInt("point_id")
+                                            + ". Tap Send to StudyLedger Draft to keep a class-note copy.";
                                     runOnUiThread(
                                             new Runnable() {
                                                 @Override
@@ -466,7 +498,7 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
-                                                    captureStatus.setText("Share failed: " + exc.getMessage());
+                                                    captureStatus.setText("Share failed.");
                                                 }
                                             });
                                 }
@@ -474,6 +506,53 @@ public final class MainActivity extends Activity {
                         },
                         "lm-share")
                 .start();
+    }
+
+    private void sendCaptureTextToStudy() {
+        String text = captureAnswer.getText().toString();
+        if (text.trim().isEmpty()) {
+            text = lastSharedText;
+        }
+        if (text == null || text.trim().isEmpty()) {
+            captureStatus.setText("Nothing to send to StudyLedger.");
+            return;
+        }
+        lastSharedText = text;
+        queueShareForStudy(text);
+        showTab(TAB_STUDY);
+    }
+
+    private void queueShareForStudy(String text) {
+        pendingStudyShare = text == null ? "" : text;
+        maybeLoadStudy();
+        deliverPendingShareToStudy();
+    }
+
+    private void deliverPendingShareToStudy() {
+        final String text = pendingStudyShare;
+        if (text == null || text.trim().isEmpty()) {
+            return;
+        }
+        runOnUiThread(
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        if (studyView == null || !studyLoaded) {
+                            maybeLoadStudy();
+                            studyStatus.setText("Waiting to place shared text in StudyLedger draft…");
+                            return;
+                        }
+                        String js = "if(window.__studyReceiveNativeInput)"
+                                + "{window.__studyReceiveNativeInput("
+                                + JSONObject.quote("share")
+                                + ","
+                                + JSONObject.quote(text)
+                                + ");}";
+                        studyView.evaluateJavascript(js, null);
+                        pendingStudyShare = "";
+                        studyStatus.setText("Shared text placed in StudyLedger draft.");
+                    }
+                });
     }
 
     private void runEngineTask(final String action) {
@@ -493,7 +572,8 @@ public final class MainActivity extends Activity {
                                                 public void run() {
                                                     if ("search".equals(action)
                                                             || "preview_decay".equals(action)
-                                                            || "doctor".equals(action)) {
+                                                            || "doctor".equals(action)
+                                                            || "verify_claim".equals(action)) {
                                                         recallStatus.setText(message);
                                                     } else {
                                                         captureStatus.setText(message);
@@ -505,7 +585,7 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
-                                                    String err = action + " failed: " + exc.getMessage();
+                                                    String err = action + " failed.";
                                                     captureStatus.setText(err);
                                                     recallStatus.setText(err);
                                                 }
@@ -551,6 +631,24 @@ public final class MainActivity extends Activity {
                     + confirmed.optString("memory_id")
                     + " confirmed_version="
                     + confirmed.optInt("confirmed_version");
+        }
+        if ("verify_claim".equals(action)) {
+            String claim = claimQuery.getText().toString().trim();
+            if (claim.isEmpty()) {
+                claim = searchQuery.getText().toString().trim();
+            }
+            if (claim.isEmpty()) {
+                return "claim text is required";
+            }
+            JSONObject grounded = callJson("verify_claim", claim);
+            return "verify_claim verdict="
+                    + grounded.optString("verdict")
+                    + " confidence="
+                    + grounded.optDouble("confidence")
+                    + " citations="
+                    + (grounded.optJSONArray("citations") == null
+                            ? 0
+                            : grounded.optJSONArray("citations").length());
         }
         if ("search".equals(action)) {
             String query = searchQuery.getText().toString().trim();
@@ -731,6 +829,7 @@ public final class MainActivity extends Activity {
                     public void onPageFinished(WebView view, String url) {
                         studyLoaded = true;
                         studyStatus.setText("StudyLedger ready (offline on-device)");
+                        deliverPendingShareToStudy();
                     }
 
                     @Override

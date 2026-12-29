@@ -24,7 +24,8 @@ The existing companion in `android/` (`com.layeredmemory.app`) is unchanged.
    - `layered_memory.web` on `http://127.0.0.1:<port>` (dynamic loopback)
 4. Native tabs call the Python bridge: **StudyLedger** (default tab, token-gated `StudyWebApp` on loopback with `memory.study.db` sidecar), **Capture & Consolidate**, **Recall & Decay**, **Workbench** (10-tab `/mobile` UI with native fallback), and encrypted `.lmb` backup export (automatically includes `memory.study.db`).
 5. **Offline Chinese OCR & Voice Capture (`OcrCaptureHelper.java`)**: bundled Google ML Kit Chinese Text Recognition (`com.google.mlkit:text-recognition-chinese:16.0.1`) handles camera/gallery board & PPT photos offline (temporary camera photos stay inside private `FileProvider` cache, survive Activity recreation via `onSaveInstanceState`, are deleted immediately after OCR, and stale `board_*.jpg` leftovers are swept on startup). Voice capture sets `RecognizerIntent.EXTRA_PREFER_OFFLINE = true` (`zh-CN`; actual offline recognition depends on whether the device has an offline Chinese speech pack installed) and feeds StudyLedger's local desensitized draft extraction pipeline via `window.__studyReceiveNativeInput`. User OCR/voice text is never written to Logcat. If the StudyLedger WebView renderer crashes, `onRenderProcessGone` removes, destroys, and clears the stale instance so re-selecting the tab recreates it automatically.
-6. `ACTION_SEND` / `text/plain` records shared text into the on-device engine.
+6. `ACTION_SEND` / `text/plain` still records and consolidates shared text into Capture. When StudyLedger is the active tab, the same text is also placed in the StudyLedger draft via `window.__studyReceiveNativeInput("share", text)`. Capture always offers **Send to StudyLedger Draft** so class notes from WeChat or a browser can be filed offline without losing the original share path.
+7. **Recall & Decay → Verify Claim (Grounding)** calls on-device `mobile_runtime.verify_claim(...)`, which uses stdlib-only `grounding.py` against the local Schema v4 database and returns `supported` / `weakly_supported` / `contradicted` / `ungrounded` with no network.
 
 Zero third-party Python runtime packages are installed. Chaquopy ships
 CPython and the stdlib only. The Java host uses the lightweight Bouncy Castle
@@ -112,7 +113,9 @@ The status banner should show **Standalone On-Device Python Engine (Schema v4)**
 the on-device DB path, `schema_version=4`, `application_id=0x4D454D33`, the
 embedded Python version, and `http://127.0.0.1:<port>`.
 
-Share text from another app to record it directly:
+Share text from another app to record it directly, then optionally send it to StudyLedger:
+
+On **Recall & Decay**, type a claim and tap **Verify Claim (Grounding)** to check it against the on-device Schema v4 memories.
 
 ```bash
 adb shell am start -a android.intent.action.SEND -t text/plain \

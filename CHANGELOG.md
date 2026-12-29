@@ -4,6 +4,14 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Repository LF guard and Android standalone offline share/grounding:
+  - Added a root `.gitattributes` that keeps source, docs, and config files on LF, Windows `*.bat` / `*.ps1` on CRLF, and common binaries marked binary. Hash-pinned `src/layered_memory/service.py` and `upstream/layered_memory.py` stay `-text` so their CRLF SHA-256 bytes are unchanged. Original zip tests `tests/test_layered_memory.py` and `upstream/test_layered_memory.py` were normalized to LF.
+  - Added `tests/test_repo_hygiene.py` to lock the attribute rules and scan tracked `.py` / `.java` / `.md` / `.sh` / `.yml` files for unexpected CRLF.
+  - Android standalone `ACTION_SEND` still records/consolidates shared text in Capture, and can place the same text into StudyLedger draft via `window.__studyReceiveNativeInput("share", text)` when StudyLedger is active or the operator taps **Send to StudyLedger Draft**.
+  - Added on-device `mobile_runtime.verify_claim(...)` over stdlib `grounding.py` and a **Verify Claim (Grounding)** control on Recall & Decay. Shared text, OCR/voice text, claim text, passwords, and operator tokens stay out of Logcat.
+  - Encrypted backup UX now names the `.lmb` file in the export button, hint, and success status. `backupProvider` remains `org.bouncycastle:bcprov-jdk15to18:1.87`.
+  - Added 3 regression tests, bringing the suite to 953. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged.
+
 - Added a zero-dependency deterministic memory provenance and claim grounding engine (`src/layered_memory/grounding.py`). `ground_claim`, `ground_claims`, and `memory_provenance` are strictly read-only, Access-scoped, and L1-safe: they never write the database, never create `memory_links` or `memory_audit_log`, and never leak L2 field values, other-owner rows, or inaccessible ids. Multi-sentence `text` splits on English `. ! ?` and Chinese `。！？` plus newlines. Verdicts are `supported`, `weakly_supported`, `contradicted`, or `ungrounded`, using public `tokens` / `relevance` plus deterministic polarity and numeric/version/port/date conflict signals. Wired CLI `ground-claim` / `provenance`, local Web `POST /api/grounding/verify` and `GET /api/grounding/provenance`, MCP `memory_ground_claim` / `memory_provenance`, and workbench capability `"grounding": true` without adding a panel. Added 9 regression tests, bringing the suite to 950. Package version remains 0.4.2; `service.py` and `upstream/` are unchanged.
 
 - Android standalone OCR lifecycle, offline voice preference, and WebView self-healing (PR #37 follow-up):

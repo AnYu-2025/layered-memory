@@ -24,6 +24,7 @@ from layered_memory import APP_ID, SCHEMA_VERSION, Access, Draft, MemoryService,
 from layered_memory.backup import STUDY, create_backup, verify_backup
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import report_json, run_doctor as doctor_run
+from layered_memory.grounding import ground_claim
 from layered_memory.snapshots import create_snapshot, verify_snapshot
 from layered_memory.study_web import create_study_server
 from layered_memory.web import create_server
@@ -479,6 +480,30 @@ def record_shared_text(text: str) -> dict[str, Any]:
         fact_key=f"share-{recorded['point_id']}",
     )
     return {"ok": True, "record": recorded, "consolidate": consolidated}
+
+
+def verify_claim(
+    claim_text: str,
+    limit: int = 5,
+    include_unconfirmed: bool = True,
+) -> dict[str, Any]:
+    """Ground one claim against the on-device Schema v4 database.
+
+    Read-only. Uses the same Access scope as the other native bridge methods.
+    ``include_unconfirmed`` defaults to True so a freshly consolidated phone
+    memory can still produce a real verdict before the operator pins it.
+    """
+    service = _require_service()
+    payload = ground_claim(
+        service,
+        claim_text,
+        _access(),
+        limit=int(limit),
+        include_unconfirmed=bool(include_unconfirmed),
+    )
+    payload["ok"] = True
+    payload["claim"] = payload.get("claim", claim_text)
+    return payload
 
 
 # Keep HOME usable if a host process imported this module off-device.

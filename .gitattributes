@@ -1,5 +1,47 @@
 # Hash-pinned files are tracked with CRLF. Keep the exact bytes on all platforms.
 src/layered_memory/service.py -text whitespace=trailing-space,space-before-tab,cr-at-eol
 upstream/layered_memory.py -text whitespace=trailing-space,space-before-tab,cr-at-eol
-# POSIX scripts must stay LF so `bash -n` works on Windows checkouts.
+
+# Default text files to LF so Windows checkouts stay POSIX-clean.
+* text=auto eol=lf
+
+# Source and documentation
+*.py text eol=lf
+*.java text eol=lf
+*.kt text eol=lf
+*.gradle text eol=lf
+*.xml text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
 *.sh text eol=lf
+*.txt text eol=lf
+*.cff text eol=lf
+*.properties text eol=lf
+
+# Windows scripts keep CRLF
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary artifacts
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.apk binary
+*.jar binary
+*.so binary
+*.zip binary
+*.gz binary
+*.keystore binary
+*.pyc binary
+
+# Re-assert hash-pinned CRLF bytes after the *.py LF rule.
+src/layered_memory/service.py -text whitespace=trailing-space,space-before-tab,cr-at-eol
+upstream/layered_memory.py -text whitespace=trailing-space,space-before-tab,cr-at-eol
