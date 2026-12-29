@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **966 tests**.
+Package **0.4.2** · **976 tests**.
 
 ## Where things live
 
@@ -45,6 +45,7 @@ Package **0.4.2** · **966 tests**.
 | `src/layered_memory/federation.py` | Read-only multi-database federation, recall fusion, and context packing |
 | `src/layered_memory/watch.py` | Deterministic memory watchlist, saved queries, and proactive alerts |
 | `src/layered_memory/grounding.py` | Deterministic claim grounding and L1-safe memory provenance |
+| `src/layered_memory/sync_bundle.py` | Zero-dependency offline Phone ↔ Desktop sync bundles |
 | `src/layered_memory/batch.py` | Public-API JSONL import/export |
 | `src/layered_memory/web.py` / `web_ui.html` / `web_ui.py` | Optional loopback local acceptance console and offline workbench |
 | `android/` | Gradle-free debug APK companion (`com.layeredmemory.app`) and emulator smoke scripts |

@@ -81,6 +81,15 @@ from layered_memory.staging import (
     propose_change,
     review_proposal,
 )
+from layered_memory.sync_bundle import (
+    DEFAULT_LIMIT as SYNC_DEFAULT_LIMIT,
+    MAX_BUNDLE_BYTES,
+    apply_sync_import,
+    dump_sync_bundle,
+    export_sync_bundle,
+    load_sync_bundle_bytes,
+    preview_sync_import,
+)
 from layered_memory.timeline import build_digest, build_timeline
 from layered_memory.watch import (
     add_watch,
@@ -840,6 +849,56 @@ def cmd_handoff_dispatch(ns: argparse.Namespace) -> int:
     if command == "import":
         return cmd_handoff_import(ns)
     raise ValueError("handoff requires a subcommand: export, verify, or import")
+
+
+def _read_sync_input(raw_input: str) -> dict[str, Any]:
+    if raw_input == "-":
+        payload = sys.stdin.buffer.read(MAX_BUNDLE_BYTES + 1)
+    else:
+        payload = Path(raw_input).read_bytes()
+    return load_sync_bundle_bytes(payload, max_bytes=MAX_BUNDLE_BYTES)
+
+
+def cmd_export_sync(ns: argparse.Namespace) -> int:
+    db_path = Path(ns.db)
+    if not db_path.is_file():
+        raise ValueError("database does not exist")
+    bundle = export_sync_bundle(
+        MemoryService(db_path, read_only=True),
+        _access(ns),
+        since=getattr(ns, "since", None),
+        limit=int(getattr(ns, "limit", SYNC_DEFAULT_LIMIT)),
+    )
+    text = dump_sync_bundle(bundle)
+    output = getattr(ns, "out", None)
+    if output not in (None, "", "-"):
+        Path(output).write_text(text, encoding="utf-8")
+    else:
+        _write_stdout(text)
+    return 0
+
+
+def cmd_import_sync(ns: argparse.Namespace) -> int:
+    db_path = Path(ns.db)
+    apply = bool(getattr(ns, "apply", False))
+    if not apply and not db_path.is_file():
+        raise ValueError("database does not exist")
+    bundle = _read_sync_input(ns.input)
+    if apply:
+        result = apply_sync_import(
+            MemoryService(db_path),
+            _access(ns),
+            bundle,
+            conflict_policy=str(getattr(ns, "conflict_policy", "skip")),
+        )
+    else:
+        result = preview_sync_import(
+            MemoryService(db_path, read_only=True),
+            _access(ns),
+            bundle,
+        )
+    _print(result)
+    return 0
 
 
 def _explain_now(ns: argparse.Namespace) -> float | None:
@@ -2651,6 +2710,63 @@ def build_parser() -> argparse.ArgumentParser:
     handoff_import.add_argument("--json", action="store_true", help="Print import JSON")
     handoff_import.set_defaults(func=cmd_handoff_dispatch)
     handoff.set_defaults(func=cmd_handoff_dispatch, handoff_cmd=None)
+
+    export_sync = sub.add_parser(
+        "export-sync",
+        help=(
+            "Export an Access-scoped offline sync bundle of live L1 memories. "
+            "Read-only; writes JSON to --out or stdout."
+        ),
+    )
+    export_sync.add_argument(
+        "--out",
+        default=None,
+        help="Write the JSON bundle to this path (default: stdout)",
+    )
+    export_sync.add_argument(
+        "--since",
+        type=float,
+        default=None,
+        help="Only export memories whose started timestamp is >= this value",
+    )
+    export_sync.add_argument(
+        "--limit",
+        type=int,
+        default=SYNC_DEFAULT_LIMIT,
+        help="Maximum number of memories to export (1-500)",
+    )
+    export_sync.set_defaults(func=cmd_export_sync)
+
+    import_sync = sub.add_parser(
+        "import-sync",
+        help=(
+            "Preview or apply an offline sync bundle. Default is dry-run preview; "
+            "pass --apply to write. Never overwrites a confirmed local memory."
+        ),
+    )
+    import_sync.add_argument(
+        "--input",
+        required=True,
+        help="Input JSON bundle path, or - for stdin",
+    )
+    import_sync.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Preview the import without writing (default)",
+    )
+    import_sync.add_argument(
+        "--apply",
+        action="store_true",
+        help="Apply the bundle after verification",
+    )
+    import_sync.add_argument(
+        "--conflict-policy",
+        default="skip",
+        choices=("skip", "keep_local", "record_as_point"),
+        help="How to handle key/topic conflicts (default: skip)",
+    )
+    import_sync.set_defaults(func=cmd_import_sync)
 
     propose = sub.add_parser(
         "propose",

@@ -4,6 +4,11 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Zero-dependency portable offline sync bundles for Phone ↔ Desktop:
+  - Added `src/layered_memory/sync_bundle.py` with read-only `export_sync_bundle`, `verify_sync_bundle`, and `preview_sync_import`, plus `apply_sync_import` that records new L1 memories through public `MemoryService.record_point` / `consolidate`. Bundles use `format_version: 1`, `schema_version: 4`, and a SHA-256 over canonical sorted JSON of `items`. Forgotten, expired, out-of-scope, and permission-gated memories are excluded. Confirmed/permanent local memories are never overwritten; `conflict_policy` is `skip`, `keep_local`, or `record_as_point`. Applying the same bundle twice writes nothing on the second pass.
+  - Wired CLI `export-sync` / `import-sync` (`--dry-run` preview by default, `--apply` + `--conflict-policy`), read-only MCP tools `memory_export_sync_bundle` / `memory_preview_sync_import`, and Android standalone `mobile_runtime.export_sync_bundle` / `preview_sync_import`.
+  - Added 10 regression tests, bringing the suite to 976. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged.
+
 - StudyLedger read-only claim grounding, concurrency stress, and core-ops benchmark:
   - Added `POST /api/study/ground-claim` in `study_web.py`, guarded by the same `X-LM-Operator-Token` + CSRF + Origin / `Sec-Fetch-Site` checks as other StudyLedger POST endpoints. The handler validates a non-empty `claim` (max 2000 characters) and optional integer `limit` in `[1, 20]` (booleans rejected), then calls read-only `ground_claim(...)` against the local `MemoryService` and returns `verdict`, `confidence`, `matches`, and `contradictions` without mutating the database or creating lazy tables.
   - Added a compact **声明核验（Grounding）** card on the StudyLedger search view so desktop and Android standalone users can paste a note or errata claim and inspect the verdict pill plus L1 evidence snippets. Every rendered field goes through `esc(...)`.
