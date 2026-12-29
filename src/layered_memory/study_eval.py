@@ -365,12 +365,17 @@ def format_quota_markdown(report: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _sanitize_md_code(value: Any) -> str:
+    """Keep inline Markdown code spans single-line and free of raw backticks."""
+    return str(value).replace("\r", " ").replace("\n", " ").replace("`", "'").strip()
+
+
 def format_benchmark_markdown(bench_report: Mapping[str, Any]) -> str:
     """Format a standalone delete-vs-WAL SQLite scale benchmark as Markdown."""
     lines = ["## SQLite delete vs WAL 规模微基准", ""]
     dev_meta = bench_report.get("device_meta") or {}
     if dev_meta:
-        meta_desc = " / ".join(f"{k}={v}" for k, v in dev_meta.items())
+        meta_desc = " / ".join(f"{_sanitize_md_code(k)}={_sanitize_md_code(v)}" for k, v in dev_meta.items())
         lines.extend([f"- 测试设备信息：`{meta_desc}`", ""])
     lines.extend([
         "| 模式 | 条数 | 应用层重开初始化 ms | 写入 ms/条 | 检索 P50 ms | 检索 P95 ms | +30d 衰减 ms | 主库字节 | 旁路库字节 |",
