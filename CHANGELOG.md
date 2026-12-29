@@ -8,8 +8,9 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
   - Added `examples/study_corpus_template.json` and `examples/study_pilot_template.json` (strictly `template_unfilled` placeholders with `p_value: null` and zero fabricated numbers).
   - Added `check_plan_b_quotas`, `format_quota_markdown`, `format_benchmark_markdown`, and CLI `--check-quotas` to `src/layered_memory/study_eval.py` (enforcing Plan B Section 6.2 quotas, placeholder detection, and PII/secret scanning without echoing raw sensitive text).
   - Added isolated `POST /api/study/eval/benchmark` (`study_web.py`), `mobile_runtime.run_on_device_benchmark(...)`, and an in-app **端侧规模压测（delete vs WAL）** panel with one-click Markdown copy in `study_ui.html`.
-  - Added `scripts/oppo_device_bench.py` (real-device `adb` hardware/APK/DB/cold-start probe + optional forwarded scale benchmark, plus explicitly labeled `--mode host-baseline`) and `docs/EXPERIMENTS-GUIDE.md`.
-  - Added 8 regression tests across `tests/test_study_eval.py`, `tests/test_study_web.py`, `tests/test_android_standalone_scaffold.py`, and `tests/test_oppo_device_bench.py`. The suite now has **949 tests**.
+  - Added `scripts/oppo_device_bench.py` (real-device `adb` hardware/APK/DB/cold-start probe + optional forwarded scale benchmark with `<=12`-key `device_meta` summary cap, `1..5` count validation, and `LM_STUDY_TOKEN` env fallback, plus explicitly labeled `--mode host-baseline`) and `docs/EXPERIMENTS-GUIDE.md`.
+  - Sanitized backticks and newlines in `format_benchmark_markdown()` and `format_oppo_bench_markdown()` inline device metadata spans.
+  - Added 12 regression tests across `tests/test_study_eval.py`, `tests/test_study_web.py`, `tests/test_android_standalone_scaffold.py`, and `tests/test_oppo_device_bench.py`. The suite now has **953 tests**.
 
 - Android standalone OCR lifecycle, offline voice preference, and WebView self-healing (PR #37 follow-up):
   - Saved/restored `OcrCaptureHelper.pendingPhoto` across Activity recreation with canonical path confinement inside `cacheDir/ocr_captures/`, skipped premature cleanup during configuration changes or background recreation, and swept stale `board_*.jpg` leftovers on startup.
