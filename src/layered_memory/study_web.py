@@ -153,6 +153,7 @@ class StudyWebApp:
         request_timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
         ui_html_path: Path | None = None,
         deployment_mode: str = "loopback_local",
+        require_ui_token: bool = False,
     ) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -177,6 +178,7 @@ class StudyWebApp:
         self.request_timeout_sec = float(request_timeout_sec)
         self.deployment_mode = str(deployment_mode or "loopback_local")
         self.operator_token = secrets.token_urlsafe(24)
+        self.require_ui_token = bool(require_ui_token)
         self.ui_html_path = ui_html_path or (Path(__file__).resolve().with_name("study_ui.html"))
         self._lock = threading.RLock()
         self.svc = MemoryService(str(self.db_path))
@@ -912,6 +914,32 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
             except Exception as exc:
                 return None, (HTTPStatus.BAD_REQUEST, "JSONError", f"Invalid JSON: {exc}")
 
+        def _has_operator_token(self) -> bool:
+            tokens = self.headers.get_all("X-LM-Operator-Token") or []
+            return len(tokens) == 1 and _verify_operator_token(tokens[0], app.operator_token)
+
+        def _authorize_ui(self, *, bootstrap: bool = False) -> bool:
+            origin_err = self._check_origin_and_fetch_site()
+            if origin_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                return False
+            tokens = self.headers.get_all("X-LM-Operator-Token") or []
+            if len(tokens) > 1:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Duplicate X-LM-Operator-Token headers", "type": "CSRFError"},
+                )
+                return False
+            if not (len(tokens) == 1 and _verify_operator_token(tokens[0], app.operator_token)):
+                status = HTTPStatus.UNAUTHORIZED if bootstrap else HTTPStatus.FORBIDDEN
+                error_type = "Unauthorized" if bootstrap else "CSRFError"
+                self._send_json(
+                    status,
+                    {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": error_type},
+                )
+                return False
+            return True
+
         def do_GET(self) -> None:  # noqa: N802
             host_err = self._check_host_header()
             if host_err is not None:
@@ -920,6 +948,8 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
 
             parsed = urlparse(self.path)
             if parsed.path in ("/", "/index.html"):
+                if app.require_ui_token and not self._authorize_ui(bootstrap=True):
+                    return
                 self._send_html(HTTPStatus.OK, app.render_index_html())
                 return
             if parsed.path == "/manifest.webmanifest":
@@ -958,15 +988,7 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": True, "app": "studyledger", "version": __version__})
                 return
             if parsed.path == "/api/study/state":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_ui(bootstrap=False):
                     return
                 qs = parse_qs(parsed.query)
                 course = qs.get("course", [None])[0]
@@ -998,7 +1020,7 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"}, close_conn=True)
                 return
 
-            if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+            if not self._has_operator_token():
                 self._drain_small_unread_body()
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
@@ -1032,6 +1054,19 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 )
 
     return StudyLedgerRequestHandler
+
+
+def create_study_server(
+    db_path: Path | str,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    **kwargs: Any,
+) -> tuple[StudyWebApp, ThreadingHTTPServer]:
+    """Build a StudyWebApp and bound loopback HTTP server."""
+    app = StudyWebApp(db_path, **kwargs)
+    server = make_http_server(host, port, make_study_handler(app))
+    return app, server
 
 
 def build_study_parser() -> argparse.ArgumentParser:

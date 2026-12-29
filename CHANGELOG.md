@@ -4,6 +4,12 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Android standalone StudyLedger + offline Chinese OCR / voice capture (`android-standalone/`, `src/layered_memory/study_web.py`, `study_ui.html`):
+  - Added `require_ui_token=True` bootstrap protection (`401 Unauthorized` on anonymous/invalid token, `403 CSRFError` on duplicate token headers) and `create_study_server(...)` helper to `study_web.py`.
+  - Embedded `StudyWebApp` (`android_standalone_offline`) inside `mobile_runtime.py` (`start_study_server`, cleaned up in `stop_server`, reported in `runtime_status`) sharing the on-device `layered_memory.db` and `memory.study.db` pair included in encrypted `.lmb` backups.
+  - Added default **StudyLedger** tab in `MainActivity.java` with minimal `StudyAndroid` JS bridge, bundled offline Google ML Kit Chinese OCR (`com.google.mlkit:text-recognition-chinese:16.0.1`) via app-private `FileProvider` cache (deleted immediately after OCR), and Android native `RecognizerIntent` (`zh-CN`) voice transcription feeding directly into StudyLedger's local desensitized draft extraction pipeline (`window.__studyReceiveNativeInput`).
+  - Added 3 regression tests across `tests/test_study_web.py` and `tests/test_android_standalone_scaffold.py`. The suite now has **940 tests**.
+
 - Android standalone backup and workbench privacy
   - Export encrypted desktop-compatible `.lmb` archives through Android’s document picker. Validate the database pair, encrypt privately, and check the saved bytes on readback.
   - Give local primary-only tar snapshots unique `.tar.gz` names and verify them before publication. Existing archives remain untouched.

@@ -22,16 +22,14 @@ The existing companion in `android/` (`com.layeredmemory.app`) is unchanged.
    - `MemoryService` on `context.getFilesDir()/layered_memory.db`
    - `PRAGMA application_id = 0x4D454D33` and `PRAGMA user_version = 4`
    - `layered_memory.web` on `http://127.0.0.1:<port>` (dynamic loopback)
-4. Native tabs call the Python bridge: record, consolidate, confirm/pin,
-   search (L1/L2/L3 + score), `preview_decay`, `doctor`, and encrypted backup export.
-5. The Workbench tab loads the in-process `/mobile` 10-tab UI in a `WebView`.
-   If the Chromium renderer crashes (common on software TCG emulators), a
-   native fallback stays usable.
+4. Native tabs call the Python bridge: **StudyLedger** (default tab, token-gated `StudyWebApp` on loopback with `memory.study.db` sidecar), **Capture & Consolidate**, **Recall & Decay**, **Workbench** (10-tab `/mobile` UI with native fallback), and encrypted `.lmb` backup export (automatically includes `memory.study.db`).
+5. **Offline Chinese OCR & Voice Capture (`OcrCaptureHelper.java`)**: bundled Google ML Kit Chinese Text Recognition (`com.google.mlkit:text-recognition-chinese:16.0.1`) handles camera/gallery board & PPT photos offline (temporary camera photos stay inside private `FileProvider` cache and are deleted immediately after OCR), and Android `RecognizerIntent` (`zh-CN`) captures voice transcripts into StudyLedger's local desensitized draft extraction pipeline via `window.__studyReceiveNativeInput`. User OCR/voice text is never written to Logcat.
 6. `ACTION_SEND` / `text/plain` records shared text into the on-device engine.
 
 Zero third-party Python runtime packages are installed. Chaquopy ships
 CPython and the stdlib only. The Java host uses the lightweight Bouncy Castle
-API for Argon2id and streaming AES-256-GCM. It leaves Android providers unchanged.
+API for Argon2id and streaming AES-256-GCM (kept isolated in `backupProvider`),
+plus ML Kit bundled Chinese OCR and AndroidX `FileProvider` in `implementation`.
 
 ## Export a phone backup
 

@@ -303,3 +303,82 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         self.assertIn("ubuntu-latest", text)
         self.assertIn("layered-memory-debug.apk", text)
         self.assertIn("bash android/build_apk.sh", text)
+
+    def test_study_server_bridge_auth_and_paired_backup(self) -> None:
+        import http.client
+
+        runtime = _load_runtime()
+        temp = tempfile.TemporaryDirectory(prefix="lm-standalone-study-")
+        self.addCleanup(temp.cleanup)
+        db_path = Path(temp.name) / "layered_memory.db"
+        self.addCleanup(runtime.stop_server)
+
+        runtime.init_and_start_server(str(db_path), "127.0.0.1", 0)
+        status = runtime.start_study_server("127.0.0.1", 0)
+        self.assertTrue(status["study_ready"])
+        self.assertGreater(int(status["study_port"]), 0)
+        self.assertTrue(status["study_token"])
+        self.assertTrue(str(status["study_url"]).startswith("http://127.0.0.1:"))
+
+        conn = http.client.HTTPConnection("127.0.0.1", int(status["study_port"]), timeout=10)
+        try:
+            conn.request("GET", "/")
+            anon = conn.getresponse()
+            body = anon.read()
+            self.assertEqual(anon.status, 401)
+            self.assertNotIn(status["study_token"].encode("utf-8"), body)
+
+            conn.request("GET", "/", headers={"X-LM-Operator-Token": status["study_token"]})
+            ok = conn.getresponse()
+            html = ok.read().decode("utf-8")
+            self.assertEqual(ok.status, 200)
+            self.assertIn("android_standalone_offline", html)
+            self.assertIn("window.__studyReceiveNativeInput", html)
+        finally:
+            conn.close()
+
+        job_dir = Path(temp.name) / "backup_job"
+        job_dir.mkdir(mode=0o700)
+        prepared = runtime.prepare_backup(str(job_dir))
+        self.assertTrue(prepared["ok"])
+        self.assertTrue(prepared["has_study"])
+
+        stopped = runtime.stop_server()
+        self.assertTrue(stopped["stopped"])
+        after = runtime.runtime_status()
+        self.assertFalse(after["study_ready"])
+        self.assertIsNone(after["study_port"])
+
+    def test_android_studyledger_ocr_scaffold_invariants(self) -> None:
+        gradle_text = _read(GRADLE_APP)
+        props_text = _read(STANDALONE / "gradle.properties")
+        self.assertIn("android.useAndroidX=true", props_text)
+        self.assertIn("com.google.mlkit:text-recognition-chinese:16.0.1", gradle_text)
+        self.assertIn("androidx.core:core:1.13.1", gradle_text)
+        # backupProvider must remain strictly BouncyCastle for :app:checkBackupInterop.
+        self.assertIn('add("backupProvider", "org.bouncycastle:bcprov-jdk15to18:1.87")', gradle_text)
+
+        root = ET.parse(MANIFEST).getroot()
+        perms = {node.attrib.get(f"{ANDROID_NS}name") for node in root.findall("uses-permission")}
+        self.assertIn("android.permission.CAMERA", perms)
+        features = {
+            node.attrib.get(f"{ANDROID_NS}name"): node.attrib.get(f"{ANDROID_NS}required")
+            for node in root.findall("uses-feature")
+        }
+        self.assertEqual(features.get("android.hardware.camera"), "false")
+        app = root.find("application")
+        assert app is not None
+        providers = [p.attrib.get(f"{ANDROID_NS}name") for p in app.findall("provider")]
+        self.assertIn("androidx.core.content.FileProvider", providers)
+        self.assertTrue((APP / "src" / "main" / "res" / "xml" / "file_paths.xml").is_file())
+
+        pkg = APP / "src" / "main" / "java" / "com" / "layeredmemory" / "standalone"
+        ocr_java = _read(pkg / "OcrCaptureHelper.java")
+        activity_java = _read(pkg / "MainActivity.java")
+        self.assertIn("SPDX-License-Identifier: MIT", ocr_java)
+        self.assertIn("ChineseTextRecognizerOptions", ocr_java)
+        self.assertIn("ACTION_RECOGNIZE_SPEECH", ocr_java)
+        self.assertNotIn("Log.", ocr_java)
+        self.assertIn("start_study_server", activity_java)
+        self.assertIn("StudyAndroid", activity_java)
+        self.assertIn("__studyReceiveNativeInput", activity_java)
