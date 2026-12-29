@@ -859,8 +859,62 @@ class StudyWebServerTest(unittest.TestCase):
             'id="btn-upload-relay-file"',
             'id="btn-save-settings"',
             'id="btn-reset-settings"',
+            'id="btn-native-camera-ocr"',
+            'id="btn-native-gallery-ocr"',
+            'id="btn-native-voice-asr"',
+            'window.__studyReceiveNativeInput',
         ):
             self.assertIn(token, html)
+
+    def test_require_ui_token_and_android_deployment_mode(self) -> None:
+        from layered_memory.study_web import create_study_server
+
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-priv-")
+        self.addCleanup(tmp.cleanup)
+        db_path = Path(tmp.name) / "priv.db"
+        app, server = create_study_server(
+            db_path,
+            host="127.0.0.1",
+            port=0,
+            require_ui_token=True,
+            deployment_mode="android_standalone_offline",
+        )
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2.0)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+
+        for path in ("/", "/index.html"):
+            st_anon, _, body_anon = self._req(port, "GET", path)
+            self.assertEqual(st_anon, 401)
+            self.assertNotIn(app.operator_token, str(body_anon))
+
+            st_bad, _, _ = self._req(port, "GET", path, headers={"X-LM-Operator-Token": "wrong"})
+            self.assertEqual(st_bad, 401)
+
+            st_dup, _, _ = self._req(
+                port,
+                "GET",
+                path,
+                headers={"X-LM-Operator-Token": app.operator_token, "x-lm-operator-token": "extra"},
+            )
+            self.assertEqual(st_dup, 403)
+
+            st_ok, _, html = self._req(port, "GET", path, headers={"X-LM-Operator-Token": app.operator_token})
+            self.assertEqual(st_ok, 200)
+            assert isinstance(html, str)
+            self.assertIn("android_standalone_offline", html)
+            self.assertIn(app.operator_token, html)
+
+        st_cross, _, _ = self._req(
+            port,
+            "GET",
+            "/",
+            headers={"X-LM-Operator-Token": app.operator_token, "Sec-Fetch-Site": "cross-site"},
+        )
+        self.assertEqual(st_cross, 403)
 
 
 if __name__ == "__main__":

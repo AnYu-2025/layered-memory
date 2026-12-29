@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -38,6 +39,7 @@ public final class MainActivity extends Activity {
     private static final String TAG = "LMStandalone";
 
     private TextView engineStatus;
+    private TextView studyStatus;
     private TextView captureStatus;
     private TextView recallStatus;
     private TextView workbenchStatus;
@@ -46,19 +48,29 @@ public final class MainActivity extends Activity {
     private EditText captureAnswer;
     private EditText captureSource;
     private EditText searchQuery;
+    private View studyPanel;
     private View capturePanel;
     private View recallPanel;
     private View workbenchPanel;
     private View nativeWorkbench;
+    private FrameLayout studyHost;
     private FrameLayout workbenchHost;
+    private WebView studyView;
     private WebView workbenchView;
     private PyObject runtime;
     private JSONObject engineInfo;
     private volatile boolean engineReady;
     private BackupExport backupExport;
+    private OcrCaptureHelper ocrHelper;
+    private boolean studyLoaded;
     private boolean workbenchLoaded;
-    private int currentTab;
+    private int currentTab = 3;
     private final StringBuilder workbenchConsole = new StringBuilder();
+
+    private static final int TAB_CAPTURE = 0;
+    private static final int TAB_RECALL = 1;
+    private static final int TAB_WORKBENCH = 2;
+    private static final int TAB_STUDY = 3;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -66,6 +78,7 @@ public final class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
 
         engineStatus = (TextView) findViewById(R.id.engine_status);
+        studyStatus = (TextView) findViewById(R.id.study_status);
         captureStatus = (TextView) findViewById(R.id.capture_status);
         recallStatus = (TextView) findViewById(R.id.recall_status);
         workbenchStatus = (TextView) findViewById(R.id.workbench_status);
@@ -74,14 +87,17 @@ public final class MainActivity extends Activity {
         captureAnswer = (EditText) findViewById(R.id.capture_answer);
         captureSource = (EditText) findViewById(R.id.capture_source);
         searchQuery = (EditText) findViewById(R.id.search_query);
+        studyPanel = findViewById(R.id.study_panel);
         capturePanel = findViewById(R.id.capture_panel);
         recallPanel = findViewById(R.id.recall_panel);
         workbenchPanel = findViewById(R.id.workbench_panel);
         nativeWorkbench = findViewById(R.id.native_workbench);
+        studyHost = (FrameLayout) findViewById(R.id.study_host);
         workbenchHost = (FrameLayout) findViewById(R.id.workbench_host);
 
         bindTabs();
         bindActions();
+        showTab(TAB_STUDY);
         startEmbeddedEngine();
         if (savedInstanceState == null) handleShareIntent(getIntent());
     }
@@ -94,12 +110,20 @@ public final class MainActivity extends Activity {
     }
 
     private void bindTabs() {
+        findViewById(R.id.tab_study)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                showTab(TAB_STUDY);
+                            }
+                        });
         findViewById(R.id.tab_capture)
                 .setOnClickListener(
                         new View.OnClickListener() {
                             @Override
                             public void onClick(View v) {
-                                showTab(0);
+                                showTab(TAB_CAPTURE);
                             }
                         });
         findViewById(R.id.tab_recall)
@@ -107,7 +131,7 @@ public final class MainActivity extends Activity {
                         new View.OnClickListener() {
                             @Override
                             public void onClick(View v) {
-                                showTab(1);
+                                showTab(TAB_RECALL);
                             }
                         });
         findViewById(R.id.tab_workbench)
@@ -115,7 +139,7 @@ public final class MainActivity extends Activity {
                         new View.OnClickListener() {
                             @Override
                             public void onClick(View v) {
-                                showTab(2);
+                                showTab(TAB_WORKBENCH);
                             }
                         });
     }
@@ -169,6 +193,40 @@ public final class MainActivity extends Activity {
                                 runEngineTask("doctor");
                             }
                         });
+        ocrHelper = new OcrCaptureHelper(
+                this,
+                new OcrCaptureHelper.Callback() {
+                    @Override
+                    public void onCaptured(String sourceType, String sourceRef, String rawText) {
+                        deliverNativeInputToStudy(sourceType, sourceRef, rawText);
+                    }
+
+                    @Override
+                    public void onStatus(String message, String kind) {
+                        runOnUiThread(
+                                new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        studyStatus.setText(message);
+                                        if (studyView != null && studyLoaded) {
+                                            String js = "if(window.__studyNativeStatus)"
+                                                    + "{window.__studyNativeStatus("
+                                                    + JSONObject.quote(message)
+                                                    + ","
+                                                    + JSONObject.quote(kind)
+                                                    + ");}";
+                                            studyView.evaluateJavascript(js, null);
+                                        }
+                                    }
+                                });
+                    }
+                });
+        findViewById(R.id.btn_study_camera_ocr)
+                .setOnClickListener(v -> ocrHelper.startCameraOcr());
+        findViewById(R.id.btn_study_gallery_ocr)
+                .setOnClickListener(v -> ocrHelper.startGalleryOcr());
+        findViewById(R.id.btn_study_voice)
+                .setOnClickListener(v -> ocrHelper.startVoiceInput());
         backupExport = new BackupExport(this, directory -> {
             JSONObject result = callJson("prepare_backup", directory.getAbsolutePath());
             if (!result.getBoolean("ok")) throw new IllegalStateException("Backup failed");
@@ -182,11 +240,24 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (ocrHelper != null) {
+            ocrHelper.onRequestPermissionsResult(requestCode, grantResults);
+        }
+    }
+
+    @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == BackupExport.REQUEST) {
-            showTab(1);
+            showTab(TAB_RECALL);
             backupExport.onResult(result, data);
+            return;
+        }
+        if (ocrHelper != null) {
+            ocrHelper.onActivityResult(request, result, data);
         }
     }
 
@@ -305,6 +376,9 @@ public final class MainActivity extends Activity {
                                                     dbFile.getAbsolutePath(),
                                                     "127.0.0.1",
                                                     0);
+                                    if (status.optBoolean("ok", false)) {
+                                        status = callJson("start_study_server", "127.0.0.1", 0);
+                                    }
                                     engineInfo = status;
                                     engineReady = status.optBoolean("ok", false);
                                     final String banner = formatBanner(status);
@@ -316,7 +390,11 @@ public final class MainActivity extends Activity {
                                                     engineStatus.setText(banner);
                                                     if (engineReady) {
                                                         backupExport.engineReady();
-                                                        if (currentTab == 2) maybeLoadWorkbench();
+                                                        if (currentTab == TAB_WORKBENCH) {
+                                                            maybeLoadWorkbench();
+                                                        } else if (currentTab == TAB_STUDY) {
+                                                            maybeLoadStudy();
+                                                        }
                                                     }
                                                     captureStatus.setText(
                                                             "On-device MemoryService ready. Record a point to begin.");
@@ -567,12 +645,162 @@ public final class MainActivity extends Activity {
 
     private void showTab(int tab) {
         currentTab = tab;
-        capturePanel.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
-        recallPanel.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
-        workbenchPanel.setVisibility(tab == 2 ? View.VISIBLE : View.GONE);
-        if (tab == 2) {
+        studyPanel.setVisibility(tab == TAB_STUDY ? View.VISIBLE : View.GONE);
+        capturePanel.setVisibility(tab == TAB_CAPTURE ? View.VISIBLE : View.GONE);
+        recallPanel.setVisibility(tab == TAB_RECALL ? View.VISIBLE : View.GONE);
+        workbenchPanel.setVisibility(tab == TAB_WORKBENCH ? View.VISIBLE : View.GONE);
+        if (tab == TAB_WORKBENCH) {
             maybeLoadWorkbench();
+        } else if (tab == TAB_STUDY) {
+            maybeLoadStudy();
         }
+    }
+
+    private final class StudyAndroidBridge {
+        @JavascriptInterface
+        public void startCameraOcr() {
+            runOnUiThread(() -> {
+                if (ocrHelper != null) ocrHelper.startCameraOcr();
+            });
+        }
+
+        @JavascriptInterface
+        public void startGalleryOcr() {
+            runOnUiThread(() -> {
+                if (ocrHelper != null) ocrHelper.startGalleryOcr();
+            });
+        }
+
+        @JavascriptInterface
+        public void startVoiceInput() {
+            runOnUiThread(() -> {
+                if (ocrHelper != null) ocrHelper.startVoiceInput();
+            });
+        }
+    }
+
+    private void configureStudyView() {
+        try {
+            studyView = new WebView(this);
+            studyHost.addView(
+                    studyView,
+                    new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT));
+        } catch (Throwable exc) {
+            Log.w(TAG, "StudyLedger WebView unavailable", exc);
+            studyView = null;
+            studyStatus.setText("StudyLedger WebView unavailable; use native tabs.");
+            return;
+        }
+        WebSettings settings = studyView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        studyView.addJavascriptInterface(new StudyAndroidBridge(), "StudyAndroid");
+        studyView.setWebViewClient(
+                new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                        // Never forward the private bootstrap header on external navigation.
+                        return true;
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                        studyStatus.setText("Loading StudyLedger…");
+                    }
+
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        studyLoaded = true;
+                        studyStatus.setText("StudyLedger ready (offline on-device)");
+                    }
+
+                    @Override
+                    public void onReceivedError(
+                            WebView view, WebResourceRequest request, WebResourceError error) {
+                        if (request != null && request.isForMainFrame()) {
+                            studyLoaded = false;
+                            studyStatus.setText("StudyLedger failed to load; use native tabs.");
+                        }
+                    }
+
+                    @Override
+                    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                        studyLoaded = false;
+                        studyStatus.setText("StudyLedger renderer restarted; use native tabs.");
+                        return true;
+                    }
+                });
+    }
+
+    private void maybeLoadStudy() {
+        if (!engineReady || engineInfo == null) {
+            studyStatus.setText("Waiting for embedded StudyLedger server…");
+            return;
+        }
+        int port = engineInfo.optInt("study_port");
+        String token = engineInfo.optString("study_token");
+        if (port < 1 || port > 65535 || token.isEmpty()) {
+            studyStatus.setText("StudyLedger server unavailable.");
+            return;
+        }
+        String url = "http://127.0.0.1:" + port + "/";
+        if (studyView == null) {
+            configureStudyView();
+        }
+        if (studyView == null) {
+            return;
+        }
+        if (!studyLoaded) {
+            studyStatus.setText("Loading " + url);
+            try {
+                studyView.loadUrl(url, Collections.singletonMap("X-LM-Operator-Token", token));
+            } catch (Throwable exc) {
+                studyStatus.setText("StudyLedger load failed: " + exc.getMessage());
+            }
+        }
+    }
+
+    private void deliverNativeInputToStudy(String sourceType, String sourceRef, String rawText) {
+        runOnUiThread(
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        showTab(TAB_STUDY);
+                        if (studyView == null || !studyLoaded) {
+                            captureQuestion.setText(
+                                    "asr_voice".equals(sourceType) ? "voice note" : "board ocr");
+                            captureAnswer.setText(rawText);
+                            captureSource.setText(sourceRef);
+                            showTab(TAB_CAPTURE);
+                            captureStatus.setText(
+                                    "Captured " + rawText.length() + " chars into native form.");
+                            return;
+                        }
+                        try {
+                            JSONObject payload = new JSONObject();
+                            payload.put("source_type", sourceType);
+                            payload.put("source_ref", sourceRef);
+                            payload.put("raw_text", rawText);
+                            payload.put("auto_extract", true);
+                            String js = "if(window.__studyReceiveNativeInput)"
+                                    + "{window.__studyReceiveNativeInput("
+                                    + payload.toString()
+                                    + ");}";
+                            studyView.evaluateJavascript(js, null);
+                            studyStatus.setText(
+                                    "Captured " + rawText.length() + " chars (" + sourceType + ")");
+                        } catch (Exception exc) {
+                            studyStatus.setText("Failed to deliver captured text.");
+                        }
+                    }
+                });
     }
 
     private void maybeLoadWorkbench() {
@@ -657,7 +885,17 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (ocrHelper != null) {
+            ocrHelper.cleanup();
+        }
         backupExport.destroy();
+        if (studyView != null) {
+            try {
+                studyView.destroy();
+            } catch (Throwable ignored) {
+                // TCG emulators can kill the WebView renderer during teardown.
+            }
+        }
         if (workbenchView != null) {
             try {
                 workbenchView.destroy();

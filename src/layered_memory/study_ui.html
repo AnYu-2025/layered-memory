@@ -965,7 +965,12 @@
           <div class="card">
             <h2>智能草稿抽取与隐私脱敏（OCR/ASR 原文 → 结构化草稿）</h2>
             <p class="muted">抽取前自动脱敏手机号、邮箱、学号、身份证号、密钥与个人反思行，并标记常见 OCR 错字（零外部 API 调用）。</p>
-            <label for="ingest-raw-text">粘贴原始 OCR / 语音转写片段</label>
+            <div class="btn-row" id="native-multimodal-bar" style="margin:8px 0;">
+              <button type="button" class="btn secondary sm" id="btn-native-camera-ocr">拍照板书 OCR</button>
+              <button type="button" class="btn secondary sm" id="btn-native-gallery-ocr">相册图片 OCR</button>
+              <button type="button" class="btn secondary sm" id="btn-native-voice-asr">课堂语音转写</button>
+            </div>
+            <label for="ingest-raw-text">粘贴或端侧采集原始 OCR / 语音转写片段</label>
             <textarea id="ingest-raw-text" placeholder="例如：缺页中段发生时从磁盘调入页面；联系 13800138000"></textarea>
             <div class="btn-row" style="margin-top:8px;">
               <select id="ingest-source-type" style="width:auto;min-width:150px;">
@@ -1712,7 +1717,9 @@
     const modeEl = document.getElementById("tb-mode");
     if (modeEl) {
       const dep = s.deployment_mode || BOOT.deployment_mode || "loopback_local";
-      modeEl.textContent = dep === "lan_bridge_preliminary"
+      modeEl.textContent = dep === "android_standalone_offline"
+        ? "真机全离线端侧内核 (Android Chaquopy + Schema v4)"
+        : dep === "lan_bridge_preliminary"
         ? "初赛局域网受控 Bridge（非纯离线端侧）"
         : "本机回环模式 (127.0.0.1)";
       modeEl.className = "pill " + (dep === "lan_bridge_preliminary" ? "demo" : "ok");
@@ -1834,6 +1841,54 @@
     });
 
     bindApplyOcrFixButton();
+
+    const btnCamOcr = document.getElementById("btn-native-camera-ocr");
+    if (btnCamOcr) btnCamOcr.onclick = () => {
+      if (window.StudyAndroid && typeof window.StudyAndroid.startCameraOcr === "function") {
+        showToast("正在启动端侧离线中文 OCR 拍照…");
+        window.StudyAndroid.startCameraOcr();
+      } else {
+        showToast("离线中文 ML Kit OCR 仅在 Android 独立版 APK 中运行；浏览器端请粘贴 OCR 文本", "warn");
+      }
+    };
+    const btnGalOcr = document.getElementById("btn-native-gallery-ocr");
+    if (btnGalOcr) btnGalOcr.onclick = () => {
+      if (window.StudyAndroid && typeof window.StudyAndroid.startGalleryOcr === "function") {
+        showToast("正在打开相册进行离线中文 OCR…");
+        window.StudyAndroid.startGalleryOcr();
+      } else {
+        showToast("离线中文 ML Kit OCR 仅在 Android 独立版 APK 中运行；浏览器端请粘贴 OCR 文本", "warn");
+      }
+    };
+    const btnVoice = document.getElementById("btn-native-voice-asr");
+    if (btnVoice) btnVoice.onclick = () => {
+      if (window.StudyAndroid && typeof window.StudyAndroid.startVoiceInput === "function") {
+        showToast("正在启动课堂语音转写…");
+        window.StudyAndroid.startVoiceInput();
+        return;
+      }
+      const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!Rec) {
+        showToast("当前浏览器不支持语音识别；请使用 Android 独立版 APK 或粘贴转写文本", "warn");
+        return;
+      }
+      try {
+        const rec = new Rec();
+        rec.lang = "zh-CN";
+        rec.interimResults = false;
+        rec.maxAlternatives = 1;
+        rec.onresult = (ev) => {
+          const text = ev && ev.results && ev.results[0] && ev.results[0][0]
+            ? String(ev.results[0][0].transcript || "") : "";
+          if (text) window.__studyReceiveNativeInput({ source_type: "asr_voice", source_ref: "browser-speech", raw_text: text, auto_extract: true });
+        };
+        rec.onerror = () => showToast("语音识别未完成或被取消", "warn");
+        rec.start();
+        showToast("正在聆听中文语音要点…");
+      } catch (_e) {
+        showToast("无法启动语音识别", "warn");
+      }
+    };
 
     const btnExtract = document.getElementById("btn-extract-draft");
     if (btnExtract) btnExtract.onclick = async () => {
@@ -2612,6 +2667,40 @@
       await StudyStore.refresh();
     } catch (e) { showToast(e.message, "error"); }
   });
+
+  window.__studyNativeStatus = function (msg, kind) {
+    showToast(String(msg || ""), kind || "ok");
+  };
+  window.__studyReceiveNativeInput = function (payload) {
+    if (!payload || typeof payload !== "object") return;
+    const rawText = String(payload.raw_text || "").trim();
+    if (!rawText) {
+      showToast("未识别到有效文字内容，请重试", "warn");
+      return;
+    }
+    const srcType = payload.source_type === "asr_voice" ? "asr_voice" : "ocr_board";
+    const srcRef = String(payload.source_ref || "").trim();
+    if (StudyStore.route !== "capture") {
+      StudyRouter.go("capture");
+    }
+    const apply = () => {
+      const rawEl = document.getElementById("ingest-raw-text");
+      const typeEl = document.getElementById("ingest-source-type");
+      const refEl = document.querySelector('#form-capture [name="source_ref"]');
+      if (rawEl) rawEl.value = rawText;
+      if (typeEl) typeEl.value = srcType;
+      if (refEl && srcRef) refEl.value = srcRef;
+      const label = srcType === "asr_voice" ? "语音转写" : "离线 OCR";
+      showToast(`已填入${label}原文（${rawText.length} 字）`);
+      if (payload.auto_extract !== false) {
+        const extractBtn = document.getElementById("btn-extract-draft");
+        if (extractBtn && typeof extractBtn.onclick === "function") {
+          extractBtn.onclick();
+        }
+      }
+    };
+    setTimeout(apply, 30);
+  };
 
   applyPrefs(StudyStore.prefs);
   StudyStore.subscribe(render);

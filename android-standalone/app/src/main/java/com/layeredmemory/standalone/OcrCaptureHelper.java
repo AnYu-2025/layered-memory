@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: MIT
+package com.layeredmemory.standalone;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.speech.RecognizerIntent;
+
+import androidx.core.content.FileProvider;
+
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Locale;
+
+/**
+ * Offline board/PPT Chinese OCR (ML Kit bundled model) and system speech-to-text
+ * helper. Keeps temporary camera images inside app-private cache, deletes them
+ * immediately after recognition, and never logs user content.
+ */
+final class OcrCaptureHelper {
+    static final int REQUEST_CAMERA_OCR = 4101;
+    static final int REQUEST_GALLERY_OCR = 4102;
+    static final int REQUEST_VOICE_ASR = 4103;
+    static final int REQUEST_CAMERA_PERMISSION = 4104;
+
+    interface Callback {
+        void onCaptured(String sourceType, String sourceRef, String rawText);
+
+        void onStatus(String message, String kind);
+    }
+
+    private final Activity activity;
+    private final Callback callback;
+    private File pendingPhoto;
+
+    OcrCaptureHelper(Activity activity, Callback callback) {
+        this.activity = activity;
+        this.callback = callback;
+    }
+
+    void startCameraOcr() {
+        if (activity.checkSelfPermission(Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(
+                    new String[] {Manifest.permission.CAMERA},
+                    REQUEST_CAMERA_PERMISSION);
+            return;
+        }
+        launchCamera();
+    }
+
+    private void launchCamera() {
+        try {
+            File dir = new File(activity.getCacheDir(), "ocr_captures");
+            if (!dir.exists() && !dir.mkdirs()) {
+                callback.onStatus("Cannot create private OCR cache directory", "error");
+                return;
+            }
+            deletePendingPhoto();
+            File photo = File.createTempFile("board_", ".jpg", dir);
+            pendingPhoto = photo;
+            Uri uri = FileProvider.getUriForFile(
+                    activity,
+                    activity.getPackageName() + ".fileprovider",
+                    photo);
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.startActivityForResult(intent, REQUEST_CAMERA_OCR);
+        } catch (IOException | RuntimeException exc) {
+            deletePendingPhoto();
+            callback.onStatus("Camera OCR unavailable on this device", "warn");
+        }
+    }
+
+    void startGalleryOcr() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.setType("image/*");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            activity.startActivityForResult(intent, REQUEST_GALLERY_OCR);
+        } catch (RuntimeException exc) {
+            callback.onStatus("Gallery picker unavailable on this device", "warn");
+        }
+    }
+
+    void startVoiceInput() {
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "请口述课堂要点（将自动脱敏抽取草稿）");
+            activity.startActivityForResult(intent, REQUEST_VOICE_ASR);
+        } catch (RuntimeException exc) {
+            callback.onStatus("Speech recognizer unavailable on this device", "warn");
+        }
+    }
+
+    void onRequestPermissionsResult(int requestCode, int[] grantResults) {
+        if (requestCode != REQUEST_CAMERA_PERMISSION) {
+            return;
+        }
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            launchCamera();
+        } else {
+            callback.onStatus("Camera permission denied; use Gallery OCR instead", "warn");
+        }
+    }
+
+    boolean onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQUEST_CAMERA_OCR
+                && requestCode != REQUEST_GALLERY_OCR
+                && requestCode != REQUEST_VOICE_ASR) {
+            return false;
+        }
+        if (resultCode != Activity.RESULT_OK) {
+            if (requestCode == REQUEST_CAMERA_OCR) {
+                deletePendingPhoto();
+            }
+            callback.onStatus("Capture cancelled", "warn");
+            return true;
+        }
+        if (requestCode == REQUEST_VOICE_ASR) {
+            ArrayList<String> matches = data == null
+                    ? null
+                    : data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            String transcript = (matches == null || matches.isEmpty() || matches.get(0) == null)
+                    ? ""
+                    : matches.get(0).trim();
+            if (transcript.isEmpty()) {
+                callback.onStatus("No speech text recognized", "warn");
+            } else {
+                callback.onCaptured("asr_voice", "android-voice-asr", transcript);
+            }
+            return true;
+        }
+        if (requestCode == REQUEST_CAMERA_OCR) {
+            File photo = pendingPhoto;
+            pendingPhoto = null;
+            if (photo == null || !photo.isFile()) {
+                callback.onStatus("Camera image missing", "warn");
+                return true;
+            }
+            runOfflineChineseOcr(Uri.fromFile(photo), photo, "android-camera-ocr");
+            return true;
+        }
+        Uri uri = data == null ? null : data.getData();
+        if (uri == null) {
+            callback.onStatus("No image selected", "warn");
+            return true;
+        }
+        runOfflineChineseOcr(uri, null, "android-gallery-ocr");
+        return true;
+    }
+
+    private void runOfflineChineseOcr(Uri uri, File tempToDelete, String sourceRef) {
+        callback.onStatus("Running offline Chinese OCR…", "ok");
+        final InputImage image;
+        try {
+            image = InputImage.fromFilePath(activity, uri);
+        } catch (IOException | RuntimeException exc) {
+            deleteQuietly(tempToDelete);
+            callback.onStatus("Could not read image for OCR", "error");
+            return;
+        }
+        final TextRecognizer recognizer = TextRecognition.getClient(
+                new ChineseTextRecognizerOptions.Builder().build());
+        recognizer.process(image)
+                .addOnSuccessListener(visionText -> {
+                    String text = visionText == null ? "" : visionText.getText();
+                    String cleaned = text == null ? "" : text.trim();
+                    if (cleaned.isEmpty()) {
+                        callback.onStatus("No text detected in image", "warn");
+                    } else {
+                        String ref = String.format(
+                                Locale.US, "%s-%d", sourceRef, System.currentTimeMillis() / 1000L);
+                        callback.onCaptured("ocr_board", ref, cleaned);
+                    }
+                })
+                .addOnFailureListener(exc -> callback.onStatus("Offline OCR failed", "error"))
+                .addOnCompleteListener(task -> {
+                    try {
+                        recognizer.close();
+                    } catch (Throwable ignored) {
+                        // Best-effort ML Kit recognizer cleanup.
+                    }
+                    deleteQuietly(tempToDelete);
+                });
+    }
+
+    void cleanup() {
+        deletePendingPhoto();
+    }
+
+    private void deletePendingPhoto() {
+        File photo = pendingPhoto;
+        pendingPhoto = null;
+        deleteQuietly(photo);
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file != null && file.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
+    }
+}

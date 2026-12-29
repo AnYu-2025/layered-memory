@@ -25,12 +25,15 @@ from layered_memory.backup import STUDY, create_backup, verify_backup
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.doctor import report_json, run_doctor as doctor_run
 from layered_memory.snapshots import create_snapshot, verify_snapshot
+from layered_memory.study_web import create_study_server
 from layered_memory.web import create_server
 
 
 OWNER = "operator"
 SESSION = "s-main"
 PROJECT = "p-default"
+STUDY_COURSE = "CS-OS-2026Fall"
+STUDY_LECTURE = "Lec08-VirtualMemory"
 
 _LOCK = threading.RLock()
 _STATE: dict[str, Any] = {
@@ -38,6 +41,11 @@ _STATE: dict[str, Any] = {
     "app": None,
     "server": None,
     "thread": None,
+    "study_app": None,
+    "study_server": None,
+    "study_thread": None,
+    "study_port": None,
+    "study_token": None,
     "db_path": None,
     "host": "127.0.0.1",
     "port": None,
@@ -103,6 +111,7 @@ def runtime_status() -> dict[str, Any]:
     db_path = _STATE["db_path"]
     schema = inspect_schema(db_path) if db_path and Path(db_path).is_file() else {}
     port = _STATE["port"]
+    study_port = _STATE["study_port"]
     host = _STATE["host"] or "127.0.0.1"
     return {
         "ok": bool(schema.get("ok")),
@@ -118,6 +127,10 @@ def runtime_status() -> dict[str, Any]:
         "token": _STATE["token"],
         "url": None if port is None else f"http://{host}:{int(port)}",
         "mobile_url": None if port is None else f"http://{host}:{int(port)}/mobile",
+        "study_ready": _STATE["study_server"] is not None,
+        "study_port": study_port,
+        "study_token": _STATE["study_token"],
+        "study_url": None if study_port is None else f"http://{host}:{int(study_port)}/",
         "last_point_id": _STATE["last_point_id"],
         "last_memory_id": _STATE["last_memory_id"],
         "last_version": _STATE["last_version"],
@@ -125,26 +138,83 @@ def runtime_status() -> dict[str, Any]:
 
 
 def stop_server() -> dict[str, Any]:
-    """Stop the in-process workbench HTTP server if it is running."""
+    """Stop the in-process workbench and StudyLedger HTTP servers if running."""
     with _LOCK:
-        server = _STATE["server"]
-        thread = _STATE["thread"]
-        if server is not None:
-            server.shutdown()
-            server.server_close()
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=2.0)
-        _STATE["server"] = None
-        _STATE["thread"] = None
-        _STATE["app"] = None
-        _STATE["port"] = None
+        for srv_key, thr_key, app_key, port_key, tok_key in (
+            ("server", "thread", "app", "port", "token"),
+            ("study_server", "study_thread", "study_app", "study_port", "study_token"),
+        ):
+            server = _STATE[srv_key]
+            thread = _STATE[thr_key]
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=2.0)
+            _STATE[srv_key] = None
+            _STATE[thr_key] = None
+            _STATE[app_key] = None
+            _STATE[port_key] = None
+            _STATE[tok_key] = None
         return {"ok": True, "stopped": True}
+
+
+def start_study_server(
+    host: str = "127.0.0.1",
+    port: int = 0,
+    course: str = STUDY_COURSE,
+    lecture: str = STUDY_LECTURE,
+) -> dict[str, Any]:
+    """Start the token-gated StudyLedger web server against the shared on-device DB."""
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("standalone StudyLedger server binds loopback only")
+    with _LOCK:
+        db_path = _STATE["db_path"]
+        if not db_path:
+            raise RuntimeError("mobile runtime is not initialized")
+        if _STATE["study_server"] is not None:
+            return runtime_status()
+        study_app, study_server = create_study_server(
+            Path(db_path),
+            host=host,
+            port=int(port),
+            require_ui_token=True,
+            owner=OWNER,
+            default_course=course,
+            default_lecture=lecture,
+            initial_now=time.time(),
+            deployment_mode="android_standalone_offline",
+        )
+        actual_host, actual_port = str(study_server.server_address[0]), int(study_server.server_address[1])
+        study_thread = threading.Thread(
+            target=study_server.serve_forever,
+            name="layered-memory-study-web",
+            daemon=True,
+        )
+        study_thread.start()
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if study_thread.is_alive():
+                break
+            time.sleep(0.05)
+        _STATE.update(
+            {
+                "study_app": study_app,
+                "study_server": study_server,
+                "study_thread": study_thread,
+                "study_port": actual_port,
+                "study_token": study_app.operator_token,
+                "host": "127.0.0.1" if actual_host in {"0.0.0.0", "::"} else actual_host,
+            }
+        )
+        return runtime_status()
 
 
 def init_and_start_server(
     db_path: str,
     host: str = "127.0.0.1",
     port: int = 0,
+    enable_study: bool = False,
 ) -> dict[str, Any]:
     """Open Schema v4 storage and start the real web workbench on loopback."""
     if host not in {"127.0.0.1", "localhost", "::1"}:
@@ -197,6 +267,8 @@ def init_and_start_server(
                 "token": app.operator_token,
             }
         )
+        if enable_study:
+            return start_study_server(host=host, port=0)
         status = runtime_status()
         print(
             "LM_STANDALONE ready "
