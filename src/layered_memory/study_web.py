@@ -309,7 +309,7 @@ class StudyWebApp:
         assets_dir = self.ui_html_path.parent / "study_assets"
         if "/*__STUDY_UI_CSS__*/" in html:
             css_text = (assets_dir / "study_ui.css").read_text(encoding="utf-8")
-            html = html.replace("/*__STUDY_UI_CSS__*/", css_text)
+            html = html.replace("/*__STUDY_UI_CSS__*/", css_text, 1)
         if "/*__STUDY_UI_JS__*/" in html:
             js_parts = [
                 (assets_dir / name).read_text(encoding="utf-8")
@@ -320,7 +320,7 @@ class StudyWebApp:
                     "study_ui_events.js",
                 )
             ]
-            html = html.replace("/*__STUDY_UI_JS__*/", "\n".join(js_parts))
+            html = html.replace("/*__STUDY_UI_JS__*/", "\n".join(js_parts), 1)
         bootstrap = {
             "version": __version__,
             "owner": self.owner,
