@@ -33,6 +33,8 @@ from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.service import DAY, Access, MemoryService, tokens
 from layered_memory.study_glossary import write_stdout_utf8 as _write_stdout_utf8
 from layered_memory.study_guardrail import StudyLedgerService, _course_key
+from layered_memory.study_recall import load_glossary_equiv_groups, match_concept_with_glossary
+from layered_memory.study_schema import _normalize_match_text
 
 
 PILOT_ARMS: tuple[str, ...] = (
@@ -108,9 +110,16 @@ CREATE INDEX IF NOT EXISTS idx_pilot_quizzes_lookup
 """
 
 
-def _score_concepts(response_text: str, concepts: list[str], fallback_summary: str | None = None) -> tuple[float, int, int]:
+def _score_concepts(
+    response_text: str,
+    concepts: list[str],
+    fallback_summary: str | None = None,
+    glossary_groups: list[list[tuple[str, str]]] | None = None,
+) -> tuple[float, int, int]:
     lower_resp = response_text.lower()
+    resp_norm = _normalize_match_text(response_text)
     resp_toks = tokens(response_text)
+    groups = glossary_groups or []
     if concepts:
         matched = 0
         for concept in concepts:
@@ -120,6 +129,10 @@ def _score_concepts(response_text: str, concepts: list[str], fallback_summary: s
             c_toks = tokens(c_clean)
             if c_clean in lower_resp or (c_toks and c_toks.issubset(resp_toks)):
                 matched += 1
+            elif groups:
+                hit, _alias = match_concept_with_glossary(concept, resp_norm, groups)
+                if hit:
+                    matched += 1
         total = max(1, len([c for c in concepts if c.strip()]))
         return round(matched / total, 4), matched, total
     sum_toks = tokens(fallback_summary or "")
@@ -355,7 +368,16 @@ class StudyPilotService:
             else:
                 concepts = []
 
-        score, matched_count, total_concepts = _score_concepts(response_text, concepts, fallback_summary)
+        glossary_groups: list[list[tuple[str, str]]] = []
+        conn_g = self._connect()
+        try:
+            glossary_groups = load_glossary_equiv_groups(conn_g, access.owner, cid, attached=False)
+        finally:
+            conn_g.close()
+
+        score, matched_count, total_concepts = _score_concepts(
+            response_text, concepts, fallback_summary, glossary_groups=glossary_groups
+        )
         elapsed_seconds = eff_quiz_ts - eff_study_ts
         eligible_48h = elapsed_seconds >= 48.0 * 3600.0
         elapsed_hours = round(elapsed_seconds / 3600.0, 2)

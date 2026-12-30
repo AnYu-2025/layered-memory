@@ -216,6 +216,38 @@ class StudyPilotTest(unittest.TestCase):
             _write_stdout_utf8("试点中文输出")
         self.assertEqual(raw_buf.getvalue().decode("utf-8").strip(), "试点中文输出")
 
+    def test_pilot_quiz_scores_with_course_glossary_aliases(self) -> None:
+        self.study.glossary.upsert_term(
+            self.acc.owner,
+            self.acc.project,
+            "tlb-pilot",
+            "TLB",
+            ["快表", "页表缓存"],
+            now=self.t0,
+        )
+        cap = self.study.capture_note(
+            self.acc,
+            question="TLB 作用？",
+            raw_transcript="TLB 缓存页表映射",
+            source_key="pilot-gl-1",
+            summary="TLB 缓存最近页表映射",
+            canonical_key="tlb-pilot-card",
+            key_concepts=["TLB", "页表映射"],
+            now=self.t0,
+        )
+        enr = self.pilot.enroll_participant(self.acc, "STU-GL", arm=PILOT_ARMS[1], now=self.t0)
+        q_res = self.pilot.record_closed_book_quiz(
+            self.acc,
+            enr["participant_hash"],
+            cap["memory_id"],
+            "快表用来缓存页表映射",
+            study_ts=self.t0,
+            quiz_ts=self.t0 + 49 * 3600.0,
+        )
+        self.assertTrue(q_res["eligible_48h"])
+        self.assertEqual(q_res["matched_count"], 2)
+        self.assertEqual(q_res["score"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

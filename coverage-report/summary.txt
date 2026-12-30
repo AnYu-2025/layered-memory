@@ -1,3 +1,7 @@
+[Historical Snapshot — 2026-12-05 / 145 tests; superseded by live 1,000+ test suite
+and service.py SHA 6a697e8eaefd74a4... in scripts/baseline_hashes.sh.
+Excluded from clean competition submission bundles by default.]
+
 layered-memory coverage snapshot — closing polish 2026-12-05 Asia/Shanghai
 
 Suite: 145 tests OK

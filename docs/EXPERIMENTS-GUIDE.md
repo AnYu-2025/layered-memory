@@ -28,7 +28,7 @@
 
 ### 方式 A（推荐，手机端一键实测 `delete` vs `WAL`）
 1. 从 GitHub Actions 最新 `android-apk` 绿色运行下载并安装 `layered-memory-standalone-debug-apk` 到 OPPO 测试机。
-2. 打开 **学迹 StudyLedger → 账本 → 端侧规模压测（delete vs WAL）**，选择「**方案B全量 (100 / 500 / 2000)**」并点击运行（在隔离临时库执行，绝不修改手机里的课程数据）。
+2. 打开 **学迹 StudyLedger → 账本 → 展开「高级 / 实验与压测工具」→ 端侧规模压测（delete vs WAL）**，选择「**方案B全量 (100 / 500 / 2000)**」并点击运行（在隔离临时库执行，绝不修改手机里的课程数据）。
 3. 点击「**复制 Markdown 压测表**」保存真实数据。
 
 ### 方式 B（ADB 采集真实机型信息、APK/DB 体积与 5 次冷启动）

@@ -432,6 +432,7 @@
           <div class="meter ${qr.passed ? "" : "warn"}"><div style="width:${pct}%"></div></div>
           <div class="note-sub">评分方式：${esc(qr.grader)} · 阈值：${Math.round(qr.pass_threshold * 100)}%${qr.confirmed ? " · 已自动钉为永久" : ""}</div>
           <p style="margin:8px 0 4px;"><strong>命中要点：</strong>${qr.matched_concepts.length ? qr.matched_concepts.map(esc).join("、") : "无"}</p>
+          ${(Array.isArray(qr.glossary_matches) && qr.glossary_matches.length) ? `<p style="margin:4px 0;"><strong>术语等价命中：</strong>${qr.glossary_matches.map((g) => `${esc(g.concept)} ← ${esc(g.matched_alias)}`).join("、")}</p>` : ""}
           <p style="margin:4px 0;"><strong>遗漏要点：</strong>${qr.missing_concepts.length ? qr.missing_concepts.map(esc).join("、") : "无"}</p>
           <p style="margin:8px 0 4px;"><strong>揭示完整摘要：</strong>${esc(qr.verified_summary || "[L1 摘要已剥离]")}</p>
           <div class="btn-row">

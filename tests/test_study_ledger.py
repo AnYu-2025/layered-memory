@@ -768,6 +768,47 @@ class StudyLedgerModulesTest(unittest.TestCase):
         self.assertIs(sg.DEFAULT_PASS_THRESHOLD, ss.DEFAULT_PASS_THRESHOLD)
         self.assertIs(sg._course_key, ss._course_key)
 
+    def test_recall_grading_matches_course_glossary_synonyms_and_isolates_courses(self) -> None:
+        self.study.glossary.upsert_term(
+            self.acc.owner,
+            self.acc.project,
+            "tlb-term",
+            "TLB",
+            ["快表", "Translation Lookaside Buffer"],
+            now=self.t0,
+        )
+        # Other course synonym must NOT leak into CS-OS grading
+        self.study.glossary.upsert_term(
+            self.acc.owner,
+            "CS-NET",
+            "syn-net",
+            "SYN",
+            ["三次握手暗号"],
+            now=self.t0,
+        )
+        cap = self.study.capture_note(
+            self.acc,
+            question="TLB 命中后如何加速地址转换？",
+            raw_transcript="TLB 命中直接得到物理页框号",
+            source_key="gl-recall-1",
+            summary="TLB 命中免查多级页表，SYN 仅作隔离对照",
+            canonical_key="tlb-syn-test",
+            key_concepts=["TLB", "SYN"],
+            now=self.t0,
+        )
+        res = self.study.submit_recall_attempt(
+            self.acc,
+            cap["memory_id"],
+            "快表命中且触发了三次握手暗号",
+            now=self.t0 + DAY,
+            pass_threshold=0.5,
+        )
+        self.assertTrue(res["passed"])
+        self.assertEqual(res["matched_concepts"], ["TLB"])
+        self.assertEqual(res["missing_concepts"], ["SYN"])
+        self.assertEqual(res["glossary_matches"], [{"concept": "TLB", "matched_alias": "快表"}])
+        self.assertEqual(res["score"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
