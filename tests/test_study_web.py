@@ -1540,6 +1540,47 @@ class StudyWebServerTest(unittest.TestCase):
             html,
         )
 
+    def test_render_index_html_replaces_asset_markers_once(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-web-replace-")
+        self.addCleanup(tmp.cleanup)
+        ui_dir = Path(tmp.name) / "ui"
+        assets = ui_dir / "study_assets"
+        assets.mkdir(parents=True)
+        src_assets = Path(__file__).resolve().parents[1] / "src" / "layered_memory" / "study_assets"
+        for name in (
+            "study_ui.css",
+            "study_ui_store.js",
+            "study_ui_views_core.js",
+            "study_ui_views_tools.js",
+            "study_ui_events.js",
+        ):
+            shutil_src = src_assets / name
+            (assets / name).write_text(shutil_src.read_text(encoding="utf-8"), encoding="utf-8")
+        (assets / "study_ui.css").write_text(
+            "/* css-head */\nbody{color:#111}\n",
+            encoding="utf-8",
+        )
+        html_path = ui_dir / "study_ui.html"
+        html_path.write_text(
+            "<style>\n/*__STUDY_UI_CSS__*/\n/* leftover-css-marker /*__STUDY_UI_CSS__*/ */\n</style>\n"
+            "<script>\n/*__STUDY_UI_JS__*/\n/* leftover-js-marker /*__STUDY_UI_JS__*/ */\n"
+            "window.__BOOT__ = __STUDY_BOOTSTRAP_JSON__;\n</script>\n",
+            encoding="utf-8",
+        )
+        db_path = Path(tmp.name) / "study.db"
+        app = StudyWebApp(db_path, ui_html_path=html_path)
+        rendered = app.render_index_html()
+        self.assertIn("/* css-head */", rendered)
+        self.assertIn("body{color:#111}", rendered)
+        self.assertEqual(rendered.count("/* leftover-css-marker /*__STUDY_UI_CSS__*/ */"), 1)
+        self.assertEqual(rendered.count("/* leftover-js-marker /*__STUDY_UI_JS__*/ */"), 1)
+        self.assertNotIn("__STUDY_BOOTSTRAP_JSON__", rendered)
+        source = Path(__file__).resolve().parents[1] / "src" / "layered_memory" / "study_web.py"
+        text = source.read_text(encoding="utf-8")
+        self.assertIn('html.replace("/*__STUDY_UI_CSS__*/", css_text, 1)', text)
+        self.assertIn('html.replace("/*__STUDY_UI_JS__*/", "\\n".join(js_parts), 1)', text)
+
 
 if __name__ == "__main__":
     unittest.main()
+

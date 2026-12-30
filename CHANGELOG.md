@@ -4,6 +4,11 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Phase 8 submission-bundle hardening, StudyLedger asset inlining, and offline sync/grounding coverage:
+  - `scripts/export_submission_bundle.py` now refuses directory exports onto the repository root, a parent of the root, or inside `.git`; overwriting a non-empty directory requires `--force`. `.env.*` files are excluded while `.env.example` / `.env.sample` stay allowed. `SECRET_RE` also matches common LLM/cloud/VCS keys and extra private-key headers. Coverage HTML is excluded via `htmlcov` so ordinary documentation `html/` folders remain. `--verify` re-hashes every exported file against `SUBMISSION-MANIFEST.json` and exits non-zero on mismatch.
+  - `StudyWebApp.render_index_html()` substitutes `/*__STUDY_UI_CSS__*/` and `/*__STUDY_UI_JS__*/` with a single replacement so a marker inside an asset cannot duplicate the inline payload.
+  - Added 10 regression tests, bringing the suite to 1018. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged. `backupProvider` remains `org.bouncycastle:bcprov-jdk15to18:1.87`.
+
 - Parallel test runner isolation for SQLite concurrent writers:
   - Added `test_invariants` to `_SERIAL_ISOLATED_MODULES` in `scripts/run_tests_parallel.py` so `ConstraintAndConcurrencyTests` no longer contend with other worker processes on Windows CPU/NTFS locks.
   - Relaxed only the wall-clock ceilings in `tests/test_concurrency_and_scale.py` (`join` timeout and elapsed limit are platform-aware) and joined every worker before asserting none are alive, so a Windows timeout cannot leak an open `stress.db` handle. Correctness, integrity, schema, and lock-error assertions are unchanged.
