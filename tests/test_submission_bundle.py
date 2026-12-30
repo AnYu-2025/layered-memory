@@ -59,10 +59,22 @@ class SubmissionBundleTests(unittest.TestCase):
         self.assertTrue(manifest["secret_scan_clean"])
         included = set(manifest["included_files"])
         excluded = set(manifest["excluded_dev_drafts"])
-        for must_exclude in ("NIGHTLOG.md", "REVIEW-QWEN.md", "ACCEPTANCE-DRAFT.md"):
+        for must_exclude in (
+            "NIGHTLOG.md",
+            "REVIEW-QWEN.md",
+            "ACCEPTANCE-DRAFT.md",
+            "REVIEW-INDEX.md",
+            "RELEASING.md",
+        ):
             self.assertNotIn(must_exclude, included)
             self.assertIn(must_exclude, excluded)
         self.assertFalse(any(p.startswith("notes/") for p in included))
+        self.assertFalse(any(p.startswith("coverage-report/") for p in included))
+        self.assertFalse(any(p.startswith("android/") for p in included))
+        self.assertGreater(manifest["excluded_legacy_companion_count"], 0)
+        with_legacy = exporter.build_manifest(ROOT, include_legacy_companion=True)
+        self.assertIn("android/build_apk.sh", set(with_legacy["included_files"]))
+        self.assertEqual(with_legacy["excluded_legacy_companion_count"], 0)
         for must_include in (
             "README.md",
             "docs/PROVENANCE.md",
@@ -94,7 +106,11 @@ class SubmissionBundleTests(unittest.TestCase):
                 self.assertNotIn("layered-memory-submission/NIGHTLOG.md", names)
                 self.assertNotIn("layered-memory-submission/REVIEW-QWEN.md", names)
                 self.assertNotIn("layered-memory-submission/ACCEPTANCE-DRAFT.md", names)
+                self.assertNotIn("layered-memory-submission/REVIEW-INDEX.md", names)
+                self.assertNotIn("layered-memory-submission/RELEASING.md", names)
                 self.assertFalse(any("/notes/" in n for n in names))
+                self.assertFalse(any("/coverage-report/" in n for n in names))
+                self.assertFalse(any(n.startswith("layered-memory-submission/android/") for n in names))
                 meta = json.loads(
                     zf.read("layered-memory-submission/SUBMISSION-MANIFEST.json").decode("utf-8")
                 )

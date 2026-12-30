@@ -49,6 +49,8 @@ public final class MainActivity extends Activity {
     private EditText captureSource;
     private EditText searchQuery;
     private EditText claimQuery;
+    private View devChromePanel;
+    private View studyLoadingOverlay;
     private View studyPanel;
     private View capturePanel;
     private View recallPanel;
@@ -92,6 +94,8 @@ public final class MainActivity extends Activity {
         captureSource = (EditText) findViewById(R.id.capture_source);
         searchQuery = (EditText) findViewById(R.id.search_query);
         claimQuery = (EditText) findViewById(R.id.claim_query);
+        devChromePanel = findViewById(R.id.dev_chrome_panel);
+        studyLoadingOverlay = findViewById(R.id.study_loading_overlay);
         studyPanel = findViewById(R.id.study_panel);
         capturePanel = findViewById(R.id.capture_panel);
         recallPanel = findViewById(R.id.recall_panel);
@@ -119,6 +123,31 @@ public final class MainActivity extends Activity {
     }
 
     private void bindTabs() {
+        findViewById(R.id.btn_toggle_dev_chrome)
+                .setOnClickListener(
+                        v -> {
+                            if (devChromePanel != null) {
+                                int next = devChromePanel.getVisibility() == View.VISIBLE
+                                        ? View.GONE
+                                        : View.VISIBLE;
+                                devChromePanel.setVisibility(next);
+                            }
+                        });
+        findViewById(R.id.btn_quick_backup_sync)
+                .setOnClickListener(
+                        v -> {
+                            if (currentTab == TAB_RECALL) {
+                                if (devChromePanel != null) {
+                                    devChromePanel.setVisibility(View.GONE);
+                                }
+                                showTab(TAB_STUDY);
+                            } else {
+                                if (devChromePanel != null) {
+                                    devChromePanel.setVisibility(View.VISIBLE);
+                                }
+                                showTab(TAB_RECALL);
+                            }
+                        });
         findViewById(R.id.tab_study)
                 .setOnClickListener(
                         new View.OnClickListener() {
@@ -222,8 +251,13 @@ public final class MainActivity extends Activity {
                 this,
                 new OcrCaptureHelper.Callback() {
                     @Override
-                    public void onCaptured(String sourceType, String sourceRef, String rawText) {
-                        deliverNativeInputToStudy(sourceType, sourceRef, rawText);
+                    public void onCaptured(
+                            String sourceType,
+                            String sourceRef,
+                            String rawText,
+                            String thumbnailDataUrl) {
+                        deliverNativeInputToStudy(
+                                sourceType, sourceRef, rawText, thumbnailDataUrl);
                     }
 
                     @Override
@@ -866,7 +900,10 @@ public final class MainActivity extends Activity {
                     @Override
                     public void onPageFinished(WebView view, String url) {
                         studyLoaded = true;
-                        studyStatus.setText("StudyLedger ready (offline on-device)");
+                        if (studyLoadingOverlay != null) {
+                            studyLoadingOverlay.setVisibility(View.GONE);
+                        }
+                        studyStatus.setText(getString(R.string.app_subtitle_ready));
                         deliverPendingShareToStudy();
                     }
 
@@ -925,7 +962,8 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void deliverNativeInputToStudy(String sourceType, String sourceRef, String rawText) {
+    private void deliverNativeInputToStudy(
+            String sourceType, String sourceRef, String rawText, String thumbnailDataUrl) {
         runOnUiThread(
                 new Runnable() {
                     @Override
@@ -947,6 +985,9 @@ public final class MainActivity extends Activity {
                             payload.put("source_ref", sourceRef);
                             payload.put("raw_text", rawText);
                             payload.put("auto_extract", true);
+                            if (thumbnailDataUrl != null && !thumbnailDataUrl.isEmpty()) {
+                                payload.put("thumbnail_data_url", thumbnailDataUrl);
+                            }
                             String js = "if(window.__studyReceiveNativeInput)"
                                     + "{window.__studyReceiveNativeInput("
                                     + payload.toString()

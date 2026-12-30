@@ -1540,6 +1540,73 @@ class StudyWebServerTest(unittest.TestCase):
             html,
         )
 
+    def test_capture_thumbnail_preference_validation_and_ui_hooks(self) -> None:
+        app, port = self._start_server()
+        valid_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        st_html, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st_html, 200)
+        assert isinstance(html, str)
+        for token in ("thumb-preview", 'id="input-board-thumb"', 'data-pref-bool="keep_ocr_thumbnail"', "delete body.thumbnail_data_url;"):
+            self.assertIn(token, html)
+
+        # Reject SVG / unsafe thumbnail URLs with 400
+        st_bad, _ = self._post_json(
+            port,
+            "/api/study/capture",
+            app,
+            {
+                "canonical_key": "bad-thumb",
+                "question": "Q",
+                "raw_transcript": "raw",
+                "summary": "summary",
+                "thumbnail_data_url": "data:image/svg+xml;base64,PHN2Zy8+",
+            },
+        )
+        self.assertEqual(st_bad, 400)
+
+        # Store valid PNG when keep_ocr_thumbnail=True
+        st_ok, body_ok = self._post_json(
+            port,
+            "/api/study/capture",
+            app,
+            {
+                "canonical_key": "good-thumb",
+                "source_key": "good-thumb-1",
+                "question": "Q",
+                "raw_transcript": "raw",
+                "summary": "valid thumb summary",
+                "thumbnail_data_url": valid_png,
+            },
+        )
+        self.assertEqual(st_ok, 200, body_ok)
+        assert isinstance(body_ok, dict)
+        self.assertTrue(body_ok["result"]["has_thumbnail"])
+
+        # Drop thumbnail when keep_ocr_thumbnail=False
+        st_pref, _ = self._post_json(
+            port,
+            "/api/study/preferences",
+            app,
+            {"preferences": {"keep_ocr_thumbnail": False}},
+        )
+        self.assertEqual(st_pref, 200)
+        st_drop, body_drop = self._post_json(
+            port,
+            "/api/study/capture",
+            app,
+            {
+                "canonical_key": "dropped-thumb",
+                "source_key": "dropped-thumb-1",
+                "question": "Q2",
+                "raw_transcript": "raw2",
+                "summary": "dropped thumb summary",
+                "thumbnail_data_url": valid_png,
+            },
+        )
+        self.assertEqual(st_drop, 200, body_drop)
+        assert isinstance(body_drop, dict)
+        self.assertFalse(body_drop["result"]["has_thumbnail"])
+
     def test_render_index_html_replaces_asset_markers_once(self) -> None:
         tmp = tempfile.TemporaryDirectory(prefix="lm-study-web-replace-")
         self.addCleanup(tmp.cleanup)

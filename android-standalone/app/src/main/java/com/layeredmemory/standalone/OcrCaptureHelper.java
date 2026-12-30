@@ -5,10 +5,13 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.speech.RecognizerIntent;
+import android.util.Base64;
 
 import androidx.core.content.FileProvider;
 
@@ -17,8 +20,10 @@ import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Locale;
 
@@ -35,7 +40,8 @@ final class OcrCaptureHelper {
     private static final String STATE_PENDING_PHOTO = "lm_ocr_pending_photo";
 
     interface Callback {
-        void onCaptured(String sourceType, String sourceRef, String rawText);
+        void onCaptured(
+                String sourceType, String sourceRef, String rawText, String thumbnailDataUrl);
 
         void onStatus(String message, String kind);
     }
@@ -213,7 +219,7 @@ final class OcrCaptureHelper {
             if (transcript.isEmpty()) {
                 callback.onStatus("No speech text recognized", "warn");
             } else {
-                callback.onCaptured("asr_voice", "android-voice-asr", transcript);
+                callback.onCaptured("asr_voice", "android-voice-asr", transcript, "");
             }
             return true;
         }
@@ -246,6 +252,7 @@ final class OcrCaptureHelper {
             callback.onStatus("Could not read image for OCR", "error");
             return;
         }
+        final String thumbnailDataUrl = buildThumbnailDataUrl(activity, uri);
         final TextRecognizer recognizer = TextRecognition.getClient(
                 new ChineseTextRecognizerOptions.Builder().build());
         recognizer.process(image)
@@ -257,7 +264,7 @@ final class OcrCaptureHelper {
                     } else {
                         String ref = String.format(
                                 Locale.US, "%s-%d", sourceRef, System.currentTimeMillis() / 1000L);
-                        callback.onCaptured("ocr_board", ref, cleaned);
+                        callback.onCaptured("ocr_board", ref, cleaned, thumbnailDataUrl);
                     }
                 })
                 .addOnFailureListener(exc -> callback.onStatus("Offline OCR failed", "error"))
@@ -269,6 +276,72 @@ final class OcrCaptureHelper {
                     }
                     deleteQuietly(tempToDelete);
                 });
+    }
+
+    private static String buildThumbnailDataUrl(Activity activity, Uri uri) {
+        final int maxDim = 640;
+        final int maxBase64Len = 98_304;
+        Bitmap sampled = null;
+        Bitmap scaled = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream is = activity.getContentResolver().openInputStream(uri)) {
+                if (is == null) {
+                    return "";
+                }
+                BitmapFactory.decodeStream(is, null, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return "";
+            }
+            int sampleSize = 1;
+            int halfW = bounds.outWidth / 2;
+            int halfH = bounds.outHeight / 2;
+            while ((halfW / sampleSize) >= maxDim || (halfH / sampleSize) >= maxDim) {
+                sampleSize *= 2;
+            }
+            BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+            decodeOpts.inSampleSize = sampleSize;
+            try (InputStream is = activity.getContentResolver().openInputStream(uri)) {
+                if (is == null) {
+                    return "";
+                }
+                sampled = BitmapFactory.decodeStream(is, null, decodeOpts);
+            }
+            if (sampled == null) {
+                return "";
+            }
+            int longest = Math.max(sampled.getWidth(), sampled.getHeight());
+            Bitmap target = sampled;
+            if (longest > maxDim) {
+                float ratio = (float) maxDim / (float) longest;
+                int w = Math.max(1, Math.round(sampled.getWidth() * ratio));
+                int h = Math.max(1, Math.round(sampled.getHeight() * ratio));
+                scaled = Bitmap.createScaledBitmap(sampled, w, h, true);
+                target = scaled;
+            }
+            for (int quality : new int[] {70, 50}) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                if (!target.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                    return "";
+                }
+                String encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                if (encoded.length() <= maxBase64Len) {
+                    return "data:image/jpeg;base64," + encoded;
+                }
+            }
+            return "";
+        } catch (IOException | RuntimeException | OutOfMemoryError ignored) {
+            return "";
+        } finally {
+            if (scaled != null && scaled != sampled) {
+                scaled.recycle();
+            }
+            if (sampled != null) {
+                sampled.recycle();
+            }
+        }
     }
 
     void cleanup() {

@@ -17,7 +17,12 @@
     default_lecture: "",
     device_name: "local-web",
     markdown_permanent_only: true,
+    keep_ocr_thumbnail: true,
   };
+  const THUMB_DATA_URL_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+  function isSafeThumbnailUrl(u) {
+    return typeof u === "string" && u.length > 0 && u.length <= 131072 && THUMB_DATA_URL_RE.test(u);
+  }
   const THEME_META_COLOR = {
     light: "#1B365D",
     dark: "#0F172A",
@@ -163,6 +168,7 @@
     benchResult: null,
     benchPreset: "50,200",
     lastDraftResult: null,
+    pendingThumbnailDataUrl: "",
     activeHints: [],
     pilotSmokeResult: null,
     lastPilotEnroll: null,
@@ -339,6 +345,7 @@
     StudyStore.lastErrataResult = null;
     StudyStore.lastSearchResult = null;
     StudyStore.lastDraftResult = null;
+    StudyStore.pendingThumbnailDataUrl = "";
     StudyStore.lastPilotEnroll = null;
     StudyStore.evalSmokeResult = null;
     StudyStore.cardSearch = "";

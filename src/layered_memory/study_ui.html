@@ -100,6 +100,12 @@
       ? "asr_voice"
       : (requested === "manual_note" || requested === "share" ? "manual_note" : "ocr_board");
     const srcRef = String(payload.source_ref || (requested === "share" ? "android-share" : "")).trim();
+    const thumbUrl = (StudyStore.prefs.keep_ocr_thumbnail !== false && isSafeThumbnailUrl(payload.thumbnail_data_url))
+      ? payload.thumbnail_data_url
+      : "";
+    if (thumbUrl) {
+      StudyStore.pendingThumbnailDataUrl = thumbUrl;
+    }
     if (StudyStore.route !== "capture") {
       StudyRouter.go("capture");
     }
@@ -110,6 +116,12 @@
       if (rawEl) rawEl.value = rawText;
       if (typeEl) typeEl.value = srcType;
       if (refEl && srcRef) refEl.value = srcRef;
+      const thumbSlot = document.getElementById("capture-thumb-preview-slot");
+      if (thumbSlot && thumbUrl) {
+        thumbSlot.innerHTML = `<img class="thumb-preview" src="${esc(thumbUrl)}" alt="待入库板书缩略图"><button type="button" class="btn secondary sm" id="btn-clear-board-thumb">移除缩略图</button>`;
+        const clr = document.getElementById("btn-clear-board-thumb");
+        if (clr) clr.onclick = () => { StudyStore.pendingThumbnailDataUrl = ""; thumbSlot.innerHTML = ""; };
+      }
       const label = srcType === "asr_voice" ? "语音转写" : (srcType === "manual_note" ? "分享文本" : "离线 OCR");
       showToast(`已填入${label}原文（${rawText.length} 字）`);
       if (payload.auto_extract !== false) {

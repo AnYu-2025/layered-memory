@@ -32,6 +32,7 @@ DEFAULT_USER_PREFS: dict[str, Any] = {
     "default_lecture": "",
     "device_name": "local-web",
     "markdown_permanent_only": True,
+    "keep_ocr_thumbnail": True,
 }
 
 
@@ -61,6 +62,7 @@ def validate_user_prefs(patch: dict[str, Any], base: dict[str, Any] | None = Non
         "compact_banner",
         "auto_confirm_on_pass",
         "markdown_permanent_only",
+        "keep_ocr_thumbnail",
     )
 
     for key, val in patch.items():

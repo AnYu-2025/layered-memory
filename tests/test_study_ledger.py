@@ -768,6 +768,119 @@ class StudyLedgerModulesTest(unittest.TestCase):
         self.assertIs(sg.DEFAULT_PASS_THRESHOLD, ss.DEFAULT_PASS_THRESHOLD)
         self.assertIs(sg._course_key, ss._course_key)
 
+    def test_recall_grading_matches_course_glossary_synonyms_and_isolates_courses(self) -> None:
+        self.study.glossary.upsert_term(
+            self.acc.owner,
+            self.acc.project,
+            "tlb-term",
+            "TLB",
+            ["快表", "Translation Lookaside Buffer"],
+            now=self.t0,
+        )
+        # Other course synonym must NOT leak into CS-OS grading
+        self.study.glossary.upsert_term(
+            self.acc.owner,
+            "CS-NET",
+            "syn-net",
+            "SYN",
+            ["三次握手暗号"],
+            now=self.t0,
+        )
+        cap = self.study.capture_note(
+            self.acc,
+            question="TLB 命中后如何加速地址转换？",
+            raw_transcript="TLB 命中直接得到物理页框号",
+            source_key="gl-recall-1",
+            summary="TLB 命中免查多级页表，SYN 仅作隔离对照",
+            canonical_key="tlb-syn-test",
+            key_concepts=["TLB", "SYN"],
+            now=self.t0,
+        )
+        res = self.study.submit_recall_attempt(
+            self.acc,
+            cap["memory_id"],
+            "快表命中且触发了三次握手暗号",
+            now=self.t0 + DAY,
+            pass_threshold=0.5,
+        )
+        self.assertTrue(res["passed"])
+        self.assertEqual(res["matched_concepts"], ["TLB"])
+        self.assertEqual(res["missing_concepts"], ["SYN"])
+        self.assertEqual(res["glossary_matches"], [{"concept": "TLB", "matched_alias": "快表"}])
+        self.assertEqual(res["score"], 0.5)
+
+    def test_ocr_thumbnail_validation_scrub_migration_and_bundle_exclusion(self) -> None:
+        import json
+
+        from layered_memory.study_guardrail import MAX_THUMBNAIL_DATA_URL_LEN, validate_thumbnail_data_url
+
+        valid_jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/"
+        self.assertEqual(validate_thumbnail_data_url(valid_jpeg), valid_jpeg)
+        self.assertEqual(validate_thumbnail_data_url(None), "")
+        self.assertEqual(validate_thumbnail_data_url("   "), "")
+        for bad in (
+            "data:image/svg+xml;base64,PHN2Zy8+",
+            "https://evil.example/a.jpg",
+            "javascript:alert(1)",
+            "data:image/jpeg;base64," + ("A" * (MAX_THUMBNAIL_DATA_URL_LEN + 10)),
+        ):
+            with self.assertRaises(ValueError, msg=bad[:48]):
+                validate_thumbnail_data_url(bad)
+
+        cap = self.study.capture_note(
+            self.acc,
+            question="板书公式",
+            raw_transcript="OCR 原文",
+            source_key="thumb-card-1",
+            summary="板书公式摘要",
+            canonical_key="thumb-ck",
+            thumbnail_data_url=valid_jpeg,
+            now=self.t0,
+        )
+        self.assertTrue(cap["has_thumbnail"])
+        snap = self.study.get_workspace_snapshot(self.acc, now=self.t0 + 1)
+        card = next(c for c in snap["cards"] if c["memory_id"] == cap["memory_id"])
+        self.assertEqual(card["thumbnail_data_url"], valid_jpeg)
+        self.assertTrue(card["has_thumbnail"])
+
+        # Course bundle export must NOT leak local board thumbnails
+        bundle = self.study.glossary.export_course_bundle(self.svc, self.acc, now=self.t0 + 2)
+        self.assertNotIn("thumbnail_data_url", json.dumps(bundle, ensure_ascii=False))
+        self.assertNotIn("/9j/4AAQ", json.dumps(bundle, ensure_ascii=False))
+
+        # Physical erase must scrub thumbnail_data_url in sidecar SQLite
+        self.study.forget_note(self.acc, cap["memory_id"], erase_text=True, now=self.t0 + 5)
+        conn = sqlite3.connect(str(self.study.sidecar_path))
+        try:
+            stored = conn.execute(
+                "SELECT thumbnail_data_url, text_erased FROM study_cards WHERE memory_id = ?",
+                (cap["memory_id"],),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(stored, ("", 1))
+
+        # Legacy sidecar migration adds thumbnail_data_url cleanly
+        legacy_db = Path(self.tmp.name) / "legacy_thumb.db"
+        legacy_svc = MemoryService(str(legacy_db))
+        legacy_study = StudyLedgerService(legacy_svc)
+        conn_l = sqlite3.connect(str(legacy_study.sidecar_path))
+        try:
+            cols = [r[1] for r in conn_l.execute("PRAGMA table_info(study_cards)") if r[1] != "thumbnail_data_url"]
+            conn_l.execute("ALTER TABLE study_cards RENAME TO old_study_cards")
+            conn_l.execute(f"CREATE TABLE study_cards AS SELECT {','.join(cols)} FROM old_study_cards")
+            conn_l.execute("DROP TABLE old_study_cards")
+            conn_l.commit()
+        finally:
+            conn_l.close()
+        reopened = StudyLedgerService(legacy_svc)
+        conn_l2 = sqlite3.connect(str(reopened.sidecar_path))
+        try:
+            reopened_cols = {r[1] for r in conn_l2.execute("PRAGMA table_info(study_cards)")}
+        finally:
+            conn_l2.close()
+        self.assertIn("thumbnail_data_url", reopened_cols)
+
 
 if __name__ == "__main__":
     unittest.main()

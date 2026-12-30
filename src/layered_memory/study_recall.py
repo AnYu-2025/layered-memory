@@ -89,6 +89,73 @@ def get_recall_quiz_impl(
     }
 
 
+def load_glossary_equiv_groups(
+    conn: sqlite3.Connection,
+    owner: str,
+    course_id: str,
+    *,
+    attached: bool = True,
+) -> list[list[tuple[str, str]]]:
+    """Load owner/course bilingual synonym groups from study_terms if present."""
+    schema_prefix = "study." if attached else ""
+    exists = conn.execute(
+        f"SELECT 1 FROM {schema_prefix}sqlite_master WHERE type = 'table' AND name = 'study_terms'",
+    ).fetchone()
+    if exists is None:
+        return []
+    rows = conn.execute(
+        f"""SELECT term, aliases_json FROM {schema_prefix}study_terms
+            WHERE owner = ? AND course_id IN (?, '__global__')""",
+        (owner, course_id),
+    ).fetchall()
+    groups: list[list[tuple[str, str]]] = []
+    for row in rows:
+        entries: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        raw_items: list[str] = [str(row["term"] or "")]
+        try:
+            aliases = json.loads(row["aliases_json"])
+            if isinstance(aliases, list):
+                raw_items.extend(str(a) for a in aliases)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+        for item in raw_items:
+            display = item.strip()
+            norm = _normalize_match_text(display)
+            if not norm or norm in seen:
+                continue
+            seen.add(norm)
+            entries.append((norm, display))
+        if len(entries) >= 2:
+            groups.append(entries)
+    return groups
+
+
+def match_concept_with_glossary(
+    concept: str,
+    resp_norm: str,
+    equiv_groups: list[list[tuple[str, str]]],
+) -> tuple[bool, str | None]:
+    """Return ``(matched, matched_alias_or_none)`` with course-scoped glossary equivalence."""
+    c_norm = _normalize_match_text(concept)
+    if not resp_norm or not c_norm:
+        return False, None
+    if c_norm in resp_norm:
+        return True, None
+    for group in equiv_groups:
+        if not any(norm == c_norm for norm, _ in group):
+            continue
+        for alt_norm, alt_display in group:
+            if alt_norm == c_norm:
+                continue
+            if len(alt_norm) >= 2:
+                if alt_norm in resp_norm:
+                    return True, alt_display
+            elif resp_norm == alt_norm:
+                return True, alt_display
+    return False, None
+
+
 def submit_recall_attempt_impl(
     svc: MemoryService,
     sidecar_path: Path,
@@ -128,12 +195,19 @@ def submit_recall_attempt_impl(
             raise ValueError(f"Study card not found for memory {memory_id!r}")
 
         concepts = _review_concepts(card_row, live.summary)
+        equiv_groups = load_glossary_equiv_groups(
+            conn, access.owner, str(card_row["course_id"]), attached=True
+        )
         resp_norm = _normalize_match_text(response_text)
         matched: list[str] = []
         missing: list[str] = []
+        glossary_matches: list[dict[str, str]] = []
         for c in concepts:
-            if resp_norm and _normalize_match_text(c) in resp_norm:
+            is_hit, alias_used = match_concept_with_glossary(c, resp_norm, equiv_groups)
+            if is_hit:
                 matched.append(c)
+                if alias_used is not None:
+                    glossary_matches.append({"concept": c, "matched_alias": alias_used})
             else:
                 missing.append(c)
         if not concepts:
@@ -231,6 +305,7 @@ def submit_recall_attempt_impl(
         "grader": "deterministic_concept_coverage",
         "matched_concepts": matched,
         "missing_concepts": missing,
+        "glossary_matches": glossary_matches,
         "verified_summary": live.summary,
         "summary_redacted_l1": live.level == "L1" and live.summary is None,
         "version": new_version,

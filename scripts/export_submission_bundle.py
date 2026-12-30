@@ -28,6 +28,8 @@ EXCLUDED_EXACT_FILES = frozenset(
         "REVIEW-QWEN.md",
         "ACCEPTANCE-DRAFT.md",
         "SNAPSHOT.md",
+        "REVIEW-INDEX.md",
+        "RELEASING.md",
         "upstream-fixed-layered-memory.zip",
     }
 )
@@ -42,6 +44,7 @@ EXCLUDED_DIR_PARTS = frozenset(
         "dist",
         "dist-local",
         "notes",
+        "coverage-report",
         "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
@@ -125,10 +128,12 @@ def _is_sensitive_env_file(name: str) -> bool:
     return name == ".env" or name.startswith(".env.")
 
 
-def _should_exclude(rel: Path) -> str | None:
+def _should_exclude(rel: Path, *, include_legacy_companion: bool = False) -> str | None:
     posix = rel.as_posix()
     if posix in EXCLUDED_EXACT_FILES:
         return "dev_draft"
+    if not include_legacy_companion and rel.parts and rel.parts[0] == "android":
+        return "legacy_companion"
     if rel.name in EXCLUDED_FILENAMES or _is_sensitive_env_file(rel.name):
         return "sensitive_or_os"
     for part in rel.parts[:-1]:
@@ -168,13 +173,14 @@ def _manifest_payload(manifest: dict[str, Any], file_hashes: dict[str, str]) -> 
     return {
         "included_count": manifest["included_count"],
         "excluded_dev_drafts": manifest["excluded_dev_drafts"],
+        "excluded_legacy_companion_count": manifest["excluded_legacy_companion_count"],
         "baseline_hashes": manifest["baseline_hashes"],
         "secret_scan_clean": True,
         "files": file_hashes,
     }
 
 
-def build_manifest(root: Path = ROOT) -> dict[str, Any]:
+def build_manifest(root: Path = ROOT, *, include_legacy_companion: bool = False) -> dict[str, Any]:
     expected_up, expected_svc = _load_baseline_hashes(root)
     up_file = root / "upstream" / "layered_memory.py"
     svc_file = root / "src" / "layered_memory" / "service.py"
@@ -187,14 +193,17 @@ def build_manifest(root: Path = ROOT) -> dict[str, Any]:
 
     included: list[Path] = []
     excluded_dev_drafts: list[str] = []
+    excluded_legacy_companion_count = 0
     excluded_other_count = 0
     file_hashes: dict[str, str] = {}
 
     for rel in _list_repo_files(root):
-        reason = _should_exclude(rel)
+        reason = _should_exclude(rel, include_legacy_companion=include_legacy_companion)
         if reason is not None:
-            if reason == "dev_draft" or (rel.parts and rel.parts[0] == "notes"):
+            if reason == "dev_draft" or (rel.parts and rel.parts[0] in {"notes", "coverage-report"}):
                 excluded_dev_drafts.append(rel.as_posix())
+            elif reason == "legacy_companion":
+                excluded_legacy_companion_count += 1
             else:
                 excluded_other_count += 1
             continue
@@ -217,6 +226,7 @@ def build_manifest(root: Path = ROOT) -> dict[str, Any]:
         "included_files": [p.as_posix() for p in included],
         "included_count": len(included),
         "excluded_dev_drafts": excluded_dev_drafts,
+        "excluded_legacy_companion_count": excluded_legacy_companion_count,
         "excluded_other_count": excluded_other_count,
         "baseline_hashes": {
             "upstream_sha256": got_up,
@@ -234,6 +244,7 @@ def export_bundle(
     output: Path,
     fmt: str = "zip",
     prefix: str = "layered-memory-submission",
+    include_legacy_companion: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
     if fmt == "dir":
@@ -245,7 +256,7 @@ def export_bundle(
                 "refusing to overwrite a non-empty output directory without --force"
             )
 
-    manifest = build_manifest(root)
+    manifest = build_manifest(root, include_legacy_companion=include_legacy_companion)
     rel_paths = [Path(p) for p in manifest["included_files"]]
     file_hashes = dict(manifest["files"])
     payload = _manifest_payload(manifest, file_hashes)
@@ -381,6 +392,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Top-level directory prefix inside zip archives.",
     )
     parser.add_argument(
+        "--include-legacy-companion",
+        action="store_true",
+        help="Include legacy Gradle-free android/ companion directory (excluded by default).",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Overwrite an existing non-empty output directory (--format dir only).",
@@ -396,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
 
     root = args.root.resolve()
     if args.dry_run:
-        result = build_manifest(root)
+        result = build_manifest(root, include_legacy_companion=args.include_legacy_companion)
         result["dry_run"] = True
         result["format"] = args.format
     else:
@@ -413,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
             result = {
                 "included_count": verified.get("included_count") or verified["checked"],
                 "excluded_dev_drafts": [],
+                "excluded_legacy_companion_count": 0,
                 "excluded_other_count": 0,
                 "baseline_hashes": {"upstream_sha256": "", "service_sha256": ""},
                 "output": str(output),
@@ -427,6 +444,7 @@ def main(argv: list[str] | None = None) -> int:
                     output=output,
                     fmt=args.format,
                     prefix=args.prefix,
+                    include_legacy_companion=args.include_legacy_companion,
                     force=args.force,
                 )
             except ValueError as exc:
@@ -445,7 +463,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         mode = "DRY-RUN" if result.get("dry_run") else result.get("format", "").upper()
-        print(f"[{mode}] included={result['included_count']} excluded_drafts={len(result['excluded_dev_drafts'])} excluded_other={result['excluded_other_count']}")
+        print(
+            f"[{mode}] included={result['included_count']} "
+            f"excluded_drafts={len(result['excluded_dev_drafts'])} "
+            f"excluded_legacy={result.get('excluded_legacy_companion_count', 0)} "
+            f"excluded_other={result['excluded_other_count']}"
+        )
         hashes = result.get("baseline_hashes") or {}
         up = str(hashes.get("upstream_sha256") or "")
         svc = str(hashes.get("service_sha256") or "")

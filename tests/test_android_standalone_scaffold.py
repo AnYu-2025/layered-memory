@@ -465,3 +465,28 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         self.assertIn(".lmb", strings)
         gradle_text = _read(GRADLE_APP)
         self.assertIn('add("backupProvider", "org.bouncycastle:bcprov-jdk15to18:1.87")', gradle_text)
+
+    def test_android_zh_cn_polish_collapsible_chrome_and_ocr_thumbnail(self) -> None:
+        zh_strings = _read(APP / "src" / "main" / "res" / "values-zh-rCN" / "strings.xml")
+        en_strings = _read(APP / "src" / "main" / "res" / "values" / "strings.xml")
+        layout = _read(APP / "src" / "main" / "res" / "layout" / "activity_main.xml")
+        manifest_text = _read(MANIFEST)
+        ocr_java = _read(
+            APP / "src" / "main" / "java" / "com" / "layeredmemory" / "standalone" / "OcrCaptureHelper.java"
+        )
+        activity_java = _read(
+            APP / "src" / "main" / "java" / "com" / "layeredmemory" / "standalone" / "MainActivity.java"
+        )
+        self.assertIn("学迹 StudyLedger", zh_strings)
+        self.assertIn("备份/同步", zh_strings)
+        self.assertIn("nav_backup_sync", en_strings)
+        self.assertIn("dev_chrome_panel", layout)
+        self.assertIn("study_loading_overlay", layout)
+        self.assertIn("btn_quick_backup_sync", layout)
+        self.assertIn('android:hardwareAccelerated="true"', manifest_text)
+        self.assertIn("buildThumbnailDataUrl", ocr_java)
+        self.assertIn("data:image/jpeg;base64,", ocr_java)
+        self.assertNotIn("Log.", ocr_java)
+        self.assertIn("thumbnail_data_url", activity_java)
+        self.assertIn("devChromePanel", activity_java)
+        self.assertIn("studyLoadingOverlay", activity_java)

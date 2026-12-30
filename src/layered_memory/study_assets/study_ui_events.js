@@ -114,6 +114,7 @@
       }
       const hadReflection = Boolean(body.reflection && String(body.reflection).trim());
       delete body.reflection;
+      delete body.thumbnail_data_url;
       const n = OfflineQueue.add(StudyStore.course, body);
       render();
       showToast(
@@ -160,12 +161,80 @@
       showToast("已清空本地离线队列");
     };
 
+    const thumbInput = document.getElementById("input-board-thumb");
+    const renderThumbSlot = () => {
+      const slot = document.getElementById("capture-thumb-preview-slot");
+      if (!slot) return;
+      if (!isSafeThumbnailUrl(StudyStore.pendingThumbnailDataUrl)) {
+        slot.innerHTML = "";
+        return;
+      }
+      slot.innerHTML = `<img class="thumb-preview" src="${esc(StudyStore.pendingThumbnailDataUrl)}" alt="待入库板书缩略图"><button type="button" class="btn secondary sm" id="btn-clear-board-thumb">移除缩略图</button>`;
+      const clr = document.getElementById("btn-clear-board-thumb");
+      if (clr) clr.onclick = () => {
+        StudyStore.pendingThumbnailDataUrl = "";
+        if (thumbInput) thumbInput.value = "";
+        slot.innerHTML = "";
+      };
+    };
+    const btnClrThumbInit = document.getElementById("btn-clear-board-thumb");
+    if (btnClrThumbInit) btnClrThumbInit.onclick = () => {
+      StudyStore.pendingThumbnailDataUrl = "";
+      if (thumbInput) thumbInput.value = "";
+      renderThumbSlot();
+    };
+    if (thumbInput) thumbInput.onchange = () => {
+      const file = thumbInput.files && thumbInput.files[0];
+      if (!file) return;
+      if (!/^image\/(jpeg|png|webp)$/.test(String(file.type || ""))) {
+        showToast("仅支持 JPEG / PNG / WebP 本地图片", "error");
+        thumbInput.value = "";
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 640;
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round((img.width || 1) * scale));
+          canvas.height = Math.max(1, Math.round((img.height || 1) * scale));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) { showToast("无法压缩图片缩略图", "error"); return; }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          let dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+          if (dataUrl.length > 131072) dataUrl = canvas.toDataURL("image/jpeg", 0.45);
+          if (!isSafeThumbnailUrl(dataUrl)) {
+            showToast("缩略图压缩后仍超出 128 KiB 上限，请换用更小图片", "error");
+            thumbInput.value = "";
+            return;
+          }
+          StudyStore.pendingThumbnailDataUrl = dataUrl;
+          renderThumbSlot();
+          showToast("已生成本地压缩缩略图（仅存旁路库）");
+        };
+        img.onerror = () => showToast("图片读取失败", "error");
+        img.src = String(reader.result || "");
+      };
+      reader.onerror = () => showToast("图片读取失败", "error");
+      reader.readAsDataURL(file);
+    };
+
     const fCap = document.getElementById("form-capture");
+    if (fCap) fCap.onreset = () => {
+      StudyStore.pendingThumbnailDataUrl = "";
+      renderThumbSlot();
+    };
     if (fCap) fCap.onsubmit = async (ev) => {
       ev.preventDefault();
       try {
         const body = Object.fromEntries(new FormData(fCap).entries());
+        body.thumbnail_data_url = (StudyStore.prefs.keep_ocr_thumbnail !== false && isSafeThumbnailUrl(StudyStore.pendingThumbnailDataUrl))
+          ? StudyStore.pendingThumbnailDataUrl
+          : "";
         const r = await StudyApi.post("/api/study/capture", body);
+        StudyStore.pendingThumbnailDataUrl = "";
         showToast(r.result && r.result.deduplicated
           ? "检测到相同 source_key，已幂等去重并复用已有卡片"
           : "已采集并写入本地记忆与旁路学习表");
