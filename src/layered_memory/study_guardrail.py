@@ -53,6 +53,7 @@ from layered_memory.study_recall import (
 from layered_memory.study_schema import (
     DECAY_MILESTONE_DAYS,
     DEFAULT_PASS_THRESHOLD,
+    MAX_THUMBNAIL_DATA_URL_LEN,
     REVIEW_INTERVAL_DAYS,
     _STUDY_SCHEMA,
     _course_key,
@@ -60,6 +61,7 @@ from layered_memory.study_schema import (
     _review_concepts,
     _safe_prefix_hint,
     init_study_db,
+    validate_thumbnail_data_url,
 )
 from layered_memory.study_transaction import PairMismatch, generation, paired_reader, paired_transaction
 
@@ -67,6 +69,7 @@ __all__ = [
     "DECAY_MILESTONE_DAYS",
     "DEFAULT_PASS_THRESHOLD",
     "DEFAULT_USER_PREFS",
+    "MAX_THUMBNAIL_DATA_URL_LEN",
     "REVIEW_INTERVAL_DAYS",
     "StudyLedgerService",
     "VALID_DENSITIES",
@@ -79,6 +82,7 @@ __all__ = [
     "_normalize_match_text",
     "_review_concepts",
     "_safe_prefix_hint",
+    "validate_thumbnail_data_url",
     "validate_user_prefs",
 ]
 
@@ -199,6 +203,9 @@ class StudyLedgerService:
         sched_row: sqlite3.Row | None = None,
     ) -> dict[str, Any]:
         concepts = _review_concepts(row, mem_row["summary"] if mem_row is not None else None)
+        erased = bool(row["text_erased"])
+        raw_thumb = str(row["thumbnail_data_url"] or "") if "thumbnail_data_url" in row.keys() else ""
+        thumb_url = "" if erased else raw_thumb
         out: dict[str, Any] = {
             "memory_id": str(row["memory_id"]),
             "owner": str(row["owner"]),
@@ -213,6 +220,8 @@ class StudyLedgerService:
             "source_ref": str(row["source_ref"]),
             "raw_question": str(row["raw_question"]),
             "raw_answer": str(row["raw_answer"]),
+            "thumbnail_data_url": thumb_url,
+            "has_thumbnail": bool(thumb_url),
             "key_concepts": concepts,
             "concepts_auto": bool(row["concepts_auto"]),
             "has_sensitive_reflection": bool(row["has_sensitive_reflection"]),
@@ -220,7 +229,7 @@ class StudyLedgerService:
             "created_at": float(row["created_at"]),
             "updated_at": float(row["updated_at"]),
             "forgotten": bool(row["forgotten"]),
-            "text_erased": bool(row["text_erased"]),
+            "text_erased": erased,
         }
         if mem_row is not None:
             out["summary"] = mem_row["summary"]
@@ -260,12 +269,14 @@ class StudyLedgerService:
         details: Iterable[Detail] = (),
         reflection: str | None = None,
         reflection_permission: str | None = "memory:read_pinned",
+        thumbnail_data_url: str | None = None,
         observed_at: float | None = None,
         expires_at: float | None = None,
         now: float | None = None,
         is_demo: bool = False,
     ) -> dict[str, Any]:
         """Record raw OCR/ASR observation point + draft consolidated study card."""
+        clean_thumb = validate_thumbnail_data_url(thumbnail_data_url)
         eff_now = stamp(now)
         detail_list = list(details)
         has_reflection = bool(reflection and reflection.strip())
@@ -297,6 +308,7 @@ class StudyLedgerService:
                 key_concepts=key_concepts,
                 details=detail_list,
                 has_reflection=has_reflection,
+                thumbnail_data_url=clean_thumb,
                 observed_at=observed_at,
                 expires_at=expires_at,
                 now=eff_now,
@@ -322,8 +334,10 @@ class StudyLedgerService:
         now: float,
         is_demo: bool,
         has_reflection: bool = False,
+        thumbnail_data_url: str | None = None,
         expires_at: float | None = None,
     ) -> dict[str, Any]:
+        clean_thumb = validate_thumbnail_data_url(thumbnail_data_url)
         canonical_key = str(canonical_key).strip()
         question = str(question).strip()
         summary = str(summary).strip()
@@ -376,9 +390,9 @@ class StudyLedgerService:
                 """INSERT INTO study.study_cards (
                        memory_id, owner, session, project, course_id, lecture_id,
                        canonical_key, point_id, source_key, source_type, source_ref,
-                       raw_question, raw_answer, key_concepts_json, concepts_auto,
-                       has_sensitive_reflection, is_demo, created_at, updated_at
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       raw_question, raw_answer, thumbnail_data_url, key_concepts_json,
+                       concepts_auto, has_sensitive_reflection, is_demo, created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     adm.memory_id,
                     access.owner,
@@ -393,6 +407,7 @@ class StudyLedgerService:
                     source_ref,
                     question,
                     raw_transcript,
+                    clean_thumb,
                     json.dumps(concepts, ensure_ascii=False),
                     int(not supplied),
                     1 if has_reflection else 0,
@@ -429,6 +444,7 @@ class StudyLedgerService:
             "canonical_key": canonical_key,
             "key_concepts": concepts,
             "has_sensitive_reflection": has_reflection,
+            "has_thumbnail": bool(clean_thumb),
             "next_review_at": float(pair["next_review_at"]),
             "is_demo": is_demo,
         }
@@ -775,6 +791,7 @@ class StudyLedgerService:
                     """UPDATE study.study_cards
                        SET forgotten = 1, text_erased = 1,
                            raw_question = '', raw_answer = '',
+                           thumbnail_data_url = '',
                            key_concepts_json = '[]', source_ref = '',
                            updated_at = ?
                        WHERE owner = ? AND memory_id = ?""",

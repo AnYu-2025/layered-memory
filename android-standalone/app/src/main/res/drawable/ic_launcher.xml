@@ -5,7 +5,16 @@
     android:height="48dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
+    <!-- Navy rounded-square badge -->
     <path
-        android:fillColor="#21C58B"
-        android:pathData="M8,8h32v8H8zM8,20h32v8H8zM8,32h32v8H8z" />
+        android:fillColor="#1B365D"
+        android:pathData="M10,2h28a8,8 0 0 1 8,8v28a8,8 0 0 1 -8,8H10a8,8 0 0 1 -8,-8V10a8,8 0 0 1 8,-8z" />
+    <!-- Teal bookmark ribbon -->
+    <path
+        android:fillColor="#0F766E"
+        android:pathData="M31,2h7v16l-3.5,-3L31,18V2z" />
+    <!-- Crisp white ledger lines -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M11,15h16a2,2 0 0 1 0,4H11a2,2 0 0 1 0,-4zM11,23h26a2,2 0 0 1 0,4H11a2,2 0 0 1 0,-4zM11,31h19a2,2 0 0 1 0,4H11a2,2 0 0 1 0,-4z" />
 </vector>

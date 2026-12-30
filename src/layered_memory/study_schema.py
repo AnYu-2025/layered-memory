@@ -15,6 +15,24 @@ from layered_memory.study_glossary import _fallback_concepts_from_summary
 REVIEW_INTERVAL_DAYS: tuple[int, ...] = (1, 3, 7)
 DEFAULT_PASS_THRESHOLD = 0.60
 DECAY_MILESTONE_DAYS: tuple[int, ...] = (30, 45, 60, 75, 90)
+MAX_THUMBNAIL_DATA_URL_LEN = 131_072
+_THUMBNAIL_DATA_URL_RE = re.compile(r"^data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$")
+
+
+def validate_thumbnail_data_url(raw: str | None) -> str:
+    """Validate optional local board/PPT thumbnail data URL (JPEG/PNG/WebP only)."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("thumbnail_data_url must be a string")
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > MAX_THUMBNAIL_DATA_URL_LEN:
+        raise ValueError(f"thumbnail_data_url exceeds {MAX_THUMBNAIL_DATA_URL_LEN} bytes")
+    if not _THUMBNAIL_DATA_URL_RE.fullmatch(cleaned):
+        raise ValueError("thumbnail_data_url must be a base64 JPEG/PNG/WebP data URL")
+    return cleaned
 
 _STUDY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS study_cards (
@@ -31,6 +49,7 @@ CREATE TABLE IF NOT EXISTS study_cards (
     source_ref TEXT NOT NULL DEFAULT '',
     raw_question TEXT NOT NULL,
     raw_answer TEXT NOT NULL,
+    thumbnail_data_url TEXT NOT NULL DEFAULT '',
     key_concepts_json TEXT NOT NULL DEFAULT '[]',
     concepts_auto INTEGER NOT NULL DEFAULT 1,
     has_sensitive_reflection INTEGER NOT NULL DEFAULT 0,
@@ -165,10 +184,14 @@ def init_study_db(
 ) -> None:
     """Create sidecar schema and run idempotent column migrations if needed."""
 
-    def pending_migrations(db: sqlite3.Connection) -> tuple[bool, bool]:
+    def pending_migrations(db: sqlite3.Connection) -> tuple[bool, bool, bool]:
         attempts = {r[1] for r in db.execute("PRAGMA table_info(review_attempts)")}
         cards = {r[1] for r in db.execute("PRAGMA table_info(study_cards)")}
-        return "memory_version" not in attempts, "concepts_auto" not in cards
+        return (
+            "memory_version" not in attempts,
+            "concepts_auto" not in cards,
+            "thumbnail_data_url" not in cards,
+        )
 
     conn.executescript(_STUDY_SCHEMA)
     # An outer service transaction may already own the sidecar write
@@ -176,11 +199,13 @@ def init_study_db(
     if not any(pending_migrations(conn)):
         return
     conn.execute("BEGIN IMMEDIATE")
-    upgrade_attempts, upgrade_cards = pending_migrations(conn)
+    upgrade_attempts, upgrade_cards, upgrade_thumbnail = pending_migrations(conn)
     if upgrade_attempts:
         # Historical attempts still count, but are not proof for any particular version.
         conn.execute("ALTER TABLE review_attempts ADD COLUMN memory_version INTEGER")
     if upgrade_cards:
         conn.execute("ALTER TABLE study_cards ADD COLUMN concepts_auto INTEGER NOT NULL DEFAULT 1")
         infer_legacy_concepts(conn, read_memory_rows_fn)
+    if upgrade_thumbnail:
+        conn.execute("ALTER TABLE study_cards ADD COLUMN thumbnail_data_url TEXT NOT NULL DEFAULT ''")
     conn.commit()

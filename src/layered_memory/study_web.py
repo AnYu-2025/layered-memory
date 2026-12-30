@@ -615,6 +615,8 @@ class StudyWebApp:
                 return {"ok": True, "result": reset_prefs}
 
             if path == "/api/study/capture":
+                keep_thumb = bool(self.study.get_preferences(self.owner).get("keep_ocr_thumbnail", True))
+                raw_thumb = payload.get("thumbnail_data_url") if keep_thumb else ""
                 res = self.study.capture_note(
                     acc,
                     question=_req_str(payload.get("question"), "question"),
@@ -627,6 +629,7 @@ class StudyWebApp:
                     key_concepts=_as_str_list(payload.get("key_concepts")),
                     details=_parse_details(payload.get("details")),
                     reflection=_opt_str(payload.get("reflection")),
+                    thumbnail_data_url=raw_thumb,
                     observed_at=_opt_float(payload.get("observed_at")),
                     expires_at=_opt_float(payload.get("expires_at")),
                     now=eff_now,

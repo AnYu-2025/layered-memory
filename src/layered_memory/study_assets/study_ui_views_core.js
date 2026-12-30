@@ -207,6 +207,9 @@
               </div>
               <label>敏感个人反思（可选，查看时需 5 秒内存票据）</label>
               <input type="text" name="reflection" placeholder="如：上次作业这里常漏写边界条件">
+              <label for="input-board-thumb">板书 / PPT 原图缩略图（可选，仅存本地旁路库；物理擦除同步销毁）</label>
+              <input type="file" id="input-board-thumb" accept="image/jpeg,image/png,image/webp">
+              <div id="capture-thumb-preview-slot">${isSafeThumbnailUrl(StudyStore.pendingThumbnailDataUrl) ? `<img class="thumb-preview" src="${esc(StudyStore.pendingThumbnailDataUrl)}" alt="待入库板书缩略图"><button type="button" class="btn secondary sm" id="btn-clear-board-thumb">移除缩略图</button>` : ""}</div>
               <div class="btn-row">
                 <button type="submit" class="btn">采集并入库</button>
                 <button type="button" class="btn secondary" id="btn-queue-offline">暂存离线队列</button>
@@ -291,6 +294,7 @@
           <div class="grid-2" style="margin-top:12px;">
             <div>
               <h3>左栏：原始观测点（只读留证）</h3>
+              ${(!cur.text_erased && isSafeThumbnailUrl(cur.thumbnail_data_url)) ? `<details class="m-fold" open style="margin-bottom:8px;"><summary>原板书 / PPT 缩略图对照（仅存本地旁路库）</summary><img class="thumb-preview" src="${esc(cur.thumbnail_data_url)}" alt="板书原图缩略图"></details>` : ""}
               <div class="raw-box"><strong>线索：</strong>${esc(cur.raw_question)}\n\n<strong>原文：</strong>${esc(cur.raw_answer)}\n\n<span class="muted">point_id=${esc(cur.point_id)} · 来源=${esc(cur.source_ref || cur.source_type)}</span></div>
             </div>
             <div>

@@ -401,6 +401,13 @@
             </div>
             <input type="checkbox" class="pref-toggle" data-pref-bool="show_fab" ${p.show_fab ? "checked" : ""}>
           </div>
+          <div class="pref-row">
+            <div class="pref-meta">
+              <div class="pref-title">双栏纠错保留本地板书缩略图（物理擦除时同步销毁）</div>
+              <div class="pref-desc">仅压缩保存 JPEG/PNG/WebP 缩略图至本地旁路库，不随同步包/课程包外发，不写入浏览器离线队列。</div>
+            </div>
+            <input type="checkbox" class="pref-toggle" data-pref-bool="keep_ocr_thumbnail" ${p.keep_ocr_thumbnail ? "checked" : ""}>
+          </div>
         </div>
 
         <div class="card">

@@ -152,11 +152,13 @@ def compare_snapshots(candidate: Path, reference: Path) -> dict[str, Any]:
             # A legacy glossary-only sidecar has no cards or review tables.
             left = f"candidate_study.{table}" if table in candidate_tables else None
             right = f"current_study.{table}" if table in reference_tables else None
-            if optional and left and right and all(
-                any(row[1] == optional for row in db.execute(f"PRAGMA {schema}.table_info({table})"))
-                for schema in ("candidate_study", "current_study")
-            ):
-                columns += " " + optional
+            if optional and left and right:
+                for opt in optional.split():
+                    if all(
+                        any(row[1] == opt for row in db.execute(f"PRAGMA {schema}.table_info({table})"))
+                        for schema in ("candidate_study", "current_study")
+                    ):
+                        columns += " " + opt
             label = "review_schedules" if table == "review_schedule" else table
             compare(label, left, right, keys, columns, blockers)
 
@@ -165,7 +167,7 @@ def compare_snapshots(candidate: Path, reference: Path) -> dict[str, Any]:
             "session project course_id lecture_id canonical_key point_id source_key source_type source_ref "
             "raw_question raw_answer key_concepts_json has_sensitive_reflection is_demo created_at "
             "updated_at forgotten text_erased",
-            optional="concepts_auto",
+            optional="concepts_auto thumbnail_data_url",
             blockers={
                 "erased_study_cards": "r.text_erased = 1 AND c.text_erased = 0",
                 "forgotten_study_cards": "r.forgotten = 1 AND c.forgotten = 0",

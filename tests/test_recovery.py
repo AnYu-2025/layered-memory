@@ -200,7 +200,11 @@ class RecoveryTests(unittest.TestCase):
         study.submit_recall_attempt(self.access, mid, "private-summary", now=2)
         self.fork()
         with closing(sqlite3.connect(self.candidate / "memory.study.db")) as db:
-            for table, missing in (("study_cards", "concepts_auto"), ("review_attempts", "memory_version")):
+            for table, missing in (
+                ("study_cards", "concepts_auto"),
+                ("study_cards", "thumbnail_data_url"),
+                ("review_attempts", "memory_version"),
+            ):
                 columns = [r[1] for r in db.execute(f"PRAGMA table_info({table})") if r[1] != missing]
                 db.execute(f"ALTER TABLE {table} RENAME TO original_{table}")
                 db.execute(f"CREATE TABLE {table} AS SELECT {','.join(columns)} FROM original_{table}")

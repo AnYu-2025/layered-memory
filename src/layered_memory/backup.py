@@ -140,7 +140,7 @@ def _check_sqlite(db: sqlite3.Connection, name: str) -> None:
 def _check_schema(db: sqlite3.Connection, schema: str, name: str) -> None:
     # Compare with the actual schema, allowing older StudyLedger databases
     # that will acquire these two columns on the next normal open.
-    migratable = {"study_cards": {"concepts_auto"}, "review_attempts": {"memory_version"}}
+    migratable = {"study_cards": {"concepts_auto", "thumbnail_data_url"}, "review_attempts": {"memory_version"}}
     with closing(sqlite3.connect(":memory:")) as reference:
         reference.executescript(schema)
         for (table,) in reference.execute("SELECT name FROM sqlite_master WHERE type='table'"):

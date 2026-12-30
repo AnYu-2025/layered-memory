@@ -67,4 +67,8 @@
     <string name="hint_source">source_key (optional)</string>
     <string name="hint_search">Search query</string>
     <string name="hint_claim">Claim to verify against local memories</string>
+    <string name="nav_backup_sync">Backup &amp; Sync</string>
+    <string name="nav_dev_tools">Tools</string>
+    <string name="loading_engine_hint">Starting offline StudyLedger engine (no internet required)…</string>
+    <string name="app_subtitle_ready">Offline on-device</string>
 </resources>
