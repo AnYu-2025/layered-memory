@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from contextlib import closing
 from copy import copy
@@ -131,10 +132,34 @@ def load_glossary_equiv_groups(
     return groups
 
 
+_SHORT_ASCII_ALNUM_ALIAS_RE = re.compile(r"^[a-z0-9]{2,4}$")
+
+
+def _glossary_alias_matches(alt_norm: str, resp_norm: str, response_text: str) -> bool:
+    """Match one glossary alias against a student response.
+
+    Pure ASCII alphanumeric aliases of length 2..4 use word-boundary matching on
+    the lowercased original response so whitespace still separates tokens after
+    ``_normalize_match_text`` would otherwise glue them together. CJK and other
+    non-ASCII aliases keep substring matching; 1-character aliases stay exact.
+    """
+    if not alt_norm:
+        return False
+    if len(alt_norm) < 2:
+        return resp_norm == alt_norm
+    if _SHORT_ASCII_ALNUM_ALIAS_RE.fullmatch(alt_norm):
+        haystack = response_text.strip().lower()
+        pattern = r"(?<![a-z0-9])" + re.escape(alt_norm) + r"(?![a-z0-9])"
+        return re.search(pattern, haystack) is not None
+    return alt_norm in resp_norm
+
+
 def match_concept_with_glossary(
     concept: str,
     resp_norm: str,
     equiv_groups: list[list[tuple[str, str]]],
+    *,
+    response_text: str | None = None,
 ) -> tuple[bool, str | None]:
     """Return ``(matched, matched_alias_or_none)`` with course-scoped glossary equivalence."""
     c_norm = _normalize_match_text(concept)
@@ -142,16 +167,14 @@ def match_concept_with_glossary(
         return False, None
     if c_norm in resp_norm:
         return True, None
+    haystack_src = response_text if response_text is not None else resp_norm
     for group in equiv_groups:
         if not any(norm == c_norm for norm, _ in group):
             continue
         for alt_norm, alt_display in group:
             if alt_norm == c_norm:
                 continue
-            if len(alt_norm) >= 2:
-                if alt_norm in resp_norm:
-                    return True, alt_display
-            elif resp_norm == alt_norm:
+            if _glossary_alias_matches(alt_norm, resp_norm, haystack_src):
                 return True, alt_display
     return False, None
 
@@ -203,7 +226,9 @@ def submit_recall_attempt_impl(
         missing: list[str] = []
         glossary_matches: list[dict[str, str]] = []
         for c in concepts:
-            is_hit, alias_used = match_concept_with_glossary(c, resp_norm, equiv_groups)
+            is_hit, alias_used = match_concept_with_glossary(
+                c, resp_norm, equiv_groups, response_text=response_text
+            )
             if is_hit:
                 matched.append(c)
                 if alias_used is not None:

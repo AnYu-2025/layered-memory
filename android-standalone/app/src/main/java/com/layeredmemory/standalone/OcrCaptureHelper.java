@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
@@ -252,9 +254,32 @@ final class OcrCaptureHelper {
             callback.onStatus("Could not read image for OCR", "error");
             return;
         }
-        final String thumbnailDataUrl = buildThumbnailDataUrl(activity, uri);
-        final TextRecognizer recognizer = TextRecognition.getClient(
-                new ChineseTextRecognizerOptions.Builder().build());
+        new Thread(
+                        () -> {
+                            final String thumbnailDataUrl = buildThumbnailDataUrl(activity, uri);
+                            activity.runOnUiThread(
+                                    () -> processOcrWithThumbnail(
+                                            image, tempToDelete, sourceRef, thumbnailDataUrl));
+                        },
+                        "lm-ocr-thumbnail")
+                .start();
+    }
+
+    private void processOcrWithThumbnail(
+            InputImage image, File tempToDelete, String sourceRef, String thumbnailDataUrl) {
+        if (activity.isFinishing() || activity.isDestroyed()) {
+            deleteQuietly(tempToDelete);
+            return;
+        }
+        final TextRecognizer recognizer;
+        try {
+            recognizer = TextRecognition.getClient(
+                    new ChineseTextRecognizerOptions.Builder().build());
+        } catch (RuntimeException exc) {
+            deleteQuietly(tempToDelete);
+            callback.onStatus("Offline OCR failed", "error");
+            return;
+        }
         recognizer.process(image)
                 .addOnSuccessListener(visionText -> {
                     String text = visionText == null ? "" : visionText.getText();
@@ -312,6 +337,11 @@ final class OcrCaptureHelper {
             if (sampled == null) {
                 return "";
             }
+            Bitmap oriented = applyExifOrientation(activity, uri, sampled);
+            if (oriented != sampled) {
+                sampled.recycle();
+                sampled = oriented;
+            }
             int longest = Math.max(sampled.getWidth(), sampled.getHeight());
             Bitmap target = sampled;
             if (longest > maxDim) {
@@ -341,6 +371,54 @@ final class OcrCaptureHelper {
             if (sampled != null) {
                 sampled.recycle();
             }
+        }
+    }
+
+    private static Bitmap applyExifOrientation(Activity activity, Uri uri, Bitmap src) {
+        int orientation = ExifInterface.ORIENTATION_NORMAL;
+        try (InputStream is = activity.getContentResolver().openInputStream(uri)) {
+            if (is != null) {
+                ExifInterface exif = new ExifInterface(is);
+                orientation = exif.getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return src;
+        }
+        Matrix matrix = new Matrix();
+        switch (orientation) {
+            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                matrix.setScale(-1f, 1f);
+                break;
+            case ExifInterface.ORIENTATION_ROTATE_180:
+                matrix.setRotate(180f);
+                break;
+            case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                matrix.setScale(1f, -1f);
+                break;
+            case ExifInterface.ORIENTATION_TRANSPOSE:
+                matrix.setRotate(90f);
+                matrix.postScale(-1f, 1f);
+                break;
+            case ExifInterface.ORIENTATION_ROTATE_90:
+                matrix.setRotate(90f);
+                break;
+            case ExifInterface.ORIENTATION_TRANSVERSE:
+                matrix.setRotate(-90f);
+                matrix.postScale(-1f, 1f);
+                break;
+            case ExifInterface.ORIENTATION_ROTATE_270:
+                matrix.setRotate(270f);
+                break;
+            default:
+                return src;
+        }
+        try {
+            Bitmap rotated = Bitmap.createBitmap(
+                    src, 0, 0, src.getWidth(), src.getHeight(), matrix, true);
+            return rotated == null ? src : rotated;
+        } catch (RuntimeException | OutOfMemoryError ignored) {
+            return src;
         }
     }
 

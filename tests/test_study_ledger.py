@@ -809,6 +809,92 @@ class StudyLedgerModulesTest(unittest.TestCase):
         self.assertEqual(res["glossary_matches"], [{"concept": "TLB", "matched_alias": "快表"}])
         self.assertEqual(res["score"], 0.5)
 
+    def test_glossary_short_ascii_alias_uses_word_boundary_matching(self) -> None:
+        from layered_memory.study_recall import match_concept_with_glossary
+        from layered_memory.study_schema import _normalize_match_text
+
+        groups = [
+            [
+                (_normalize_match_text("operating system"), "operating system"),
+                (_normalize_match_text("os"), "os"),
+            ],
+            [
+                (_normalize_match_text("input/output"), "input/output"),
+                (_normalize_match_text("io"), "io"),
+                (_normalize_match_text("i/o"), "i/o"),
+            ],
+            [
+                (_normalize_match_text("快表"), "快表"),
+                (_normalize_match_text("TLB"), "TLB"),
+            ],
+        ]
+
+        def _match(concept: str, response: str) -> tuple[bool, str | None]:
+            return match_concept_with_glossary(
+                concept,
+                _normalize_match_text(response),
+                groups,
+                response_text=response,
+            )
+
+        hit, alias = _match("operating system", "cost of a page walk")
+        self.assertFalse(hit)
+        self.assertIsNone(alias)
+        hit, alias = _match("input/output", "function of the scheduler")
+        self.assertFalse(hit)
+        self.assertIsNone(alias)
+
+        hit, alias = _match("operating system", "OS kernel")
+        self.assertTrue(hit)
+        self.assertEqual(alias, "os")
+        hit, alias = _match("input/output", "io bound wait")
+        self.assertTrue(hit)
+        self.assertEqual(alias, "io")
+        hit, alias = _match("input/output", "I/O bound")
+        self.assertTrue(hit)
+        self.assertEqual(alias, "i/o")
+
+        hit, alias = _match("TLB", "本题考查快表命中")
+        self.assertTrue(hit)
+        self.assertEqual(alias, "快表")
+
+        self.study.glossary.upsert_term(
+            self.acc.owner,
+            self.acc.project,
+            "os-term",
+            "operating system",
+            ["os"],
+            now=self.t0,
+        )
+        cap = self.study.capture_note(
+            self.acc,
+            question="What does the OS kernel schedule?",
+            raw_transcript="The operating system kernel schedules threads",
+            source_key="gl-os-boundary-1",
+            summary="The operating system kernel schedules threads",
+            canonical_key="os-boundary-card",
+            key_concepts=["operating system"],
+            now=self.t0,
+        )
+        missed = self.study.submit_recall_attempt(
+            self.acc,
+            cap["memory_id"],
+            "the cost of a page walk",
+            now=self.t0 + DAY,
+            pass_threshold=1.0,
+        )
+        self.assertFalse(missed["passed"])
+        self.assertEqual(missed["matched_concepts"], [])
+        graded = self.study.submit_recall_attempt(
+            self.acc,
+            cap["memory_id"],
+            "OS kernel",
+            now=self.t0 + 2 * DAY,
+            pass_threshold=1.0,
+        )
+        self.assertTrue(graded["passed"])
+        self.assertEqual(graded["glossary_matches"], [{"concept": "operating system", "matched_alias": "os"}])
+
     def test_ocr_thumbnail_validation_scrub_migration_and_bundle_exclusion(self) -> None:
         import json
 

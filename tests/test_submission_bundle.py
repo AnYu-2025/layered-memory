@@ -263,6 +263,74 @@ class SubmissionBundleTests(unittest.TestCase):
             self.assertEqual(code_ok, 0)
             self.assertTrue(out_zip.is_file())
 
+    def test_verify_json_propagates_manifest_stats(self) -> None:
+        exporter = _load_exporter()
+        expected = exporter.build_manifest(ROOT)
+        with tempfile.TemporaryDirectory(prefix="lm-sub-verify-json-") as tmp:
+            out_zip = Path(tmp) / "bundle.zip"
+            exporter.export_bundle(ROOT, output=out_zip, fmt="zip")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--root",
+                    str(ROOT),
+                    "--output",
+                    str(out_zip),
+                    "--verify",
+                    "--json",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["verified"])
+            self.assertEqual(payload["included_count"], expected["included_count"])
+            self.assertEqual(payload["excluded_dev_drafts"], expected["excluded_dev_drafts"])
+            self.assertEqual(
+                payload["excluded_legacy_companion_count"],
+                expected["excluded_legacy_companion_count"],
+            )
+            self.assertGreater(payload["excluded_legacy_companion_count"], 0)
+            self.assertEqual(payload["excluded_other_count"], expected["excluded_other_count"])
+            self.assertEqual(payload["baseline_hashes"], expected["baseline_hashes"])
+            self.assertTrue(payload["baseline_hashes"]["upstream_sha256"])
+            self.assertTrue(payload["baseline_hashes"]["service_sha256"])
+            verified = exporter.verify_exported_bundle(out_zip)
+            self.assertEqual(verified["excluded_dev_drafts"], expected["excluded_dev_drafts"])
+            self.assertEqual(
+                verified["excluded_legacy_companion_count"],
+                expected["excluded_legacy_companion_count"],
+            )
+            self.assertEqual(verified["baseline_hashes"], expected["baseline_hashes"])
+
+    def test_verify_rejects_unlisted_extra_file_in_archive_and_directory(self) -> None:
+        exporter = _load_exporter()
+        with tempfile.TemporaryDirectory(prefix="lm-sub-extra-") as tmp:
+            out_dir = Path(tmp) / "bundle"
+            exporter.export_bundle(ROOT, output=out_dir, fmt="dir")
+            extra_dir_file = out_dir / "UNLISTED-EXTRA.txt"
+            extra_dir_file.write_text("not in manifest\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as dir_ctx:
+                exporter.verify_exported_bundle(out_dir)
+            self.assertIn("unlisted extra file", str(dir_ctx.exception))
+            self.assertIn("UNLISTED-EXTRA.txt", str(dir_ctx.exception))
+            dir_code = exporter.main(["--root", str(ROOT), "--output", str(out_dir), "--verify"])
+            self.assertEqual(dir_code, 1)
+
+            out_zip = Path(tmp) / "bundle.zip"
+            exporter.export_bundle(ROOT, output=out_zip, fmt="zip")
+            with zipfile.ZipFile(out_zip, mode="a") as zf:
+                zf.writestr("layered-memory-submission/UNLISTED-EXTRA.txt", "not in manifest\n")
+            with self.assertRaises(RuntimeError) as zip_ctx:
+                exporter.verify_exported_bundle(out_zip)
+            self.assertIn("unlisted extra file", str(zip_ctx.exception))
+            self.assertIn("UNLISTED-EXTRA.txt", str(zip_ctx.exception))
+            zip_code = exporter.main(["--root", str(ROOT), "--output", str(out_zip), "--verify"])
+            self.assertEqual(zip_code, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

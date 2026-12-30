@@ -365,7 +365,7 @@ public final class MainActivity extends Activity {
         } catch (Throwable exc) {
             Log.w(TAG, "WebView unavailable; using native workbench fallback", exc);
             workbenchView = null;
-            showNativeWorkbench("WebView unavailable: " + exc.getMessage());
+            showNativeWorkbench(getString(R.string.workbench_webview_unavailable, String.valueOf(exc.getMessage())));
             return;
         }
         WebSettings settings = workbenchView.getSettings();
@@ -388,7 +388,7 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                        workbenchStatus.setText("Loading workbench…");
+                        workbenchStatus.setText(getString(R.string.workbench_loading));
                     }
 
                     @Override
@@ -401,13 +401,15 @@ public final class MainActivity extends Activity {
                                     public void onReceiveValue(String value) {
                                         String decoded = value == null ? "" : value.replace("\"", "");
                                         if (decoded.contains("tabs=10")) {
-                                            workbenchStatus.setText("Workbench loaded: " + decoded);
+                                            workbenchStatus.setText(getString(R.string.workbench_loaded, decoded));
                                             workbenchLoaded = true;
                                         } else if (workbenchConsole.length() > 0) {
                                             workbenchStatus.setText(
-                                                    "Workbench JS error: " + workbenchConsole.toString().trim());
+                                                    getString(
+                                                            R.string.workbench_js_error,
+                                                            workbenchConsole.toString().trim()));
                                         } else {
-                                            workbenchStatus.setText("Workbench loaded: " + decoded);
+                                            workbenchStatus.setText(getString(R.string.workbench_loaded, decoded));
                                         }
                                     }
                                 });
@@ -419,15 +421,15 @@ public final class MainActivity extends Activity {
                         if (request != null && request.isForMainFrame()) {
                             String detail =
                                     error == null ? "load failed" : String.valueOf(error.getDescription());
-                            workbenchStatus.setText("Workbench failed: " + detail);
-                            showNativeWorkbench("WebView failed: " + detail);
+                            workbenchStatus.setText(getString(R.string.workbench_failed, detail));
+                            showNativeWorkbench(getString(R.string.workbench_webview_failed, detail));
                         }
                     }
 
                     @Override
                     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                         workbenchLoaded = false;
-                        showNativeWorkbench("WebView renderer crashed; showing native fallback");
+                        showNativeWorkbench(getString(R.string.workbench_renderer_crashed));
                         return true;
                     }
                 });
@@ -451,7 +453,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startEmbeddedEngine() {
-        engineStatus.setText("Starting embedded Python engine…");
+        engineStatus.setText(getString(R.string.engine_starting));
         new Thread(
                         new Runnable() {
                             @Override
@@ -498,7 +500,12 @@ public final class MainActivity extends Activity {
                                                         }
                                                     }
                                                     captureStatus.setText(
-                                                            "On-device MemoryService ready. Record a point to begin.");
+                                                            getString(R.string.engine_ready_capture));
+                                                    if (!engineReady) {
+                                                        hideStudyLoadingOverlay();
+                                                        studyStatus.setText(
+                                                                getString(R.string.study_server_unavailable));
+                                                    }
                                                 }
                                             });
                                 } catch (final Exception exc) {
@@ -508,8 +515,15 @@ public final class MainActivity extends Activity {
                                                 @Override
                                                 public void run() {
                                                     engineStatus.setText(
-                                                            "Engine failed: " + exc.getMessage());
+                                                            getString(
+                                                                    R.string.engine_failed,
+                                                                    String.valueOf(exc.getMessage())));
                                                     engineStatus.setTextColor(getColor(R.color.danger));
+                                                    hideStudyLoadingOverlay();
+                                                    studyStatus.setText(
+                                                            getString(
+                                                                    R.string.engine_failed,
+                                                                    String.valueOf(exc.getMessage())));
                                                 }
                                             });
                                 }
@@ -533,10 +547,10 @@ public final class MainActivity extends Activity {
         lastSharedText = shared;
         final boolean studyWasActive = currentTab == TAB_STUDY;
         showTab(TAB_CAPTURE);
-        captureQuestion.setText("shared note");
+        captureQuestion.setText(getString(R.string.capture_shared_note));
         captureAnswer.setText(shared);
         captureSource.setText("android-share");
-        captureStatus.setText("Recording shared text on-device…");
+        captureStatus.setText(getString(R.string.capture_recording_share));
         if (studyWasActive) {
             queueShareForStudy(shared);
         }
@@ -547,9 +561,9 @@ public final class MainActivity extends Activity {
                                 waitForEngine();
                                 try {
                                     JSONObject result = callJson("record_shared_text", shared);
-                                    final String text = "Shared capture: point_id="
-                                            + result.getJSONObject("record").getInt("point_id")
-                                            + ". Tap Send to StudyLedger Draft to keep a class-note copy.";
+                                    final String text = getString(
+                                            R.string.capture_share_done,
+                                            result.getJSONObject("record").getInt("point_id"));
                                     runOnUiThread(
                                             new Runnable() {
                                                 @Override
@@ -562,7 +576,7 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
-                                                    captureStatus.setText("Share failed.");
+                                                    captureStatus.setText(getString(R.string.capture_share_failed));
                                                 }
                                             });
                                 }
@@ -578,7 +592,7 @@ public final class MainActivity extends Activity {
             text = lastSharedText;
         }
         if (text == null || text.trim().isEmpty()) {
-            captureStatus.setText("Nothing to send to StudyLedger.");
+            captureStatus.setText(getString(R.string.capture_nothing_to_send));
             return;
         }
         lastSharedText = text;
@@ -603,7 +617,7 @@ public final class MainActivity extends Activity {
                     public void run() {
                         if (studyView == null || !studyLoaded) {
                             maybeLoadStudy();
-                            studyStatus.setText("Waiting to place shared text in StudyLedger draft…");
+                            studyStatus.setText(getString(R.string.study_share_waiting));
                             return;
                         }
                         String js = "if(window.__studyReceiveNativeInput)"
@@ -614,14 +628,14 @@ public final class MainActivity extends Activity {
                                 + ");}";
                         studyView.evaluateJavascript(js, null);
                         pendingStudyShare = "";
-                        studyStatus.setText("Shared text placed in StudyLedger draft.");
+                        studyStatus.setText(getString(R.string.study_share_placed));
                     }
                 });
     }
 
     private void runEngineTask(final String action) {
         if (!engineReady && runtime == null) {
-            Toast.makeText(this, "Engine is still starting", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.engine_still_starting), Toast.LENGTH_SHORT).show();
         }
         new Thread(
                         new Runnable() {
@@ -649,7 +663,7 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
-                                                    String err = action + " failed.";
+                                                    String err = getString(R.string.action_failed, action);
                                                     captureStatus.setText(err);
                                                     recallStatus.setText(err);
                                                 }
@@ -667,34 +681,32 @@ public final class MainActivity extends Activity {
             String answer = captureAnswer.getText().toString().trim();
             String source = captureSource.getText().toString().trim();
             if (question.isEmpty() || answer.isEmpty()) {
-                return "question and answer are required";
+                return getString(R.string.record_required);
             }
             JSONObject recorded =
                     source.isEmpty()
                             ? callJson("record_point", question, answer)
                             : callJson("record_point", question, answer, source);
-            return "Recorded point_id="
-                    + recorded.optInt("point_id")
-                    + " source_key="
-                    + recorded.optString("source_key");
+            return getString(
+                    R.string.record_done,
+                    recorded.optInt("point_id"),
+                    recorded.optString("source_key"));
         }
         if ("consolidate".equals(action)) {
             JSONObject consolidated = callJson("consolidate_memory");
-            return "Consolidate status="
-                    + consolidated.optString("status")
-                    + " memory_id="
-                    + consolidated.optString("memory_id")
-                    + " version="
-                    + consolidated.optInt("version");
+            return getString(
+                    R.string.consolidate_done,
+                    consolidated.optString("status"),
+                    consolidated.optString("memory_id"),
+                    consolidated.optInt("version"));
         }
         if ("confirm".equals(action)) {
             JSONObject confirmed = callJson("confirm_memory");
-            return "Confirm ok="
-                    + confirmed.optBoolean("ok")
-                    + " memory_id="
-                    + confirmed.optString("memory_id")
-                    + " confirmed_version="
-                    + confirmed.optInt("confirmed_version");
+            return getString(
+                    R.string.confirm_done,
+                    String.valueOf(confirmed.optBoolean("ok")),
+                    confirmed.optString("memory_id"),
+                    confirmed.optInt("confirmed_version"));
         }
         if ("verify_claim".equals(action)) {
             String claim = claimQuery.getText().toString().trim();
@@ -702,15 +714,14 @@ public final class MainActivity extends Activity {
                 claim = searchQuery.getText().toString().trim();
             }
             if (claim.isEmpty()) {
-                return "claim text is required";
+                return getString(R.string.claim_required);
             }
             JSONObject grounded = callJson("verify_claim", claim);
-            return "verify_claim verdict="
-                    + grounded.optString("verdict")
-                    + " confidence="
-                    + grounded.optDouble("confidence")
-                    + " citations="
-                    + (grounded.optJSONArray("citations") == null
+            return getString(
+                    R.string.verify_claim_done,
+                    grounded.optString("verdict"),
+                    String.valueOf(grounded.optDouble("confidence")),
+                    grounded.optJSONArray("citations") == null
                             ? 0
                             : grounded.optJSONArray("citations").length());
         }
@@ -721,22 +732,23 @@ public final class MainActivity extends Activity {
             }
             JSONObject searched = callJson("search_memories", query, 10);
             StringBuilder out = new StringBuilder();
-            out.append("Search hits=")
-                    .append(searched.optInt("hit_count"))
-                    .append(" points=")
-                    .append(searched.optJSONArray("point_ids"))
+            out.append(
+                            getString(
+                                    R.string.search_hits,
+                                    searched.optInt("hit_count"),
+                                    String.valueOf(searched.optJSONArray("point_ids"))))
                     .append('\n');
             JSONArray hits = searched.optJSONArray("hits");
             if (hits != null) {
                 for (int i = 0; i < hits.length(); i++) {
                     JSONObject hit = hits.getJSONObject(i);
-                    out.append(hit.optString("level"))
-                            .append(" score=")
-                            .append(hit.optDouble("score"))
-                            .append(" id=")
-                            .append(hit.optString("memory_id"))
-                            .append(" summary=")
-                            .append(hit.optString("summary"))
+                    out.append(
+                                    getString(
+                                            R.string.search_hit_row,
+                                            hit.optString("level"),
+                                            String.valueOf(hit.optDouble("score")),
+                                            hit.optString("memory_id"),
+                                            hit.optString("summary")))
                             .append('\n');
                 }
             }
@@ -744,25 +756,22 @@ public final class MainActivity extends Activity {
         }
         if ("preview_decay".equals(action)) {
             JSONObject preview = callJson("preview_decay");
-            return "preview_decay actions="
-                    + preview.optInt("action_count")
-                    + " memories="
-                    + preview.optInt("memory_count")
-                    + " stages="
-                    + preview.optInt("stage_count")
-                    + " plan_id="
-                    + preview.optString("plan_id");
+            return getString(
+                    R.string.preview_decay_done,
+                    preview.optInt("action_count"),
+                    preview.optInt("memory_count"),
+                    preview.optInt("stage_count"),
+                    preview.optString("plan_id"));
         }
         if ("doctor".equals(action)) {
             JSONObject report = callJson("run_doctor");
-            return "doctor status="
-                    + report.optString("status")
-                    + " schema_version="
-                    + nestedSchema(report)
-                    + " application_id="
-                    + nestedAppId(report);
+            return getString(
+                    R.string.doctor_done,
+                    report.optString("status"),
+                    nestedSchema(report),
+                    nestedAppId(report));
         }
-        return "unknown action";
+        return getString(R.string.action_unknown);
     }
 
     private String nestedSchema(JSONObject report) {
@@ -810,8 +819,8 @@ public final class MainActivity extends Activity {
     }
 
     private String formatBanner(JSONObject status) {
-        return "Standalone On-Device Python Engine (Schema v4)\n"
-                + "db="
+        return getString(R.string.engine_banner)
+                + "\ndb="
                 + status.optString("db_path")
                 + "\nschema_version="
                 + status.optInt("schema_version")
@@ -872,7 +881,8 @@ public final class MainActivity extends Activity {
         } catch (Throwable exc) {
             Log.w(TAG, "StudyLedger WebView unavailable", exc);
             studyView = null;
-            studyStatus.setText("StudyLedger WebView unavailable; use native tabs.");
+            hideStudyLoadingOverlay();
+            studyStatus.setText(getString(R.string.study_webview_unavailable));
             return;
         }
         WebSettings settings = studyView.getSettings();
@@ -894,15 +904,13 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                        studyStatus.setText("Loading StudyLedger…");
+                        studyStatus.setText(getString(R.string.study_loading));
                     }
 
                     @Override
                     public void onPageFinished(WebView view, String url) {
                         studyLoaded = true;
-                        if (studyLoadingOverlay != null) {
-                            studyLoadingOverlay.setVisibility(View.GONE);
-                        }
+                        hideStudyLoadingOverlay();
                         studyStatus.setText(getString(R.string.app_subtitle_ready));
                         deliverPendingShareToStudy();
                     }
@@ -912,7 +920,8 @@ public final class MainActivity extends Activity {
                             WebView view, WebResourceRequest request, WebResourceError error) {
                         if (request != null && request.isForMainFrame()) {
                             studyLoaded = false;
-                            studyStatus.setText("StudyLedger failed to load; use native tabs.");
+                            hideStudyLoadingOverlay();
+                            studyStatus.setText(getString(R.string.study_load_failed));
                         }
                     }
 
@@ -928,21 +937,29 @@ public final class MainActivity extends Activity {
                             }
                             studyView = null;
                         }
-                        studyStatus.setText("StudyLedger renderer restarted; tap StudyLedger to reload.");
+                        hideStudyLoadingOverlay();
+                        studyStatus.setText(getString(R.string.study_renderer_restarted));
                         return true;
                     }
                 });
     }
 
+    private void hideStudyLoadingOverlay() {
+        if (studyLoadingOverlay != null) {
+            studyLoadingOverlay.setVisibility(View.GONE);
+        }
+    }
+
     private void maybeLoadStudy() {
         if (!engineReady || engineInfo == null) {
-            studyStatus.setText("Waiting for embedded StudyLedger server…");
+            studyStatus.setText(getString(R.string.study_waiting_server));
             return;
         }
         int port = engineInfo.optInt("study_port");
         String token = engineInfo.optString("study_token");
         if (port < 1 || port > 65535 || token.isEmpty()) {
-            studyStatus.setText("StudyLedger server unavailable.");
+            hideStudyLoadingOverlay();
+            studyStatus.setText(getString(R.string.study_server_unavailable));
             return;
         }
         String url = "http://127.0.0.1:" + port + "/";
@@ -950,14 +967,17 @@ public final class MainActivity extends Activity {
             configureStudyView();
         }
         if (studyView == null) {
+            hideStudyLoadingOverlay();
             return;
         }
         if (!studyLoaded) {
-            studyStatus.setText("Loading " + url);
+            studyStatus.setText(getString(R.string.study_loading_url, url));
             try {
                 studyView.loadUrl(url, Collections.singletonMap("X-LM-Operator-Token", token));
             } catch (Throwable exc) {
-                studyStatus.setText("StudyLedger load failed: " + exc.getMessage());
+                hideStudyLoadingOverlay();
+                studyStatus.setText(
+                        getString(R.string.study_load_failed_detail, String.valueOf(exc.getMessage())));
             }
         }
     }
@@ -971,12 +991,14 @@ public final class MainActivity extends Activity {
                         showTab(TAB_STUDY);
                         if (studyView == null || !studyLoaded) {
                             captureQuestion.setText(
-                                    "asr_voice".equals(sourceType) ? "voice note" : "board ocr");
+                                    "asr_voice".equals(sourceType)
+                                            ? getString(R.string.capture_voice_note)
+                                            : getString(R.string.capture_board_ocr));
                             captureAnswer.setText(rawText);
                             captureSource.setText(sourceRef);
                             showTab(TAB_CAPTURE);
                             captureStatus.setText(
-                                    "Captured " + rawText.length() + " chars into native form.");
+                                    getString(R.string.capture_native_chars, rawText.length()));
                             return;
                         }
                         try {
@@ -994,9 +1016,9 @@ public final class MainActivity extends Activity {
                                     + ");}";
                             studyView.evaluateJavascript(js, null);
                             studyStatus.setText(
-                                    "Captured " + rawText.length() + " chars (" + sourceType + ")");
+                                    getString(R.string.study_captured_chars, rawText.length(), sourceType));
                         } catch (Exception exc) {
-                            studyStatus.setText("Failed to deliver captured text.");
+                            studyStatus.setText(getString(R.string.study_capture_failed));
                         }
                     }
                 });
@@ -1004,13 +1026,13 @@ public final class MainActivity extends Activity {
 
     private void maybeLoadWorkbench() {
         if (!engineReady || engineInfo == null) {
-            workbenchStatus.setText("Waiting for embedded server…");
+            workbenchStatus.setText(getString(R.string.workbench_waiting_server));
             return;
         }
         int port = engineInfo.optInt("port");
         String token = engineInfo.optString("token");
         if (port < 1 || port > 65535 || token.isEmpty()) {
-            showNativeWorkbench("Private workbench unavailable");
+            showNativeWorkbench(getString(R.string.workbench_unavailable));
             return;
         }
         String url = "http://127.0.0.1:" + port + "/mobile";
@@ -1018,15 +1040,16 @@ public final class MainActivity extends Activity {
             configureWorkbench();
         }
         if (workbenchView == null || nativeWorkbench.getVisibility() == View.VISIBLE) {
-            showNativeWorkbench("Native workbench fallback");
+            showNativeWorkbench(getString(R.string.workbench_native_fallback));
             return;
         }
         if (!workbenchLoaded) {
-            workbenchStatus.setText("Loading " + url);
+            workbenchStatus.setText(getString(R.string.study_loading_url, url));
             try {
                 workbenchView.loadUrl(url, Collections.singletonMap("X-LM-Operator-Token", token));
             } catch (Throwable exc) {
-                showNativeWorkbench("WebView load failed: " + exc.getMessage());
+                showNativeWorkbench(
+                        getString(R.string.workbench_load_failed, String.valueOf(exc.getMessage())));
             }
         }
     }
@@ -1046,19 +1069,12 @@ public final class MainActivity extends Activity {
                                     JSONObject preview = callJson("preview_decay");
                                     JSONObject status = callJson("runtime_status");
                                     final String text =
-                                            "Native 10-tab workbench fallback\n"
-                                                    + "engine="
-                                                    + status.optString("engine")
-                                                    + "\nurl="
-                                                    + status.optString("mobile_url")
-                                                    + "\ndoctor="
-                                                    + doctor.optString("status")
-                                                    + "\npreview_decay actions="
-                                                    + preview.optInt("action_count")
-                                                    + "\nOverview & Health / Context Packer / Timeline & Digest / "
-                                                    + "Policy & Secret Scan / Graph & Consolidate / Handoff & Export / "
-                                                    + "Explain / Why-Not / Staging Review Queue / Federation / "
-                                                    + "Watchlist & Alerts";
+                                            getString(
+                                                    R.string.workbench_native_summary,
+                                                    status.optString("engine"),
+                                                    status.optString("mobile_url"),
+                                                    doctor.optString("status"),
+                                                    preview.optInt("action_count"));
                                     runOnUiThread(
                                             new Runnable() {
                                                 @Override
@@ -1072,7 +1088,9 @@ public final class MainActivity extends Activity {
                                                 @Override
                                                 public void run() {
                                                     nativeWorkbenchOut.setText(
-                                                            "Native fallback failed: " + exc.getMessage());
+                                                            getString(
+                                                                    R.string.workbench_native_failed,
+                                                                    String.valueOf(exc.getMessage())));
                                                 }
                                             });
                                 }

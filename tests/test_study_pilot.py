@@ -248,6 +248,55 @@ class StudyPilotTest(unittest.TestCase):
         self.assertEqual(q_res["matched_count"], 2)
         self.assertEqual(q_res["score"], 1.0)
 
+    def test_pilot_quiz_short_ascii_alias_avoids_substring_false_positive(self) -> None:
+        self.study.glossary.upsert_term(
+            self.acc.owner,
+            self.acc.project,
+            "os-pilot",
+            "operating system",
+            ["os"],
+            now=self.t0,
+        )
+        self.study.glossary.upsert_term(
+            self.acc.owner,
+            self.acc.project,
+            "io-pilot",
+            "input/output",
+            ["io"],
+            now=self.t0,
+        )
+        cap = self.study.capture_note(
+            self.acc,
+            question="OS and I/O roles?",
+            raw_transcript="The operating system kernel waits on input/output",
+            source_key="pilot-os-io-1",
+            summary="The operating system kernel waits on input/output",
+            canonical_key="os-io-pilot-card",
+            key_concepts=["operating system", "input/output"],
+            now=self.t0,
+        )
+        enr = self.pilot.enroll_participant(self.acc, "STU-OSIO", arm=PILOT_ARMS[1], now=self.t0)
+        false_hit = self.pilot.record_closed_book_quiz(
+            self.acc,
+            enr["participant_hash"],
+            cap["memory_id"],
+            "cost of a function call",
+            study_ts=self.t0,
+            quiz_ts=self.t0 + 49 * 3600.0,
+        )
+        self.assertEqual(false_hit["matched_count"], 0)
+        self.assertEqual(false_hit["score"], 0.0)
+        valid = self.pilot.record_closed_book_quiz(
+            self.acc,
+            enr["participant_hash"],
+            cap["memory_id"],
+            "OS kernel handles io bound work",
+            study_ts=self.t0,
+            quiz_ts=self.t0 + 50 * 3600.0,
+        )
+        self.assertEqual(valid["matched_count"], 2)
+        self.assertEqual(valid["score"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

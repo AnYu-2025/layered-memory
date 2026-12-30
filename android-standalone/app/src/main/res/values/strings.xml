@@ -71,4 +71,55 @@
     <string name="nav_dev_tools">Tools</string>
     <string name="loading_engine_hint">Starting offline StudyLedger engine (no internet required)…</string>
     <string name="app_subtitle_ready">Offline on-device</string>
+    <string name="engine_starting">Starting embedded Python engine…</string>
+    <string name="engine_ready_capture">On-device MemoryService ready. Record a point to begin.</string>
+    <string name="engine_failed">Engine failed: %1$s</string>
+    <string name="engine_still_starting">Engine is still starting</string>
+    <string name="study_waiting_engine">Waiting for StudyLedger engine…</string>
+    <string name="study_waiting_server">Waiting for embedded StudyLedger server…</string>
+    <string name="study_loading">Loading StudyLedger…</string>
+    <string name="study_loading_url">Loading %1$s</string>
+    <string name="study_webview_unavailable">StudyLedger WebView unavailable; use native tabs.</string>
+    <string name="study_load_failed">StudyLedger failed to load; use native tabs.</string>
+    <string name="study_load_failed_detail">StudyLedger load failed: %1$s</string>
+    <string name="study_server_unavailable">StudyLedger server unavailable.</string>
+    <string name="study_renderer_restarted">StudyLedger renderer restarted; tap StudyLedger to reload.</string>
+    <string name="study_share_waiting">Waiting to place shared text in StudyLedger draft…</string>
+    <string name="study_share_placed">Shared text placed in StudyLedger draft.</string>
+    <string name="study_capture_failed">Failed to deliver captured text.</string>
+    <string name="study_captured_chars">Captured %1$d chars (%2$s)</string>
+    <string name="capture_shared_note">shared note</string>
+    <string name="capture_recording_share">Recording shared text on-device…</string>
+    <string name="capture_share_done">Shared capture: point_id=%1$d. Tap Send to StudyLedger Draft to keep a class-note copy.</string>
+    <string name="capture_share_failed">Share failed.</string>
+    <string name="capture_nothing_to_send">Nothing to send to StudyLedger.</string>
+    <string name="capture_voice_note">voice note</string>
+    <string name="capture_board_ocr">board ocr</string>
+    <string name="capture_native_chars">Captured %1$d chars into native form.</string>
+    <string name="action_failed">%1$s failed.</string>
+    <string name="action_unknown">unknown action</string>
+    <string name="record_required">question and answer are required</string>
+    <string name="record_done">Recorded point_id=%1$d source_key=%2$s</string>
+    <string name="consolidate_done">Consolidate status=%1$s memory_id=%2$s version=%3$d</string>
+    <string name="confirm_done">Confirm ok=%1$s memory_id=%2$s confirmed_version=%3$d</string>
+    <string name="claim_required">claim text is required</string>
+    <string name="verify_claim_done">verify_claim verdict=%1$s confidence=%2$s citations=%3$d</string>
+    <string name="search_hits">Search hits=%1$d points=%2$s</string>
+    <string name="search_hit_row">%1$s score=%2$s id=%3$s summary=%4$s</string>
+    <string name="preview_decay_done">preview_decay actions=%1$d memories=%2$d stages=%3$d plan_id=%4$s</string>
+    <string name="doctor_done">doctor status=%1$s schema_version=%2$s application_id=%3$s</string>
+    <string name="workbench_idle">Workbench idle</string>
+    <string name="workbench_loading">Loading workbench…</string>
+    <string name="workbench_loaded">Workbench loaded: %1$s</string>
+    <string name="workbench_js_error">Workbench JS error: %1$s</string>
+    <string name="workbench_failed">Workbench failed: %1$s</string>
+    <string name="workbench_webview_unavailable">WebView unavailable: %1$s</string>
+    <string name="workbench_webview_failed">WebView failed: %1$s</string>
+    <string name="workbench_renderer_crashed">WebView renderer crashed; showing native fallback</string>
+    <string name="workbench_waiting_server">Waiting for embedded server…</string>
+    <string name="workbench_unavailable">Private workbench unavailable</string>
+    <string name="workbench_native_fallback">Native workbench fallback</string>
+    <string name="workbench_load_failed">WebView load failed: %1$s</string>
+    <string name="workbench_native_failed">Native fallback failed: %1$s</string>
+    <string name="workbench_native_summary">Native 10-tab workbench fallback\nengine=%1$s\nurl=%2$s\ndoctor=%3$s\npreview_decay actions=%4$d\nOverview &amp; Health / Context Packer / Timeline &amp; Digest / Policy &amp; Secret Scan / Graph &amp; Consolidate / Handoff &amp; Export / Explain / Why-Not / Staging Review Queue / Federation / Watchlist &amp; Alerts</string>
 </resources>

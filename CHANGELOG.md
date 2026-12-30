@@ -4,6 +4,13 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Phase 10 edge-case hardening from the PR #49 review:
+  - `scripts/export_submission_bundle.py --verify --json` now reports the real `SUBMISSION-MANIFEST.json` stats (`excluded_dev_drafts`, `excluded_legacy_companion_count`, `excluded_other_count`, `baseline_hashes`) instead of hardcoded empty values. Verification also fails when a zip archive or directory contains an unlisted extra file.
+  - StudyLedger `window.__studyReceiveNativeInput` always assigns `StudyStore.pendingThumbnailDataUrl` (empty when the native payload has no thumbnail) and clears `capture-thumb-preview-slot`, so an unsubmitted OCR thumbnail cannot leak onto a later voice, share, or text capture.
+  - Glossary alias grading in `match_concept_with_glossary` and the 48h pilot scorer uses a word-boundary match for pure ASCII alphanumeric aliases of length 2..4 (`os`, `io`, `tcp`, …). `os` no longer matches `cost`, and `io` no longer matches `function`. CJK aliases keep substring matching; 1-character aliases stay exact.
+  - Android standalone OCR thumbnails honor EXIF orientation via `android.media.ExifInterface` and build off the main thread. Temporary camera photos are still deleted after OCR and thumbnail finish, and `OcrCaptureHelper.java` still has zero `Log.` calls. `studyLoadingOverlay` is hidden on StudyLedger load, renderer, and engine-startup failure paths. Remaining hardcoded English status/error strings in `activity_main.xml` and `MainActivity.java` moved into `values/strings.xml` and `values-zh-rCN/strings.xml`.
+  - Added 5 regression tests, bringing the suite to 1034. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged. `backupProvider` remains `org.bouncycastle:bcprov-jdk15to18:1.87`.
+
 - Phase 9 StudyLedger claim grounding on MCP and web UX hardening:
   - Added read-only `study_verify_claim` to the opt-in StudyLedger MCP bridge. The tool accepts exactly one of `claim` or `text`, optional integer `limit` in `[1, 20]` (default 5), rejects unknown/forbidden arguments, binds `Access` with `bind_study_access` to the process course, runs deterministic `ground_claim` / `ground_claims` with the server clock, and sanitizes the full payload so `reflection` and locked fields cannot leak through citations.
   - Hardened StudyLedger web grounding: `/api/study/ground-claim` sanitizes the response and echoes the request course; the search-page card clears stale results on course switch, ignores duplicate in-flight submits, and rejects empty or oversized claims before posting.

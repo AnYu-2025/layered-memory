@@ -130,7 +130,9 @@ def _score_concepts(
             if c_clean in lower_resp or (c_toks and c_toks.issubset(resp_toks)):
                 matched += 1
             elif groups:
-                hit, _alias = match_concept_with_glossary(concept, resp_norm, groups)
+                hit, _alias = match_concept_with_glossary(
+                    concept, resp_norm, groups, response_text=response_text
+                )
                 if hit:
                     matched += 1
         total = max(1, len([c for c in concepts if c.strip()]))

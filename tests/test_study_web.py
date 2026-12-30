@@ -1773,6 +1773,29 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIn('html.replace("/*__STUDY_UI_CSS__*/", css_text, 1)', text)
         self.assertIn('html.replace("/*__STUDY_UI_JS__*/", "\\n".join(js_parts), 1)', text)
 
+    def test_native_input_unconditionally_resets_pending_thumbnail(self) -> None:
+        source = Path(__file__).resolve().parents[1] / "src" / "layered_memory" / "study_ui.html"
+        html = source.read_text(encoding="utf-8")
+        self.assertIn("window.__studyReceiveNativeInput", html)
+        self.assertIn("StudyStore.pendingThumbnailDataUrl = thumbUrl;", html)
+        self.assertNotIn("if (thumbUrl) {\n      StudyStore.pendingThumbnailDataUrl = thumbUrl;", html)
+        assign_at = html.index("StudyStore.pendingThumbnailDataUrl = thumbUrl;")
+        empty_guard_at = html.index("if (!rawText)")
+        self.assertLess(assign_at, empty_guard_at)
+        self.assertIn('if (!thumbUrl)', html)
+        self.assertIn('getElementById("capture-thumb-preview-slot")', html)
+        self.assertIn("thumbSlot.innerHTML = \"\";", html)
+
+        app, port = self._start_server()
+        st, _, rendered = self._req(port, "GET", "/")
+        self.assertEqual(st, 200)
+        assert isinstance(rendered, str)
+        self.assertIn("StudyStore.pendingThumbnailDataUrl = thumbUrl;", rendered)
+        self.assertNotIn(
+            "if (thumbUrl) {\n      StudyStore.pendingThumbnailDataUrl = thumbUrl;",
+            rendered,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

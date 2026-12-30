@@ -174,6 +174,7 @@ def _manifest_payload(manifest: dict[str, Any], file_hashes: dict[str, str]) -> 
         "included_count": manifest["included_count"],
         "excluded_dev_drafts": manifest["excluded_dev_drafts"],
         "excluded_legacy_companion_count": manifest["excluded_legacy_companion_count"],
+        "excluded_other_count": manifest["excluded_other_count"],
         "baseline_hashes": manifest["baseline_hashes"],
         "secret_scan_clean": True,
         "files": file_hashes,
@@ -299,6 +300,31 @@ def _looks_like_bundle(output: Path) -> bool:
     return output.is_dir() and (output / MANIFEST_NAME).is_file()
 
 
+def _listed_bundle_members(files: dict[str, Any], *, prefix: str, manifest_name: str) -> set[str]:
+    listed = {manifest_name}
+    for rel in files:
+        listed.add(f"{prefix}/{rel}" if prefix else str(rel))
+    return listed
+
+
+def _extra_bundle_files(actual: set[str], listed: set[str]) -> list[str]:
+    extras = sorted(name for name in actual if name not in listed)
+    return extras
+
+
+def _manifest_stats(meta: dict[str, Any]) -> dict[str, Any]:
+    drafts = meta.get("excluded_dev_drafts")
+    hashes = meta.get("baseline_hashes")
+    return {
+        "included_count": meta.get("included_count"),
+        "excluded_dev_drafts": list(drafts) if isinstance(drafts, list) else [],
+        "excluded_legacy_companion_count": int(meta.get("excluded_legacy_companion_count") or 0),
+        "excluded_other_count": int(meta.get("excluded_other_count") or 0),
+        "baseline_hashes": dict(hashes) if isinstance(hashes, dict) else {},
+        "secret_scan_clean": bool(meta.get("secret_scan_clean")),
+    }
+
+
 def verify_exported_bundle(
     output: Path,
     *,
@@ -335,6 +361,13 @@ def verify_exported_bundle(
                 checked += 1
                 if got != expected:
                     mismatches.append(f"hash mismatch {rel}")
+            actual_files = {name for name in names if name and not name.endswith("/")}
+            extras = _extra_bundle_files(
+                actual_files,
+                _listed_bundle_members(files, prefix=prefix, manifest_name=meta_arc),
+            )
+            for extra in extras:
+                mismatches.append(f"unlisted extra file {extra}")
     elif target.is_dir():
         meta_path = target / MANIFEST_NAME
         if not meta_path.is_file():
@@ -352,6 +385,17 @@ def verify_exported_bundle(
             checked += 1
             if got != expected:
                 mismatches.append(f"hash mismatch {rel}")
+        actual_files = {
+            path.relative_to(target).as_posix()
+            for path in target.rglob("*")
+            if path.is_file()
+        }
+        extras = _extra_bundle_files(
+            actual_files,
+            _listed_bundle_members(files, prefix="", manifest_name=MANIFEST_NAME),
+        )
+        for extra in extras:
+            mismatches.append(f"unlisted extra file {extra}")
     else:
         raise ValueError(f"verify target does not exist: {target}")
 
@@ -360,7 +404,7 @@ def verify_exported_bundle(
         "checked": checked,
         "mismatches": mismatches,
         "output": str(target),
-        "included_count": meta.get("included_count"),
+        **_manifest_stats(meta),
     }
     if mismatches:
         raise RuntimeError(
@@ -428,10 +472,13 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             result = {
                 "included_count": verified.get("included_count") or verified["checked"],
-                "excluded_dev_drafts": [],
-                "excluded_legacy_companion_count": 0,
-                "excluded_other_count": 0,
-                "baseline_hashes": {"upstream_sha256": "", "service_sha256": ""},
+                "excluded_dev_drafts": list(verified.get("excluded_dev_drafts") or []),
+                "excluded_legacy_companion_count": int(
+                    verified.get("excluded_legacy_companion_count") or 0
+                ),
+                "excluded_other_count": int(verified.get("excluded_other_count") or 0),
+                "baseline_hashes": dict(verified.get("baseline_hashes") or {}),
+                "secret_scan_clean": bool(verified.get("secret_scan_clean")),
                 "output": str(output),
                 "format": "zip" if output.is_file() else "dir",
                 "verified": True,

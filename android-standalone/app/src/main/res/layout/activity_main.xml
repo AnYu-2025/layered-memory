@@ -86,7 +86,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingBottom="4dp"
-            android:text="Starting embedded Python engine…"
+            android:text="@string/engine_starting"
             android:textColor="@color/muted"
             android:textSize="12sp" />
 
@@ -163,7 +163,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingBottom="2dp"
-            android:text="Waiting for StudyLedger engine…"
+            android:text="@string/study_waiting_engine"
             android:textColor="@color/muted"
             android:textSize="12sp" />
     </LinearLayout>
@@ -458,7 +458,7 @@
             android:id="@+id/workbench_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Workbench idle"
+            android:text="@string/workbench_idle"
             android:textColor="@color/muted"
             android:textSize="12sp" />
 

@@ -71,4 +71,55 @@
     <string name="nav_dev_tools">工具</string>
     <string name="loading_engine_hint">正在启动端侧离线学习内核（无需联网）…</string>
     <string name="app_subtitle_ready">端侧离线就绪</string>
+    <string name="engine_starting">正在启动内置 Python 引擎…</string>
+    <string name="engine_ready_capture">端侧 MemoryService 已就绪，可开始记录观察点。</string>
+    <string name="engine_failed">引擎启动失败：%1$s</string>
+    <string name="engine_still_starting">引擎仍在启动</string>
+    <string name="study_waiting_engine">正在等待学迹引擎…</string>
+    <string name="study_waiting_server">正在等待内置学习服务…</string>
+    <string name="study_loading">正在加载学迹…</string>
+    <string name="study_loading_url">正在加载 %1$s</string>
+    <string name="study_webview_unavailable">学迹 WebView 不可用，请改用底层标签页。</string>
+    <string name="study_load_failed">学迹页面加载失败，请改用底层标签页。</string>
+    <string name="study_load_failed_detail">学迹加载失败：%1$s</string>
+    <string name="study_server_unavailable">学迹服务不可用。</string>
+    <string name="study_renderer_restarted">学迹渲染进程已重启，请再点一次学迹以重新加载。</string>
+    <string name="study_share_waiting">正在将分享文本写入学习草稿…</string>
+    <string name="study_share_placed">分享文本已写入学习草稿。</string>
+    <string name="study_capture_failed">未能把采集文本送入学迹。</string>
+    <string name="study_captured_chars">已采集 %1$d 字（%2$s）</string>
+    <string name="capture_shared_note">分享笔记</string>
+    <string name="capture_recording_share">正在端侧记录分享文本…</string>
+    <string name="capture_share_done">已记录分享观察点 point_id=%1$d。可点「送入学习草稿」保留课堂笔记副本。</string>
+    <string name="capture_share_failed">分享记录失败。</string>
+    <string name="capture_nothing_to_send">没有可送入学迹的文本。</string>
+    <string name="capture_voice_note">语音笔记</string>
+    <string name="capture_board_ocr">板书 OCR</string>
+    <string name="capture_native_chars">已采集 %1$d 字并填入底层表单。</string>
+    <string name="action_failed">%1$s 失败。</string>
+    <string name="action_unknown">未知操作</string>
+    <string name="record_required">问题和答案都不能为空</string>
+    <string name="record_done">已记录 point_id=%1$d source_key=%2$s</string>
+    <string name="consolidate_done">整理结果 status=%1$s memory_id=%2$s version=%3$d</string>
+    <string name="confirm_done">确认结果 ok=%1$s memory_id=%2$s confirmed_version=%3$d</string>
+    <string name="claim_required">请输入待核验声明</string>
+    <string name="verify_claim_done">声明核验 verdict=%1$s confidence=%2$s citations=%3$d</string>
+    <string name="search_hits">检索命中=%1$d points=%2$s</string>
+    <string name="search_hit_row">%1$s score=%2$s id=%3$s summary=%4$s</string>
+    <string name="preview_decay_done">衰减预演 actions=%1$d memories=%2$d stages=%3$d plan_id=%4$s</string>
+    <string name="doctor_done">诊断 status=%1$s schema_version=%2$s application_id=%3$s</string>
+    <string name="workbench_idle">工作台空闲</string>
+    <string name="workbench_loading">正在加载工作台…</string>
+    <string name="workbench_loaded">工作台已加载：%1$s</string>
+    <string name="workbench_js_error">工作台脚本错误：%1$s</string>
+    <string name="workbench_failed">工作台失败：%1$s</string>
+    <string name="workbench_webview_unavailable">WebView 不可用：%1$s</string>
+    <string name="workbench_webview_failed">WebView 失败：%1$s</string>
+    <string name="workbench_renderer_crashed">WebView 渲染进程崩溃，已切换到底层回退页</string>
+    <string name="workbench_waiting_server">正在等待内置服务…</string>
+    <string name="workbench_unavailable">私有工作台不可用</string>
+    <string name="workbench_native_fallback">底层工作台回退页</string>
+    <string name="workbench_load_failed">WebView 加载失败：%1$s</string>
+    <string name="workbench_native_failed">底层回退失败：%1$s</string>
+    <string name="workbench_native_summary">底层 10 标签工作台回退页\nengine=%1$s\nurl=%2$s\ndoctor=%3$s\npreview_decay actions=%4$d\n总览与健康 / 上下文打包 / 时间线与摘要 / 策略与密钥扫描 / 图谱与整理 / 交接与导出 / 解释 / 为何未命中 / 暂存审阅队列 / 联邦 / 监视与告警</string>
 </resources>
