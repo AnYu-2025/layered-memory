@@ -4,6 +4,11 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Phase 11 live submission-bundle gate and sync-to-MCP claim verification:
+  - `scripts/verify_all.py` now runs `check_submission_bundle(ROOT)` on every invocation. The gate exports `scripts/export_submission_bundle.py --format zip --output <tmp>/submission.zip --verify --json` into a `TemporaryDirectory`, then requires return code 0, `verified is True`, `secret_scan_clean is True`, `checked == included_count` with `included_count > 0`, `baseline_hashes` matching `load_baseline_hashes(root)`, `archive_bytes > 0`, and a 64-hex `archive_sha256`. Subprocess pipes are fully captured and released before the temporary directory is removed so Windows cleanup stays handle-safe.
+  - Added an end-to-end test covering StudyLedger capture with a private `reflection`, offline sync-bundle export, preview/apply on a second device, and course-bound MCP `study_verify_claim`. The bound course returns `supported` with an L1 citation and provenance summary; a different bound course returns `ungrounded`; the private reflection text never appears in the MCP payload.
+  - Added 4 regression tests, bringing the suite to 1038. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged. `backupProvider` remains `org.bouncycastle:bcprov-jdk15to18:1.87`.
+
 - Phase 10 edge-case hardening from the PR #49 review:
   - `scripts/export_submission_bundle.py --verify --json` now reports the real `SUBMISSION-MANIFEST.json` stats (`excluded_dev_drafts`, `excluded_legacy_companion_count`, `excluded_other_count`, `baseline_hashes`) instead of hardcoded empty values. Verification also fails when a zip archive or directory contains an unlisted extra file.
   - StudyLedger `window.__studyReceiveNativeInput` always assigns `StudyStore.pendingThumbnailDataUrl` (empty when the native payload has no thumbnail) and clears `capture-thumb-preview-slot`, so an unsubmitted OCR thumbnail cannot leak onto a later voice, share, or text capture.

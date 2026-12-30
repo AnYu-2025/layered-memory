@@ -16,5 +16,6 @@
 | `eval_retrieval.py` | Deterministic CJK + English retrieval-quality benchmark (`--json`, `--k`, `--assert-thresholds`) |
 | `bench_core_ops.py` | Isolated TemporaryDirectory core-ops latency benchmark (`--counts 100,500`, `--json`, `--markdown`); live p50/p95 only |
 | `export_submission_bundle.py` | Judge-ready zip/dir export with baseline pins, secret scan, `--force` directory overwrite, and `--verify` manifest re-hash |
+| `verify_all.py` | Cross-platform gate: SHA pins, SPDX, version/doc counts, secrets, tests, types, examples, live submission-bundle export+verify, optional packaging |
 
 GitHub Actions: `../.github/workflows/ci.yml` calls `ci.sh` on 3.10–3.13; on 3.12 also runs types, shellcheck, examples, packaging. No morning snapshot path.

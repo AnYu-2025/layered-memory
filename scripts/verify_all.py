@@ -22,6 +22,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +60,7 @@ def load_baseline_hashes(root: Path = ROOT) -> tuple[str, str]:
 
 
 def check_baseline_hashes(root: Path = ROOT, *, verify_service_sha: bool = True) -> None:
-    print("== [1/9] upstream & service SHA-256 baseline pins ==")
+    print("== [1/10] upstream & service SHA-256 baseline pins ==")
     expected_up, expected_svc = load_baseline_hashes(root)
     upstream_file = root / "upstream" / "layered_memory.py"
     service_file = root / "src" / "layered_memory" / "service.py"
@@ -82,7 +83,7 @@ def check_baseline_hashes(root: Path = ROOT, *, verify_service_sha: bool = True)
 
 
 def check_spdx_headers(root: Path = ROOT) -> None:
-    print("== [2/9] SPDX MIT license headers ==")
+    print("== [2/10] SPDX MIT license headers ==")
     required = [
         root / "src" / "layered_memory" / "__init__.py",
         root / "src" / "layered_memory" / "__main__.py",
@@ -159,7 +160,7 @@ def check_spdx_headers(root: Path = ROOT) -> None:
 
 
 def check_version_sync(root: Path = ROOT) -> str:
-    print("== [3/9] package version synchronization ==")
+    print("== [3/10] package version synchronization ==")
     pyproject_text = (root / "pyproject.toml").read_text(encoding="utf-8")
     m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.M)
     if not m:
@@ -187,7 +188,7 @@ def check_version_sync(root: Path = ROOT) -> str:
 
 
 def check_doc_counts(root: Path = ROOT) -> int:
-    print("== [4/9] live test count vs documentation sync ==")
+    print("== [4/10] live test count vs documentation sync ==")
     src_dir = str(root / "src")
     if src_dir not in sys.path:
         sys.path.insert(0, src_dir)
@@ -214,7 +215,7 @@ def check_doc_counts(root: Path = ROOT) -> int:
 
 
 def check_secret_hygiene(root: Path = ROOT) -> None:
-    print("== [5/9] repository secret & db hygiene ==")
+    print("== [5/10] repository secret & db hygiene ==")
     skip_dirs = {
         ".git", ".venv", "venv", "env", "build", "dist", "dist-local",
         "__pycache__", ".mypy_cache", ".pytest_cache", "html",
@@ -248,7 +249,7 @@ def check_secret_hygiene(root: Path = ROOT) -> None:
 
 
 def check_py_compile(root: Path = ROOT) -> None:
-    print("== [6/9] bytecode compilation (py_compile) ==")
+    print("== [6/10] bytecode compilation (py_compile) ==")
     targets: list[Path] = []
     for sub in ("src/layered_memory", "tests", "examples", "scripts"):
         folder = root / sub
@@ -295,7 +296,7 @@ def _resolve_test_jobs(explicit: int = 0) -> int:
 
 
 def check_unit_tests(root: Path = ROOT, *, jobs: int = 0) -> None:
-    print("== [7/9] unit test suite ==")
+    print("== [7/10] unit test suite ==")
     env = os.environ.copy()
     src_dir = str(root / "src")
     existing = env.get("PYTHONPATH", "")
@@ -330,7 +331,7 @@ def check_unit_tests(root: Path = ROOT, *, jobs: int = 0) -> None:
 
 
 def check_types(root: Path = ROOT, *, require: bool = False) -> None:
-    print("== [8/9] static typing (mypy) ==")
+    print("== [8/10] static typing (mypy) ==")
     if importlib.util.find_spec("mypy") is None:
         if require:
             raise RuntimeError("mypy is not installed in the active interpreter")
@@ -352,7 +353,7 @@ def check_types(root: Path = ROOT, *, require: bool = False) -> None:
 
 
 def check_examples(root: Path = ROOT) -> None:
-    print("== [9/9] cross-platform Python & CLI walkthroughs ==")
+    print("== [9/10] cross-platform Python & CLI walkthroughs ==")
     env = os.environ.copy()
     src_dir = str(root / "src")
     existing = env.get("PYTHONPATH", "")
@@ -784,6 +785,95 @@ def check_packaging(
         shutil.rmtree(venv_dir, ignore_errors=True)
 
 
+def check_submission_bundle(root: Path = ROOT) -> dict[str, Any]:
+    """Export a live zip bundle, verify the manifest, and assert a clean secret scan."""
+    print("== [10/10] live submission-bundle export + verify ==")
+    exporter = root / "scripts" / "export_submission_bundle.py"
+    if not exporter.is_file():
+        raise RuntimeError(f"Missing submission exporter: {exporter}")
+
+    payload: dict[str, Any]
+    with tempfile.TemporaryDirectory(prefix="lm-verify-sub-") as tmp:
+        out_zip = Path(tmp) / "submission.zip"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(exporter),
+                "--root",
+                str(root),
+                "--format",
+                "zip",
+                "--output",
+                str(out_zip),
+                "--verify",
+                "--json",
+            ],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        stdout = proc.stdout
+        stderr = proc.stderr
+        returncode = proc.returncode
+        # Drop the CompletedProcess so Windows can delete the TemporaryDirectory.
+        del proc
+        if returncode != 0:
+            sys.stderr.write(stdout + "\n" + stderr + "\n")
+            raise RuntimeError(f"export_submission_bundle.py exited with code {returncode}")
+        try:
+            loaded = json.loads(stdout)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"submission bundle JSON parse failed: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise RuntimeError("submission bundle JSON root must be an object")
+        payload = loaded
+
+        if payload.get("verified") is not True:
+            raise RuntimeError(f"submission bundle verified is not True: {payload.get('verified')!r}")
+        if payload.get("secret_scan_clean") is not True:
+            raise RuntimeError(
+                f"submission bundle secret_scan_clean is not True: {payload.get('secret_scan_clean')!r}"
+            )
+
+        included_count = payload.get("included_count")
+        checked = payload.get("checked")
+        if not isinstance(included_count, int) or isinstance(included_count, bool) or included_count <= 0:
+            raise RuntimeError(f"submission bundle included_count must be > 0 (got {included_count!r})")
+        if checked != included_count:
+            raise RuntimeError(
+                f"submission bundle checked ({checked!r}) != included_count ({included_count})"
+            )
+
+        expected_up, expected_svc = load_baseline_hashes(root)
+        hashes = payload.get("baseline_hashes")
+        if not isinstance(hashes, dict):
+            raise RuntimeError("submission bundle JSON missing baseline_hashes object")
+        if (
+            hashes.get("upstream_sha256") != expected_up
+            or hashes.get("service_sha256") != expected_svc
+        ):
+            raise RuntimeError("submission bundle baseline_hashes do not match load_baseline_hashes")
+
+        archive_bytes = payload.get("archive_bytes")
+        if not isinstance(archive_bytes, int) or isinstance(archive_bytes, bool) or archive_bytes <= 0:
+            raise RuntimeError(f"submission bundle archive_bytes must be > 0 (got {archive_bytes!r})")
+        archive_sha256 = payload.get("archive_sha256")
+        if not isinstance(archive_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", archive_sha256) is None:
+            raise RuntimeError(
+                f"submission bundle archive_sha256 must be a 64-hex string (got {archive_sha256!r})"
+            )
+        if not out_zip.is_file():
+            raise RuntimeError(f"submission zip was not written: {out_zip}")
+
+    print(
+        f"  included={included_count} checked={checked} "
+        f"archive_bytes={archive_bytes} sha256={archive_sha256[:16]}... OK"
+    )
+    return payload
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Cross-platform verification gate for layered-memory.")
     parser.add_argument("--no-service-sha", action="store_true", help="Allow unpinned service.py SHA (still checks upstream).")
@@ -801,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
     check_unit_tests(ROOT, jobs=args.jobs)
     check_types(ROOT, require=args.require_types)
     check_examples(ROOT)
+    check_submission_bundle(ROOT)
     if args.packaging:
         check_packaging(ROOT)
     print("VERIFY ALL OK")

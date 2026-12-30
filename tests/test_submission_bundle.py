@@ -11,16 +11,27 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "export_submission_bundle.py"
+VERIFY_SCRIPT = ROOT / "scripts" / "verify_all.py"
 
 
 def _load_exporter():
     spec = importlib.util.spec_from_file_location("export_submission_bundle", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_verify_all():
+    spec = importlib.util.spec_from_file_location("verify_all", VERIFY_SCRIPT)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -330,6 +341,61 @@ class SubmissionBundleTests(unittest.TestCase):
             self.assertIn("UNLISTED-EXTRA.txt", str(zip_ctx.exception))
             zip_code = exporter.main(["--root", str(ROOT), "--output", str(out_zip), "--verify"])
             self.assertEqual(zip_code, 1)
+
+
+class VerifyAllSubmissionBundleGateTests(unittest.TestCase):
+    def test_check_submission_bundle_verifies_live_repository_archive(self) -> None:
+        verify_all = _load_verify_all()
+        payload = verify_all.check_submission_bundle(ROOT)
+        self.assertTrue(payload["verified"])
+        self.assertTrue(payload["secret_scan_clean"])
+        self.assertGreater(payload["included_count"], 0)
+        self.assertEqual(payload["checked"], payload["included_count"])
+        expected_up, expected_svc = verify_all.load_baseline_hashes(ROOT)
+        self.assertEqual(payload["baseline_hashes"]["upstream_sha256"], expected_up)
+        self.assertEqual(payload["baseline_hashes"]["service_sha256"], expected_svc)
+        self.assertGreater(payload["archive_bytes"], 0)
+        self.assertRegex(payload["archive_sha256"], r"^[0-9a-f]{64}$")
+
+    def test_check_submission_bundle_propagates_exporter_nonzero_exit(self) -> None:
+        verify_all = _load_verify_all()
+        failed = subprocess.CompletedProcess(
+            args=[sys.executable, str(SCRIPT)],
+            returncode=1,
+            stdout="",
+            stderr="EXPORT REFUSED: simulated exporter failure\n",
+        )
+        with unittest.mock.patch.object(verify_all.subprocess, "run", return_value=failed):
+            with self.assertRaises(RuntimeError) as ctx:
+                verify_all.check_submission_bundle(ROOT)
+        self.assertIn("exited with code 1", str(ctx.exception))
+
+    def test_check_submission_bundle_rejects_verified_false(self) -> None:
+        verify_all = _load_verify_all()
+        expected_up, expected_svc = verify_all.load_baseline_hashes(ROOT)
+        payload = {
+            "verified": False,
+            "secret_scan_clean": True,
+            "checked": 3,
+            "included_count": 3,
+            "baseline_hashes": {
+                "upstream_sha256": expected_up,
+                "service_sha256": expected_svc,
+                "verified": True,
+            },
+            "archive_bytes": 128,
+            "archive_sha256": "a" * 64,
+        }
+        reported = subprocess.CompletedProcess(
+            args=[sys.executable, str(SCRIPT)],
+            returncode=0,
+            stdout=json.dumps(payload),
+            stderr="",
+        )
+        with unittest.mock.patch.object(verify_all.subprocess, "run", return_value=reported):
+            with self.assertRaises(RuntimeError) as ctx:
+                verify_all.check_submission_bundle(ROOT)
+        self.assertIn("verified is not True", str(ctx.exception))
 
 
 if __name__ == "__main__":

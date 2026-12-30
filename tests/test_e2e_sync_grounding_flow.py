@@ -14,6 +14,7 @@ from pathlib import Path
 from layered_memory import Access, Draft, MemoryService
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.grounding import ground_claim, memory_provenance
+from layered_memory.mcp_study import StudyMcpBridge
 from layered_memory.study_guardrail import StudyLedgerService
 from layered_memory.sync_bundle import (
     apply_sync_import,
@@ -209,6 +210,94 @@ class E2ESyncGroundingFlowTests(unittest.TestCase):
         self.assertTrue(grounded["citations"])
         self.assertEqual(_schema(device_b), (0x4D454D33, 4))
         self.assertEqual(_memory_count(device_b), 1)
+
+    def test_sync_import_then_mcp_study_verify_claim_redacts_reflection(self) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="lm-e2e-sync-mcp-")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        access = _access()
+        now = time.time()
+        summary = "Demand paging loads a virtual memory page only after a page fault."
+        reflection = "E2E_PRIVATE_REFLECTION_DO_NOT_LEAK_4b91"
+
+        device_a_db = root / "device-a.db"
+        svc_a = MemoryService(device_a_db)
+        study_a = StudyLedgerService(svc_a)
+        captured = study_a.capture_note(
+            access,
+            question="What is demand paging?",
+            raw_transcript="Demand paging loads a page only when a process faults on it.",
+            source_key="e2e-mcp-demand-paging",
+            summary=summary,
+            canonical_key="demand-paging",
+            key_concepts=("demand paging", "page fault"),
+            reflection=reflection,
+            now=now,
+        )
+        memory_id = str(captured["memory_id"])
+        self.assertTrue(memory_id)
+        opened = study_a.reveal_reflection_ticket(
+            access, memory_id, int(captured["version"]), now=now
+        )
+        self.assertTrue(opened["issued"])
+        self.assertEqual(opened["values"]["reflection"], reflection)
+
+        bundle = export_sync_bundle(svc_a, access)
+        bundle_json = dump_sync_bundle(bundle)
+        verified = verify_sync_bundle(bundle_json)
+        self.assertTrue(verified["valid"], verified["errors"])
+        self.assertEqual(verified["item_count"], 1)
+        self.assertNotIn(reflection, bundle_json)
+        self.assertNotIn('"reflection"', bundle_json)
+
+        device_b_db = root / "device-b.db"
+        svc_b = MemoryService(device_b_db)
+        preview = preview_sync_import(svc_b, access, bundle_json)
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(preview["new"], 1)
+        self.assertEqual(_memory_count(device_b_db), 0)
+
+        applied = apply_sync_import(svc_b, access, bundle_json, conflict_policy="skip")
+        self.assertEqual(applied["created"], 1)
+        created_id = str(applied["created_ids"][0])
+        self.assertEqual(_memory_count(device_b_db), 1)
+        self.assertEqual(_schema(device_b_db), (0x4D454D33, 4))
+
+        # apply_sync_import stamps wall-clock time, which is after the capture clock.
+        verify_now = time.time()
+        imported = svc_b.get_memory(access, created_id, now=verify_now)
+        self.assertIsNotNone(imported)
+        assert imported is not None
+        svc_b.confirm_memory(
+            access, created_id, imported.version, include_summary=True, now=verify_now
+        )
+
+        bound = StudyMcpBridge(svc_b, access, now=verify_now, course="CS-OS")
+        supported = bound.tool_verify_claim({"claim": summary})
+        blob = json.dumps(supported, ensure_ascii=False)
+        self.assertEqual(supported["verdict"], "supported")
+        self.assertEqual(supported["course_id"], "CS-OS")
+        self.assertTrue(supported["read_only"])
+        self.assertTrue(supported["citations"])
+        citation_ids = {item["memory_id"] for item in supported["citations"]}
+        self.assertIn(created_id, citation_ids)
+        cited = next(item for item in supported["citations"] if item["memory_id"] == created_id)
+        self.assertEqual(cited["summary"], summary)
+        provenance = memory_provenance(svc_b, created_id, access, now=verify_now)
+        self.assertTrue(provenance["found"])
+        self.assertEqual(provenance["summary"], summary)
+        self.assertNotIn(reflection, blob)
+        self.assertNotIn('"reflection"', blob)
+        self.assertNotIn(reflection, json.dumps(provenance, ensure_ascii=False))
+
+        isolated = StudyMcpBridge(svc_b, access, now=verify_now, course="CS-NET")
+        unverified = isolated.tool_verify_claim({"claim": summary})
+        isolated_blob = json.dumps(unverified, ensure_ascii=False)
+        self.assertEqual(unverified["verdict"], "ungrounded")
+        self.assertEqual(unverified["course_id"], "CS-NET")
+        self.assertEqual(unverified["citations"], [])
+        self.assertNotIn(created_id, isolated_blob)
+        self.assertNotIn(reflection, isolated_blob)
 
 
 if __name__ == "__main__":
