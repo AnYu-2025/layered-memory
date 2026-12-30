@@ -66,7 +66,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警、声明溯源/主张接地与零依赖离线同步包等表征测试。全量 **1023** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警、声明溯源/主张接地与零依赖离线同步包等表征测试。全量 **1029** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -286,7 +286,7 @@ layered-memory --db memory.db --owner u --session s --project p provenance --id 
 
 StudyLedger 工作台提供 token 保护的 `POST /api/study/sync/export`、`POST /api/study/sync/preview` 与 `POST /api/study/sync/apply`（同样走 CSRF + Origin / `Sec-Fetch-Site` 守卫）。导出与预览只读；预览返回 `{counts: {new, identical, conflict}, items}`；导入校验 SHA-256 与 `conflict_policy`（`skip` / `keep_local` / `record_as_point`），永不覆盖已确认/永久的本地记忆。账本页提供「手机↔电脑离线同步包（Sync Bundle）」面板：一键导出 `.json`、只读预览差异、选择冲突策略后幂等导入。导出接口额外返回 `bundle_json`（Python `dump_sync_bundle` 原文）；面板下载与导入都走这段原文，预览/导入把 JSON 字符串交给后端解析，避免浏览器 `JSON.parse`/`JSON.stringify` 改写整数浮点时间戳。对象形态的旧调用方仍可用。导入内容、课程或新文件变化时会作废当前预览；切换课程会清空同步状态；选文件前先检查体积上限；请求进行中禁止重复提交。若 pretty-print 后超过 1 MiB，导出回退为紧凑 JSON，保证仍可再导入。
 
-StudyLedger 工作台提供同样只读的 `POST /api/study/ground-claim`（`X-LM-Operator-Token` + CSRF + Origin / `Sec-Fetch-Site` 守卫），以及检索页上的「声明核验（Grounding）」卡片。桌面与 Android 独立 APK 均可粘贴笔记或勘误声明，查看 `supported` / `weakly_supported` / `contradicted` / `ungrounded` 与 L1 证据摘录。核心操作延迟可用 `PYTHONPATH=src python3 scripts/bench_core_ops.py --counts 100,500 --json` 在隔离临时库上实测。
+StudyLedger 工作台提供同样只读的 `POST /api/study/ground-claim`（`X-LM-Operator-Token` + CSRF + Origin / `Sec-Fetch-Site` 守卫），以及检索页上的「声明核验（Grounding）」卡片。换课会清空旧核验结果；空声明或超过 2000 字的输入会在提交前被拒绝；请求进行中不能重复提交。响应经 StudyLedger 脱敏，不返回 `reflection`。桌面与 Android 独立 APK 均可粘贴笔记或勘误声明，查看 `supported` / `weakly_supported` / `contradicted` / `ungrounded` 与 L1 证据摘录。可选 MCP 桥在 `--enable-study` 下提供只读 `study_verify_claim`（`claim` 或 `text`，`limit` 1..20），课程作用域由启动参数绑定。核心操作延迟可用 `PYTHONPATH=src python3 scripts/bench_core_ops.py --counts 100,500 --json` 在隔离临时库上实测。
 
 ### Android 伴侣与 APK
 

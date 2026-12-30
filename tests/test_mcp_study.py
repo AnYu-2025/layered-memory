@@ -13,7 +13,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from layered_memory import DAY, Access, MemoryService
+from layered_memory import DAY, Access, Draft, MemoryService
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.mcp_stdio import (
     CLIENT_CONFIG_CHOICES,
@@ -45,6 +45,7 @@ STUDY_TOOLS = (
     "study_export_markdown",
     "study_glossary",
     "study_courses",
+    "study_verify_claim",
 )
 STUDY_RESOURCES = ("study://courses", "study://due", "study://glossary")
 
@@ -216,6 +217,35 @@ class McpStudyUnitTests(unittest.TestCase):
             now=NOW,
         )
         return str(captured["memory_id"])
+
+    def _make_confirmed(
+        self,
+        access: Access,
+        key: str,
+        summary: str,
+        *,
+        now: float = NOW,
+    ) -> str:
+        point = self.svc.record_point(access, key, summary, source_key=key, now=now)
+        admission = self.svc.consolidate(
+            access,
+            point,
+            Draft(summary, key, scope="project"),
+            admission_score=1,
+            now=now,
+        )
+        self.assertEqual(admission.status, "created", admission)
+        assert admission.memory_id is not None
+        hit = self.svc.get_memory(access, admission.memory_id, now=now)
+        assert hit is not None
+        self.svc.confirm_memory(
+            access,
+            admission.memory_id,
+            hit.version,
+            include_summary=True,
+            now=now,
+        )
+        return admission.memory_id
 
     def test_sanitize_strips_reflection_and_locked_values(self) -> None:
         dirty = {
@@ -429,6 +459,7 @@ class McpStudyUnitTests(unittest.TestCase):
             ("study_export_markdown", {}),
             ("study_glossary", {}),
             ("study_courses", {}),
+            ("study_verify_claim", {"claim": "操作系统缺页中断后按页表调页"}),
             (
                 "study_review",
                 {
@@ -626,6 +657,201 @@ class McpStudyUnitTests(unittest.TestCase):
         self.assertTrue(config.enable_study)
         self.assertEqual(config.course, "CS-OS")
         self.assertEqual(config.access.project, "CS-OS")
+
+    def test_study_verify_claim_verdicts_for_claim_and_text(self) -> None:
+        course_access = Access("u", "s", "CS-OS", frozenset(ALL_PERMS))
+        self._make_confirmed(course_access, "meal", "lunch special is pork rice")
+        self._make_confirmed(course_access, "flag", "feature flag is enabled")
+        self._make_confirmed(course_access, "feat", "该功能已经启用")
+
+        supported = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"claim": "lunch special is pork rice", "limit": 5},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        self.assertEqual(supported["verdict"], "supported")
+        self.assertEqual(supported["course_id"], "CS-OS")
+        self.assertTrue(supported["read_only"])
+        self.assertTrue(supported["citations"])
+
+        contradicted = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"claim": "feature flag is disabled"},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        self.assertEqual(contradicted["verdict"], "contradicted")
+
+        unverified = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"claim": "quantum bananas orbit pluto"},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        self.assertEqual(unverified["verdict"], "ungrounded")
+        self.assertEqual(unverified["citations"], [])
+
+        english_text = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"text": "lunch special is pork rice. quantum bananas orbit pluto."},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        self.assertEqual(english_text["summary"]["total"], 2)
+        self.assertEqual(english_text["claims"][0]["verdict"], "supported")
+        self.assertEqual(english_text["claims"][1]["verdict"], "ungrounded")
+
+        cjk_text = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"text": "该功能已经启用。该功能已经禁止。"},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        self.assertEqual(cjk_text["summary"]["total"], 2)
+        self.assertEqual(cjk_text["claims"][0]["verdict"], "supported")
+        self.assertEqual(cjk_text["claims"][1]["verdict"], "contradicted")
+
+        read_only = self._call(
+            "study_verify_claim",
+            {"claim": "lunch special is pork rice"},
+            enable_study=True,
+            course="CS-OS",
+            now=NOW,
+            read_only=True,
+        )
+        self.assertFalse(read_only["result"]["isError"], read_only)
+        self.assertEqual(_tool_payload(read_only)["verdict"], "supported")
+
+    def test_study_verify_claim_course_isolation(self) -> None:
+        os_access = Access("u", "s", "CS-OS", frozenset(ALL_PERMS))
+        net_access = Access("u", "s", "CS-NET", frozenset(ALL_PERMS))
+        os_id = self._make_confirmed(os_access, "os-meal", "lunch special is pork rice")
+        net_id = self._make_confirmed(
+            net_access,
+            "net-mask",
+            "subnet mask isolates the CS-NET lab network",
+        )
+
+        isolated = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"claim": "subnet mask isolates the CS-NET lab network"},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        blob = json.dumps(isolated, ensure_ascii=False)
+        self.assertEqual(isolated["verdict"], "ungrounded")
+        self.assertEqual(isolated["citations"], [])
+        self.assertNotIn(net_id, blob)
+
+        visible = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"claim": "lunch special is pork rice"},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        self.assertEqual(visible["verdict"], "supported")
+        self.assertEqual(visible["citations"][0]["memory_id"], os_id)
+
+        other_course = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"claim": "subnet mask isolates the CS-NET lab network"},
+                enable_study=True,
+                course="CS-NET",
+                project="CS-NET",
+                now=NOW,
+            )
+        )
+        self.assertEqual(other_course["verdict"], "supported")
+        self.assertEqual(other_course["citations"][0]["memory_id"], net_id)
+
+    def test_study_verify_claim_redacts_reflection(self) -> None:
+        memory_id = self._seed_secret_card()
+        hit = self.svc.get_memory(self.acc, memory_id, now=NOW)
+        assert hit is not None
+        self.svc.confirm_memory(
+            self.acc,
+            memory_id,
+            hit.version,
+            include_summary=True,
+            now=NOW,
+        )
+        payload = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"claim": "操作系统缺页中断后按页表调页"},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        blob = json.dumps(payload, ensure_ascii=False)
+        self.assertEqual(payload["verdict"], "supported")
+        self.assertNotIn(SECRET, blob)
+        self.assertNotIn('"reflection"', blob)
+        self.assertFalse(_contains_secret(payload))
+
+        text_payload = _tool_payload(
+            self._call(
+                "study_verify_claim",
+                {"text": "操作系统缺页中断后按页表调页。"},
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+        )
+        self.assertFalse(_contains_secret(text_payload))
+        self.assertNotIn(SECRET, json.dumps(text_payload, ensure_ascii=False))
+
+    def test_study_verify_claim_validation_errors(self) -> None:
+        cases = (
+            {},
+            {"claim": "lunch special is pork rice", "text": "lunch special is pork rice"},
+            {"claim": "lunch special is pork rice", "unknown_flag": True},
+            {"claim": "lunch special is pork rice", "reflection": SECRET},
+            {"claim": "lunch special is pork rice", "owner": "intruder"},
+            {"claim": "lunch special is pork rice", "course": "CS-NET"},
+            {"claim": "lunch special is pork rice", "limit": 0},
+            {"claim": "lunch special is pork rice", "limit": 21},
+            {"claim": "lunch special is pork rice", "limit": True},
+            {"claim": "lunch special is pork rice", "limit": 1.5},
+            {"claim": "   "},
+            {"text": ""},
+        )
+        for arguments in cases:
+            response = self._call(
+                "study_verify_claim",
+                arguments,
+                enable_study=True,
+                course="CS-OS",
+                now=NOW,
+            )
+            self.assertTrue(response["result"]["isError"], arguments)
+            payload = _tool_payload(response)
+            self.assertIn(payload["type"], {"ValueError", "PermissionError"}, arguments)
+            self.assertNotIn(SECRET, json.dumps(response, ensure_ascii=False))
 
 
 class McpClientConfigTests(unittest.TestCase):

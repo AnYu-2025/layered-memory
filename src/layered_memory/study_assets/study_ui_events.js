@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
   function bindViewEvents() {
     const s = StudyStore.state;
     bindDecayPreview(s);
@@ -364,14 +365,19 @@
     }
     if (fGround) fGround.onsubmit = async (ev) => {
       ev.preventDefault();
+      if (StudyStore.groundingBusy) return;
       try {
         const fd = new FormData(fGround);
-        const claim = String(fd.get("claim") || "");
+        const claim = normalizeGroundingClaim(fd.get("claim"));
         StudyStore.groundingClaimDraft = claim;
+        const courseAtStart = StudyStore.course;
+        setGroundingBusy(true);
         const r = await StudyApi.post("/api/study/ground-claim", { claim: claim, limit: 5 });
+        if (StudyStore.course !== courseAtStart) return;
         StudyStore.lastGroundingResult = r.result;
         render();
       } catch (e) { showToast(e.message, "error"); }
+      finally { setGroundingBusy(false); }
     };
 
     const fTerm = document.getElementById("form-term");

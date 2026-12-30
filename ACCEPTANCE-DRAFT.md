@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**1023 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 13 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 38 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试；+10 Phase 8 提交包导出加固 / StudyLedger 资源单次替换 / 离线同步接地端到端测试；+5 P1 术语回忆评分 / 可选本地缩略图 / Android 中文精简。包版本 **0.4.2**）。
+当前计数：**1029 tests, 0 failures, 0 errors**（含 35 项可选 MCP stdio 回归与 17 项 StudyLedger MCP / 客户端配置回归；本轮主线新增 49 项，分布见下表。晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+18 本地 Web 验收控制台安全/IPv6 与时钟校验回归测试；+23 StudyLedger 术语缓存/混合检索/批量快照/幂等采集/全量包剥离与自动入表/遗忘同步/个性化设置持久化校验/部分失败日志/阈值校验与教学护栏测试；+24 StudyLedger 前端服务/PWA/移动端框架升级/个性化设置标签页/严格字符串校验/重启幂等演示课与端到端测试；+17 增量课程接力/SHA-256 校验/游标/目标端自动入表与回退要点/批量字段/Markdown 导出测试；+8 可控对照评测与 WAL/初始化/UTF-8 基准测试；+6 无状态多模态草稿抽取/脱敏与苏格拉底提示测试；+6 实验三脱敏试点与 48h 闭卷小测测试；+10 Phase 8 提交包导出加固 / StudyLedger 资源单次替换 / 离线同步接地端到端测试；+5 P1 术语回忆评分 / 可选本地缩略图 / Android 中文精简；+6 Phase 9 `study_verify_claim` 与声明核验换课/防重复提交/课程隔离/反思脱敏测试。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -66,7 +66,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 5 | `tests/test_verify_all.py`（跨平台校验脚本、并行测试运行器、目录防护、仓库门禁与 CI 失败定位） |
 | 20 | `tests/test_web_console.py`（可选本地 React Web 验收控制台：DNS rebinding `Host` 拦截、`Origin`/重复 `Sec-Fetch-Site`、`GET /api/state` 鉴权/拒 `NaN`/`Inf` 与只读无副作用、`POST /api/clock` 拒 `NaN`/`Inf`/布尔值、非 ASCII 令牌、`Content-Length` 非法/负数/413 上限、错误参数类型 400、请求体读取超时 408、`--allowed-host` 规则、IPv6 监听与 URL 格式化、5s 票据与 6 大剧本） |
 | 27 | `tests/test_study_ledger.py`（StudyLedger 学迹模块：Schema v4 零侵入旁路库、课程作用域隔离、双栏纠错保留 `observed`/部分失败保日志、幂等去重采集、勘误证据覆盖、教学护栏防剧透/阈值校验与检验后钉永久、5s 票据反思字段、`forget --erase-text` 全旁路表物理擦除、主库遗忘状态同步、个性化设置持久化/严格校验/重置、反思 fail-closed 权限校验、受保护字段纠错日志脱敏、双语术语混合检索与 L1 摘要剥离、批量快照/衰减预测/复合索引/WAL+文件头缓存一致性、课程全量包受保护字段剥离/自动入表与回退要点/严格 `course_id` 校验与 `record`-only 导入校验、模块化子模块向后兼容重导出、主动回忆双语术语等价评分与跨课隔离、可选板书缩略图严格校验/擦除/迁移与防导出泄露） |
-| 38 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/`manifest.webmanifest`/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state` 拒 `NaN`/`Inf`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素、增量 Delta/SHA-256 篡改拒绝/游标导出/Markdown 导出/隔离评测冒烟、隔离端侧 `delete` vs `WAL` 压测接口与校验、草稿脱敏抽取/苏格拉底提示/实验三试点 API、个性化设置接口与严格校验、必填字符串与检索上限校验、演示课跨重启幂等与课程回传、严格拒布尔参数、课程列表、部署模式标注、移动端微框架升级/设置标签页与交互元素、只读 `POST /api/study/ground-claim` 鉴权/校验/supported·contradicted·ungrounded 与声明核验卡片、`POST /api/study/sync/{export,preview,apply}` 鉴权/篡改 SHA-256/非法 policy/布尔 limit 拒绝、导出与预览只读、双库 HTTP 往返与永久记忆保护、同步面板预览失效/换课清空/体积上限/防重复提交、`bundle_json` 原文往返与整数/小数时间戳、模块化 `study_assets/` 内联与高级实验工具区默认折叠、可选板书缩略图偏好/SVG 拒绝与 UI 钩子、`render_index_html()` 对 `/*__STUDY_UI_CSS__*/` / `/*__STUDY_UI_JS__*/` 只替换一次） |
+| 40 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/`manifest.webmanifest`/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state` 拒 `NaN`/`Inf`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素、增量 Delta/SHA-256 篡改拒绝/游标导出/Markdown 导出/隔离评测冒烟、隔离端侧 `delete` vs `WAL` 压测接口与校验、草稿脱敏抽取/苏格拉底提示/实验三试点 API、个性化设置接口与严格校验、必填字符串与检索上限校验、演示课跨重启幂等与课程回传、严格拒布尔参数、课程列表、部署模式标注、移动端微框架升级/设置标签页与交互元素、只读 `POST /api/study/ground-claim` 鉴权/校验/supported·contradicted·ungrounded 与声明核验卡片、空/超长声明 400、课程隔离与 `reflection` 不回传、换课清空核验结果/防重复提交、`POST /api/study/sync/{export,preview,apply}` 鉴权/篡改 SHA-256/非法 policy/布尔 limit 拒绝、导出与预览只读、双库 HTTP 往返与永久记忆保护、同步面板预览失效/换课清空/体积上限/防重复提交、`bundle_json` 原文往返与整数/小数时间戳、模块化 `study_assets/` 内联与高级实验工具区默认折叠、可选板书缩略图偏好/SVG 拒绝与 UI 钩子、`render_index_html()` 对 `/*__STUDY_UI_CSS__*/` / `/*__STUDY_UI_JS__*/` 只替换一次） |
 | 9 | `tests/test_submission_bundle.py`（评审纯净提交包导出器：排除内部草稿 `NIGHTLOG.md`/`REVIEW-QWEN.md`/`ACCEPTANCE-DRAFT.md`/`REVIEW-INDEX.md`/`RELEASING.md`/`notes/`/`coverage-report/` 与默认排除旧版 `android/`、基线哈希与零密钥校验、生成 `.zip` 归档与 SHA-256 清单验证、目录导出拒绝仓库根/父目录/`.git`、非空目录需 `--force`、`.env.*` 排除并保留 `.env.example`/`.env.sample`、扩展 `SECRET_RE`、`htmlcov` 与普通 `html/` 分流、`--verify` 按清单重哈希） |
 | 2 | `tests/test_e2e_sync_grounding_flow.py`（StudyLedger 采集 → SyncBundle 导出/篡改拒绝/预览导入/幂等重放 → `ground_claim` 与 provenance 引用；`mobile_runtime` JSON 导出/预览/导入在整数浮点时间戳 `1798565094.0` 下往返） |
 | 17 | `tests/test_study_relay.py`（StudyLedger 增量接力与导出：`scope='user'` 与敏感 `reflection`/受保护字段剔除、增量 `since_ts` 过滤与 `get_last_export_cursor` 游标、批量无锁字段导出、导入后自动登记目标端 `study_cards`/`review_schedule` 并派生回退测验要点、SHA-256 覆盖 `packet_id`/`source_device` 完整性校验与篡改拒绝、严格 `course_id` 匹配、部分失败跳过历史可重试、幂等重放、`tombstone` 跳过计数、`FileRelayTransport` 路径穿越/软链防护与原子发布、Markdown 表格转义导出） |
@@ -84,7 +84,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 6 | `tests/test_decay_web.py`（双控制台预演、权限、时钟和过期计划） |
 | 5 | `tests/test_maintenance_cli.py`（备份恢复与按计划执行的 CLI 验收） |
 | 35 | `tests/test_mcp_stdio.py`（可选 MCP JSON-RPC stdio：initialize/ping/tools/resources/prompts、NDJSON 与 CRLF Content-Length 帧、record/search/get、L1 摘要剥离、`--read-only`、工具/资源参数不得改 owner/permissions/now、作用域/过期/权限隔离、forget/`erase_text`、畸形/超大报文、通知无响应、干净 EOF、真实子进程生命周期） |
-| 14 | `tests/test_mcp_study.py`（可选 StudyLedger MCP 桥：`--enable-study` 关闭时工具/资源不可见、record→due→hint→version-aware review→Markdown 导出与只读资源、`reflection`/锁定字段脱敏、owner/permissions/now/course 提权拒绝、`--print-client-config` 覆盖 cursor/claude-desktop/qwen-code/codex/generic） |
+| 18 | `tests/test_mcp_study.py`（可选 StudyLedger MCP 桥：`--enable-study` 关闭时工具/资源不可见、record→due→hint→version-aware review→Markdown 导出与只读资源、`reflection`/锁定字段脱敏、owner/permissions/now/course 提权拒绝、只读 `study_verify_claim` 的 supported/contradicted/ungrounded 与中英多句 `text`、课程隔离、校验错误、`--print-client-config` 覆盖 cursor/claude-desktop/qwen-code/codex/generic） |
 | 8 | `tests/test_doctor.py`（只读 doctor：健康库、`--deep`/`--json`/`--strict`、缺失/损坏库、缺索引与过大 WAL、CLI/Web/MCP 隐私金丝雀、非有限 `--now` 拒绝） |
 | 5 | `tests/test_retrieval_bench.py`（CJK+English 检索质量基准：指标数学、夹具覆盖、确定性与回归门禁、CLI `--json`/`--assert-thresholds`） |
 | 4 | `tests/test_stress_concurrency.py`（多进程 SQLite 混合读写/预演/doctor、WAL 快照与崩溃恢复、截断 JSONL 原子回滚与增量保留完整行） |
@@ -222,7 +222,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **1023 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **1029 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化

@@ -16,6 +16,7 @@ import sqlite3
 from typing import Any, Callable, Mapping
 from urllib.parse import unquote, urlparse
 
+from layered_memory.grounding import ground_claim, ground_claims
 from layered_memory.service import Access, Detail, MemoryService, bounded_int, clean, key_list
 from layered_memory.study_guardrail import StudyLedgerService, _course_key
 from layered_memory.study_ingest import StudyIngestService
@@ -70,6 +71,11 @@ STUDY_RESOURCE_URIS = (
     "study://due",
     "study://glossary",
 )
+
+STUDY_VERIFY_DEFAULT_LIMIT = 5
+STUDY_VERIFY_MAX_LIMIT = 20
+STUDY_VERIFY_CLAIM_MAX_BYTES = 4096
+STUDY_VERIFY_TEXT_MAX_BYTES = 65536
 
 
 def bind_study_access(access: Access, course: str | None) -> Access:
@@ -381,6 +387,19 @@ def study_tool_definitions() -> list[JsonDict]:
             [],
             read_only=True,
         ),
+        _tool(
+            "study_verify_claim",
+            "Read-only deterministic claim grounding against the bound course. "
+            "Pass exactly one of claim or text. Access, course, and now stay server-bound. "
+            "Citations are L1-only and sanitized.",
+            {
+                "claim": str_prop,
+                "text": str_prop,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+            },
+            [],
+            read_only=True,
+        ),
     ]
 
 
@@ -436,6 +455,7 @@ class StudyMcpBridge:
             "study_export_markdown": self.tool_export_markdown,
             "study_glossary": self.tool_glossary,
             "study_courses": self.tool_courses,
+            "study_verify_claim": self.tool_verify_claim,
         }
 
     def _clock(self) -> float | None:
@@ -654,6 +674,50 @@ class StudyMcpBridge:
             "courses": courses,
             "count": len(courses),
         })
+
+    def tool_verify_claim(self, args: Mapping[str, Any]) -> JsonDict:
+        reject_study_forbidden(args)
+        _reject_unknown(args, frozenset({"claim", "text", "limit"}))
+        claim = _as_str(args, "claim", required=False, max_bytes=STUDY_VERIFY_CLAIM_MAX_BYTES)
+        text = _as_str(args, "text", required=False, max_bytes=STUDY_VERIFY_TEXT_MAX_BYTES)
+        provided = [name for name, value in (("claim", claim), ("text", text)) if value is not None]
+        if len(provided) != 1:
+            raise ValueError("study_verify_claim requires exactly one of claim or text")
+        limit = _as_int(
+            args,
+            "limit",
+            required=False,
+            lower=1,
+            upper=STUDY_VERIFY_MAX_LIMIT,
+        )
+        cap = STUDY_VERIFY_DEFAULT_LIMIT if limit is None else limit
+        access = bind_study_access(self.access, self.course)
+        now = self._clock()
+        if claim is not None:
+            report = ground_claim(
+                self.service,
+                claim,
+                access,
+                limit=cap,
+                now=now,
+                include_unconfirmed=True,
+            )
+            payload = dict(report)
+        else:
+            assert text is not None
+            payload = dict(
+                ground_claims(
+                    self.service,
+                    text=text,
+                    access=access,
+                    limit=cap,
+                    now=now,
+                    include_unconfirmed=True,
+                )
+            )
+        payload["course_id"] = self.course
+        payload["read_only"] = True
+        return sanitize_study_payload(payload)
 
     def read_resource(self, uri: str) -> JsonDict:
         parsed = urlparse(uri)

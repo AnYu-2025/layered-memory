@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, urlparse
 from layered_memory import DAY, Access, Detail, MemoryService, __version__
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.grounding import ground_claim
+from layered_memory.mcp_study import sanitize_study_payload
 from layered_memory.study_eval import (
     format_benchmark_markdown,
     format_eval_markdown,
@@ -763,7 +764,8 @@ class StudyWebApp:
                 result["matches"] = matches
                 result["contradictions"] = contradictions
                 result["read_only"] = True
-                return {"ok": True, "result": result}
+                result["course_id"] = acc.project
+                return {"ok": True, "result": sanitize_study_payload(result)}
 
             if path == "/api/study/sync/export":
                 export_kwargs: dict[str, Any] = {}

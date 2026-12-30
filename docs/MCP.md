@@ -57,8 +57,11 @@ Tools:
 | `study_export_markdown` | `StudyRelayService.export_course_markdown` |
 | `study_glossary` | course glossary terms |
 | `study_courses` | course ids for the bound owner |
+| `study_verify_claim` | read-only `ground_claim` / `ground_claims` against the bound course |
 
 Read-only resources: `study://courses`, `study://due`, `study://glossary`.
+
+`study_verify_claim` accepts exactly one of `claim` or multi-sentence `text`, plus optional integer `limit` in `[1, 20]` (default 5). Course scope comes from `--course` / `--project` at process start; clients cannot pass `course`, `owner`, permissions, or `now`. Verdicts are `supported`, `weakly_supported`, `contradicted`, or `ungrounded`. The tool is allowed under `--read-only`. Every citation is L1-only and the full payload is sanitized.
 
 Privacy: every StudyLedger tool and resource payload is sanitized. `reflection`, reflection permissions, and permission-locked field values are never returned. MCP cannot write `reflection`. `--read-only` also blocks `study_record` and `study_review`.
 

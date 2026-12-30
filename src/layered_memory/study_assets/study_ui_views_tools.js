@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
   const SYNC_BUNDLE_MAX_BYTES = 1048576;
 
   function utf8ByteLength(text) {

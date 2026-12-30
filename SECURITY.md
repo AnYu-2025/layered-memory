@@ -382,7 +382,8 @@ wraps the public `MemoryService` API with these boundaries:
 - **Study privacy**: StudyLedger MCP payloads are sanitized centrally.
   `reflection` and permission-locked field values are never returned.
   Markdown export reuses the public StudyLedger exporter, which already
-  omits those fields.
+  omits those fields. Read-only `study_verify_claim` is course-scoped and
+  returns sanitized L1 citations only.
 - **`--print-client-config`**: prints a client snippet and exits without
   starting the stdio loop. Generated paths are absolute; JSON/TOML
   escaping covers POSIX and Windows.

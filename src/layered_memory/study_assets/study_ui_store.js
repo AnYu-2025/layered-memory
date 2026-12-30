@@ -1,4 +1,5 @@
 
+// SPDX-License-Identifier: MIT
   const BOOT = __STUDY_BOOTSTRAP_JSON__;
   const DAY = 86400;
   const PREFS_CACHE_KEY = "studyledger_ui_prefs_v1";
@@ -154,6 +155,7 @@
     lastSearchResult: null,
     lastGroundingResult: null,
     groundingClaimDraft: "",
+    groundingBusy: false,
     lastErrataResult: null,
     relayExportText: "",
     syncBundleText: "",
@@ -333,6 +335,25 @@
     if (nextIdx >= 0 && nextIdx < ROUTES.length) StudyRouter.go(ROUTES[nextIdx]);
   }, { passive: true });
 
+  function clearGroundingState() {
+    StudyStore.lastGroundingResult = null;
+    StudyStore.groundingClaimDraft = "";
+    StudyStore.groundingBusy = false;
+  }
+
+  function setGroundingBusy(busy) {
+    StudyStore.groundingBusy = Boolean(busy);
+    const btn = document.getElementById("btn-ground-claim");
+    if (btn) btn.disabled = StudyStore.groundingBusy;
+  }
+
+  function normalizeGroundingClaim(raw) {
+    const claim = String(raw || "").trim();
+    if (!claim) throw new Error("请输入要核验的声明");
+    if (claim.length > 2000) throw new Error("声明超过 2000 字上限");
+    return claim;
+  }
+
   function switchCourse(nextCourse) {
     const clean = String(nextCourse || "").trim();
     if (!clean) return;
@@ -354,6 +375,7 @@
     StudyStore.pilotSmokeResult = null;
     StudyStore.armedEraseId = null;
     StudyStore.showNewCourse = false;
+    clearGroundingState();
     clearSyncState();
     StudyStore.refresh().then(() => showToast("已切换课程作用域：" + clean)).catch((e) => showToast(e.message, "error"));
   }
@@ -402,6 +424,7 @@
       const r = await StudyApi.post("/api/study/seed-demo", {});
       if (r.course && r.course !== StudyStore.course) {
         StudyStore.course = r.course;
+        clearGroundingState();
         clearSyncState();
       }
       showToast(r.already_seeded ? "演示课程已在当前会话中加载" : "已加载《操作系统》演示数据（已显式标注）");

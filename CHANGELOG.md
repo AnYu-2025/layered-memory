@@ -4,6 +4,11 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Phase 9 StudyLedger claim grounding on MCP and web UX hardening:
+  - Added read-only `study_verify_claim` to the opt-in StudyLedger MCP bridge. The tool accepts exactly one of `claim` or `text`, optional integer `limit` in `[1, 20]` (default 5), rejects unknown/forbidden arguments, binds `Access` with `bind_study_access` to the process course, runs deterministic `ground_claim` / `ground_claims` with the server clock, and sanitizes the full payload so `reflection` and locked fields cannot leak through citations.
+  - Hardened StudyLedger web grounding: `/api/study/ground-claim` sanitizes the response and echoes the request course; the search-page card clears stale results on course switch, ignores duplicate in-flight submits, and rejects empty or oversized claims before posting.
+  - Added 6 regression tests, bringing the suite to 1029 after merging main. Package version remains 0.4.2; `service.py` and `upstream/layered_memory.py` are unchanged. `backupProvider` remains `org.bouncycastle:bcprov-jdk15to18:1.87`.
+
 - Phase 8 submission-bundle hardening, StudyLedger asset inlining, and offline sync/grounding coverage:
   - `scripts/export_submission_bundle.py` now refuses directory exports onto the repository root, a parent of the root, or inside `.git`; overwriting a non-empty directory requires `--force`. `.env.*` files are excluded while `.env.example` / `.env.sample` stay allowed. `SECRET_RE` also matches common LLM/cloud/VCS keys and extra private-key headers. Coverage HTML is excluded via `htmlcov` so ordinary documentation `html/` folders remain. `--verify` re-hashes every exported file against `SUBMISSION-MANIFEST.json` and exits non-zero on mismatch.
   - `StudyWebApp.render_index_html()` substitutes `/*__STUDY_UI_CSS__*/` and `/*__STUDY_UI_JS__*/` with a single replacement so a marker inside an asset cannot duplicate the inline payload.

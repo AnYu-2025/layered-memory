@@ -1169,6 +1169,132 @@ class StudyWebServerTest(unittest.TestCase):
         for lazy in ("memory_links", "memory_audit_log", "memory_proposals", "memory_watches"):
             self.assertNotIn(lazy, self._table_names(app.db_path))
 
+    def test_ground_claim_endpoint_course_isolation_and_reflection_redaction(self) -> None:
+        app, port = self._start_server()
+        headers = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+        secret = "WEB_REFLECTION_SECRET_DO_NOT_LEAK_91c2"
+        st_cap, _, captured = self._req(
+            port,
+            "POST",
+            "/api/study/capture",
+            headers=headers,
+            body=json.dumps({
+                "question": "What is demand paging?",
+                "raw_transcript": "Demand paging loads a page only on fault.",
+                "summary": "demand paging loads a page only on fault",
+                "canonical_key": "demand-paging",
+                "source_key": "ground-reflect",
+                "reflection": secret,
+                "course": app.default_course,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_cap, 200, captured)
+        assert isinstance(captured, dict)
+        memory_id = str(captured["result"]["memory_id"])
+        version = int(captured["result"]["version"])
+        acc = app.build_access()
+        app.svc.confirm_memory(acc, memory_id, version, include_summary=True, now=app.current_now)
+
+        st_ok, _, grounded = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers=headers,
+            body=json.dumps({
+                "claim": "demand paging loads a page only on fault",
+                "course": app.default_course,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_ok, 200, grounded)
+        assert isinstance(grounded, dict)
+        blob = json.dumps(grounded, ensure_ascii=False)
+        self.assertEqual(grounded["result"]["verdict"], "supported")
+        self.assertEqual(grounded["result"]["course_id"], app.default_course)
+        self.assertNotIn(secret, blob)
+        self.assertNotIn('"reflection"', blob)
+
+        other_course = "CS-NET-ISOLATION"
+        st_other_cap, _, other_captured = self._req(
+            port,
+            "POST",
+            "/api/study/capture",
+            headers=headers,
+            body=json.dumps({
+                "question": "What is a subnet mask?",
+                "raw_transcript": "subnet mask isolates the CS-NET lab network",
+                "summary": "subnet mask isolates the CS-NET lab network",
+                "canonical_key": "subnet-mask",
+                "source_key": "ground-net",
+                "course": other_course,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_other_cap, 200, other_captured)
+        assert isinstance(other_captured, dict)
+        other_id = str(other_captured["result"]["memory_id"])
+        other_version = int(other_captured["result"]["version"])
+        other_acc = app.build_access(course=other_course)
+        app.svc.confirm_memory(
+            other_acc, other_id, other_version, include_summary=True, now=app.current_now
+        )
+
+        st_isolated, _, isolated = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers=headers,
+            body=json.dumps({
+                "claim": "subnet mask isolates the CS-NET lab network",
+                "course": app.default_course,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_isolated, 200, isolated)
+        assert isinstance(isolated, dict)
+        isolated_blob = json.dumps(isolated, ensure_ascii=False)
+        self.assertEqual(isolated["result"]["verdict"], "ungrounded")
+        self.assertEqual(isolated["result"]["matches"], [])
+        self.assertEqual(isolated["result"]["citations"], [])
+        self.assertNotIn(other_id, isolated_blob)
+
+        st_visible, _, visible = self._req(
+            port,
+            "POST",
+            "/api/study/ground-claim",
+            headers=headers,
+            body=json.dumps({
+                "claim": "subnet mask isolates the CS-NET lab network",
+                "course": other_course,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_visible, 200, visible)
+        assert isinstance(visible, dict)
+        self.assertEqual(visible["result"]["verdict"], "supported")
+        self.assertEqual(visible["result"]["matches"][0]["memory_id"], other_id)
+
+        for body in ({"claim": ""}, {"claim": "   "}, {"claim": "x" * 2001}):
+            st_bad, _, parsed = self._req(
+                port,
+                "POST",
+                "/api/study/ground-claim",
+                headers=headers,
+                body=json.dumps(body).encode("utf-8"),
+            )
+            self.assertEqual(st_bad, 400, msg=repr(body))
+            self.assertIsInstance(parsed, dict)
+            self.assertFalse(parsed.get("ok", True))
+
+    def test_ground_claim_ui_clears_on_course_switch_and_guards_input(self) -> None:
+        app, _port = self._start_server()
+        html = app.render_index_html()
+        self.assertIn("function clearGroundingState()", html)
+        self.assertIn("function setGroundingBusy(busy)", html)
+        self.assertIn("function normalizeGroundingClaim(raw)", html)
+        self.assertIn("if (StudyStore.groundingBusy) return;", html)
+        self.assertIn("claim.length > 2000", html)
+        switch_idx = html.index("function switchCourse(nextCourse)")
+        switch_body = html[switch_idx:switch_idx + 2200]
+        self.assertIn("clearGroundingState();", switch_body)
+        self.assertIn("clearSyncState();", switch_body)
+
     def _auth_headers(self, app: StudyWebApp) -> dict[str, str]:
         return {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
 

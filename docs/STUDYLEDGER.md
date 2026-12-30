@@ -16,7 +16,7 @@
 | `src/layered_memory/study_eval.py` | 实验一可控对照评测 & 实验二规模微基准 | 在隔离临时目录运行 `NaiveFlatRagBaseline` vs StudyLedger 对照（OCR 复发率、勘误命中率、跨课 Precision@5、90 天衰减前后 Prompt Token），以及 SQLite `delete` vs `WAL` 压测（含同进程热页缓存下的应用层重开初始化 `cold_start_ms`、写入、检索 P50/P95、衰减耗时与体积，支持 `--device-*` 机型元信息标注及非 UTF-8 终端安全输出）。 |
 | `src/layered_memory/study_ingest.py` | 无状态 AI 边界、隐私脱敏、草稿抽取与苏格拉底提示 | `sanitize_for_stateless_api` 在抽取/外发前脱敏密钥、邮箱、手机号、身份证、学号与反思行且不回显原值；定义 `OcrProvider` / `AsrProvider` / `LlmDraftProvider` 协议；默认提供零依赖离线 `LocalHeuristicDraftProvider`（含常见中文 CS OCR 错字检测）；可选 `OpenAICompatibleStatelessProvider` 强制 HTTPS、SSRF IP/DNS/IPv4-mapped IPv6 拦截、禁用重定向、响应上限与密钥脱敏；L1–L3 苏格拉底提示强制走 `get_memory` 可见性检查、元数据脱敏与防泄密回退。 |
 | `src/layered_memory/study_pilot.py` | 实验三脱敏校园试点与 48h 闭卷 A/B 统计 | 维护 `study_pilot_meta`（每库随机盐）、`study_pilot_participants`、`study_pilot_events`、`study_pilot_quizzes`；参与者代号即时 HMAC-SHA256 匿名化，闭卷作答原文不落库；按未舍入秒差判定 `>= 48.0 * 3600.0` 资格；输出诚实描述统计与样本量 `n`（`p_value=None`，绝不伪造显著性）。 |
-| `src/layered_memory/study_web.py` + `study_ui.html` + `study_assets/` | 移动端优先零依赖 PWA 前端工作台 | `study_ui.html` 精简为 `<150` 行外壳并由 `render_index_html()` 零额外请求内联 `study_assets/` 下的 5 个 `<800` 行 CSS/JS 模块（含 Sync Bundle 离线同步卡与默认折叠的高级实验/压测工具区 `<details id="advanced-eval-tools">`）；账本页同步包面板在导入内容、课程或新文件变化时作废预览，切换课程清空同步状态，选文件前检查 1 MiB 上限，请求进行中禁止重复提交。独立 Android APK 另提供原生 SAF 导出/打开/预览/确认导入。 |
+| `src/layered_memory/study_web.py` + `study_ui.html` + `study_assets/` | 移动端优先零依赖 PWA 前端工作台 | `study_ui.html` 精简为 `<150` 行外壳并由 `render_index_html()` 零额外请求内联 `study_assets/` 下的 5 个 `<800` 行 CSS/JS 模块（含 Sync Bundle 离线同步卡与默认折叠的高级实验/压测工具区 `<details id="advanced-eval-tools">`）；账本页同步包面板在导入内容、课程或新文件变化时作废预览，切换课程清空同步状态，选文件前检查 1 MiB 上限，请求进行中禁止重复提交。检索页「声明核验」在换课时清空旧结果，拒绝空/超长输入，并在请求进行中禁止重复提交。独立 Android APK 另提供原生 SAF 导出/打开/预览/确认导入。 |
 
 ---
 
@@ -72,6 +72,7 @@ layered-memory-pilot --db study.db --owner student --course CS-OS-2026Fall --for
 
 # 4. 可选 StudyLedger MCP 桥（默认关闭；详见 docs/MCP.md）
 layered-memory-mcp --db study.db --owner student --session Lec08 --enable-study --course CS-OS-2026Fall
+# 只读声明核验工具：study_verify_claim（claim 或 text，课程作用域由 --course 绑定）
 ```
 
 ---
