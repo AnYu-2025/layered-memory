@@ -1,0 +1,793 @@
+  function bindViewEvents() {
+    const s = StudyStore.state;
+    bindDecayPreview(s);
+
+    // View 1 partial search & filter (never wipes #ingest-raw-text or #form-capture)
+    const cardSearchEl = document.getElementById("input-card-search");
+    if (cardSearchEl) cardSearchEl.oninput = () => {
+      StudyStore.cardSearch = cardSearchEl.value || "";
+      const box = document.getElementById("cards-list-container");
+      if (box && StudyStore.state) {
+        box.innerHTML = renderCardListItems(StudyStore.state);
+        bindCardActionButtons(box);
+      }
+    };
+
+    document.querySelectorAll("[data-filter]").forEach((chip) => {
+      chip.onclick = () => {
+        StudyStore.cardFilter = chip.getAttribute("data-filter") || "all";
+        document.querySelectorAll("[data-filter]").forEach((c) => {
+          c.classList.toggle("active", c.getAttribute("data-filter") === StudyStore.cardFilter);
+        });
+        const box = document.getElementById("cards-list-container");
+        if (box && StudyStore.state) {
+          box.innerHTML = renderCardListItems(StudyStore.state);
+          bindCardActionButtons(box);
+        }
+      };
+    });
+
+    bindApplyOcrFixButton();
+
+    const btnCamOcr = document.getElementById("btn-native-camera-ocr");
+    if (btnCamOcr) btnCamOcr.onclick = () => {
+      if (window.StudyAndroid && typeof window.StudyAndroid.startCameraOcr === "function") {
+        showToast("正在启动端侧离线中文 OCR 拍照…");
+        window.StudyAndroid.startCameraOcr();
+      } else {
+        showToast("离线中文 ML Kit OCR 仅在 Android 独立版 APK 中运行；浏览器端请粘贴 OCR 文本", "warn");
+      }
+    };
+    const btnGalOcr = document.getElementById("btn-native-gallery-ocr");
+    if (btnGalOcr) btnGalOcr.onclick = () => {
+      if (window.StudyAndroid && typeof window.StudyAndroid.startGalleryOcr === "function") {
+        showToast("正在打开相册进行离线中文 OCR…");
+        window.StudyAndroid.startGalleryOcr();
+      } else {
+        showToast("离线中文 ML Kit OCR 仅在 Android 独立版 APK 中运行；浏览器端请粘贴 OCR 文本", "warn");
+      }
+    };
+    const btnVoice = document.getElementById("btn-native-voice-asr");
+    if (btnVoice) btnVoice.onclick = () => {
+      if (window.StudyAndroid && typeof window.StudyAndroid.startVoiceInput === "function") {
+        showToast("正在启动课堂语音转写…");
+        window.StudyAndroid.startVoiceInput();
+        return;
+      }
+      const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!Rec) {
+        showToast("当前浏览器不支持语音识别；请使用 Android 独立版 APK 或粘贴转写文本", "warn");
+        return;
+      }
+      try {
+        const rec = new Rec();
+        rec.lang = "zh-CN";
+        rec.interimResults = false;
+        rec.maxAlternatives = 1;
+        rec.onresult = (ev) => {
+          const text = ev && ev.results && ev.results[0] && ev.results[0][0]
+            ? String(ev.results[0][0].transcript || "") : "";
+          if (text) window.__studyReceiveNativeInput({ source_type: "asr_voice", source_ref: "browser-speech", raw_text: text, auto_extract: true });
+        };
+        rec.onerror = () => showToast("语音识别未完成或被取消", "warn");
+        rec.start();
+        showToast("正在聆听中文语音要点…");
+      } catch (_e) {
+        showToast("无法启动语音识别", "warn");
+      }
+    };
+
+    const btnExtract = document.getElementById("btn-extract-draft");
+    if (btnExtract) btnExtract.onclick = async () => {
+      try {
+        const rawText = (document.getElementById("ingest-raw-text").value || "").trim();
+        const srcType = document.getElementById("ingest-source-type").value || "ocr_board";
+        if (!rawText) throw new Error("请先输入待抽取的 OCR/转写原文");
+        const r = await StudyApi.post("/api/study/ingest/draft", { raw_text: rawText, source_type: srcType });
+        StudyStore.lastDraftResult = r.result;
+        const slot = document.getElementById("draft-feedback-slot");
+        if (slot) {
+          slot.innerHTML = renderDraftFeedbackHtml(r.result);
+          bindApplyOcrFixButton();
+        }
+        const form = document.getElementById("form-capture");
+        if (form) {
+          form.querySelector('[name="canonical_key"]').value = r.result.canonical_key || "";
+          form.querySelector('[name="question"]').value = r.result.question || "";
+          form.querySelector('[name="raw_transcript"]').value = r.result.sanitized_preview || "";
+          form.querySelector('[name="summary"]').value = r.result.summary || "";
+          form.querySelector('[name="key_concepts"]').value = (r.result.key_concepts || []).join(", ");
+          form.querySelector('[name="source_type"]').value = r.result.source_type || srcType;
+        }
+        showToast(`已本地脱敏抽取草稿（脱敏 ${r.result.desensitization.redaction_count} 处，未保存入库）`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnQueueOffline = document.getElementById("btn-queue-offline");
+    if (btnQueueOffline) btnQueueOffline.onclick = () => {
+      const capForm = document.getElementById("form-capture");
+      if (!capForm) return;
+      const body = Object.fromEntries(new FormData(capForm).entries());
+      if (!body.canonical_key || !body.question || !body.summary) {
+        showToast("请先填写 canonical_key、提问线索与摘要草稿", "error");
+        return;
+      }
+      const hadReflection = Boolean(body.reflection && String(body.reflection).trim());
+      delete body.reflection;
+      const n = OfflineQueue.add(StudyStore.course, body);
+      render();
+      showToast(
+        hadReflection
+          ? `已暂存至离线队列（共 ${n} 条）；敏感反思未写入 localStorage，请联网后补充`
+          : `已暂存至离线队列（共 ${n} 条）`
+      );
+    };
+
+    const btnSyncOffline = document.getElementById("btn-sync-offline");
+    if (btnSyncOffline) btnSyncOffline.onclick = async () => {
+      if (StudyStore.syncingOffline) return;
+      const items = OfflineQueue.list(StudyStore.course);
+      if (!items.length) return;
+      StudyStore.syncingOffline = true;
+      btnSyncOffline.disabled = true;
+      try {
+        let synced = 0;
+        const remaining = [];
+        for (const item of items) {
+          try {
+            const safeItem = Object.assign({}, item);
+            delete safeItem.reflection;
+            await StudyApi.post("/api/study/capture", safeItem);
+            synced += 1;
+          } catch (_e) {
+            remaining.push(item);
+          }
+        }
+        OfflineQueue.save(StudyStore.course, remaining);
+        showToast(`已同步 ${synced} 条离线草稿` + (remaining.length ? `，失败保留 ${remaining.length} 条` : ""));
+        await StudyStore.refresh();
+      } finally {
+        StudyStore.syncingOffline = false;
+        const btnNow = document.getElementById("btn-sync-offline");
+        if (btnNow) btnNow.disabled = OfflineQueue.list(StudyStore.course).length === 0;
+      }
+    };
+
+    const btnClearOffline = document.getElementById("btn-clear-offline");
+    if (btnClearOffline) btnClearOffline.onclick = () => {
+      OfflineQueue.clear(StudyStore.course);
+      render();
+      showToast("已清空本地离线队列");
+    };
+
+    const fCap = document.getElementById("form-capture");
+    if (fCap) fCap.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const body = Object.fromEntries(new FormData(fCap).entries());
+        const r = await StudyApi.post("/api/study/capture", body);
+        showToast(r.result && r.result.deduplicated
+          ? "检测到相同 source_key，已幂等去重并复用已有卡片"
+          : "已采集并写入本地记忆与旁路学习表");
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    // View 2 live char diff & reset
+    const selCorrect = document.getElementById("sel-correct-card");
+    if (selCorrect) selCorrect.onchange = () => {
+      StudyStore.selectedCardId = selCorrect.value;
+      render();
+    };
+    const corSumEl = document.getElementById("input-correct-summary");
+    const updateCorrectDiff = () => {
+      const badge = document.getElementById("correct-diff-badge");
+      if (!corSumEl || !badge) return;
+      const orig = corSumEl.getAttribute("data-orig") || "";
+      const cur = corSumEl.value;
+      if (cur === orig) {
+        badge.textContent = `未修改（${cur.length} 字）`;
+        badge.className = "pill";
+      } else {
+        const delta = cur.length - orig.length;
+        const sign = delta >= 0 ? "+" : "";
+        badge.textContent = `已修改（${sign}${delta} 字，共 ${cur.length} 字）`;
+        badge.className = "pill demo";
+      }
+    };
+    if (corSumEl) corSumEl.oninput = updateCorrectDiff;
+    const btnResetSum = document.getElementById("btn-reset-summary");
+    if (btnResetSum && corSumEl) btnResetSum.onclick = () => {
+      corSumEl.value = corSumEl.getAttribute("data-orig") || "";
+      updateCorrectDiff();
+    };
+
+    const fCor = document.getElementById("form-correct");
+    if (fCor) fCor.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fCor);
+        const r = await StudyApi.post("/api/study/correct", {
+          memory_id: fd.get("memory_id"),
+          version: Number(fd.get("version")),
+          new_summary: fd.get("new_summary"),
+          key_concepts: fd.get("key_concepts") === fCor.elements.key_concepts.defaultValue
+            ? undefined : fd.get("key_concepts"),
+          reason: fd.get("reason"),
+        });
+        const res = r.result || {};
+        if (!res.updated) {
+          showToast("未产生新修订（摘要未变化或版本已过期，请刷新）", "error");
+          return;
+        }
+        if (res.partial_error) {
+          showToast("摘要已保存，但部分字段更新失败：" + res.partial_error, "error");
+        } else {
+          showToast("已修正摘要并记录修订轨迹（observed 已保留）");
+        }
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const fErr = document.getElementById("form-errata");
+    if (fErr) fErr.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fErr);
+        const r = await StudyApi.post("/api/study/errata", Object.fromEntries(fd.entries()));
+        StudyStore.lastErrataResult = r.result;
+        showToast(r.result.overrode_previous ? "勘误已生效，更新证据已覆盖旧笔记" : "勘误已记录");
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    // View 3 quiz submit + Ctrl/Cmd+Enter
+    const fQuiz = document.getElementById("form-quiz-submit");
+    if (fQuiz) fQuiz.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fQuiz);
+        const r = await StudyApi.post("/api/study/quiz/submit", {
+          memory_id: fd.get("memory_id"),
+          version: Number(fd.get("version")),
+          response_text: fd.get("response_text"),
+          pass_threshold: Number(StudyStore.prefs.pass_threshold || 0.6),
+          auto_confirm: Boolean(StudyStore.prefs.auto_confirm_on_pass),
+        });
+        StudyStore.lastQuizResult = r.result;
+        StudyStore.activeQuiz = null;
+        showToast(r.result.passed
+          ? (r.result.confirmed ? "主动回忆检验通过，已自动钉为永久记忆！" : "主动回忆检验通过！")
+          : "未达标，已拦截钉永久并安排复测");
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+    const quizRespEl = document.getElementById("input-quiz-resp");
+    if (quizRespEl && fQuiz) quizRespEl.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        if (fQuiz.requestSubmit) fQuiz.requestSubmit();
+        else fQuiz.dispatchEvent(new Event("submit", { cancelable: true }));
+      }
+    });
+
+    // View 4 search & terms
+    const fSearch = document.getElementById("form-search");
+    if (fSearch) fSearch.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fSearch);
+        const r = await StudyApi.post("/api/study/search/hybrid", {
+          query: fd.get("query"),
+          limit: Number(StudyStore.prefs.search_limit || 10),
+        });
+        StudyStore.lastSearchResult = r.result;
+        render();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const fGround = document.getElementById("form-ground-claim");
+    const groundInput = document.getElementById("input-ground-claim");
+    if (groundInput) {
+      groundInput.addEventListener("input", () => {
+        StudyStore.groundingClaimDraft = groundInput.value;
+      });
+    }
+    if (fGround) fGround.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fGround);
+        const claim = String(fd.get("claim") || "");
+        StudyStore.groundingClaimDraft = claim;
+        const r = await StudyApi.post("/api/study/ground-claim", { claim: claim, limit: 5 });
+        StudyStore.lastGroundingResult = r.result;
+        render();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const fTerm = document.getElementById("form-term");
+    if (fTerm) fTerm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fTerm);
+        await StudyApi.post("/api/study/glossary/upsert", Object.fromEntries(fd.entries()));
+        StudyStore.editingTerm = null;
+        showToast("术语已保存");
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+    const btnCancelEditTerm = document.getElementById("btn-cancel-edit-term");
+    if (btnCancelEditTerm) btnCancelEditTerm.onclick = () => {
+      StudyStore.editingTerm = null;
+      render();
+    };
+
+    // View 5 relay copy / download / upload / export / import
+    const btnExp = document.getElementById("btn-export-relay");
+    if (btnExp) btnExp.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/relay/export", {});
+        StudyStore.relayExportText = JSON.stringify(r.result, null, 2);
+        render();
+        showToast("已导出课程接力包");
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnImp = document.getElementById("btn-import-relay");
+    if (btnImp) btnImp.onclick = async () => {
+      try {
+        const raw = document.getElementById("relay-json").value;
+        const bundle = JSON.parse(raw);
+        const r = await StudyApi.post("/api/study/relay/import", { bundle });
+        const errs = (r.result && r.result.errors) ? r.result.errors.length : 0;
+        showToast(
+          `已导入 ${r.result.imported_terms} 条术语，重放 ${r.result.replayed_ops} 条记录` +
+          (errs ? `，失败 ${errs} 条` : ""),
+          errs ? "error" : "ok"
+        );
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnDeltaExp = document.getElementById("btn-export-delta");
+    if (btnDeltaExp) btnDeltaExp.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/relay/delta-export", {
+          source_device: StudyStore.prefs.device_name || "local-web",
+          use_cursor: true,
+        });
+        StudyStore.relayExportText = JSON.stringify(r.result, null, 2);
+        await StudyStore.refresh();
+        showToast(`已自上次游标导出增量接力包（含 ${r.result.import_ops.length} 条笔记）`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnDeltaFull = document.getElementById("btn-export-delta-full");
+    if (btnDeltaFull) btnDeltaFull.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/relay/delta-export", {
+          source_device: StudyStore.prefs.device_name || "local-web",
+          since_ts: 0,
+        });
+        StudyStore.relayExportText = JSON.stringify(r.result, null, 2);
+        await StudyStore.refresh();
+        showToast(`已全量导出 Delta 接力包（含 ${r.result.import_ops.length} 条笔记）`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnDeltaImp = document.getElementById("btn-import-delta");
+    if (btnDeltaImp) btnDeltaImp.onclick = async () => {
+      try {
+        const raw = document.getElementById("relay-json").value;
+        const packet = JSON.parse(raw);
+        const r = await StudyApi.post("/api/study/relay/delta-import", { packet });
+        const errs = (r.result && r.result.errors) ? r.result.errors.length : 0;
+        showToast(
+          r.result.already_applied
+            ? `包 ${r.result.packet_id} 已应用（幂等跳过）`
+            : `增量导入完成：术语 ${r.result.imported_terms}，记录 ${r.result.replayed_ops}，墓碑跳过 ${r.result.skipped_tombstoned}` +
+              (errs ? `，失败 ${errs} 条` : ""),
+          errs ? "error" : "ok"
+        );
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const advToolsEl = document.getElementById("advanced-eval-tools");
+    if (advToolsEl) {
+      advToolsEl.addEventListener("toggle", () => {
+        StudyStore.advancedToolsOpen = Boolean(advToolsEl.open);
+      });
+    }
+    bindSyncBundleEvents();
+    const btnMd = document.getElementById("btn-export-md");
+    if (btnMd) btnMd.onclick = async () => {
+      try {
+        const chk = document.getElementById("chk-md-perm-only");
+        const permOnly = chk ? chk.checked : Boolean(StudyStore.prefs.markdown_permanent_only);
+        const r = await StudyApi.post("/api/study/relay/markdown", { permanent_only: permOnly });
+        StudyStore.relayExportText = r.result.markdown;
+        render();
+        showToast(`已导出 Markdown（${r.result.note_count} 条${permOnly ? "永久" : "可见"}笔记，已排除敏感反思）`);
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnCopyRelay = document.getElementById("btn-copy-relay");
+    if (btnCopyRelay) btnCopyRelay.onclick = async () => {
+      const area = document.getElementById("relay-json");
+      const text = area ? area.value : "";
+      if (!text) { showToast("文本框为空，请先导出内容", "error"); return; }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else if (area) {
+          area.select();
+          document.execCommand("copy");
+        }
+        showToast("已复制到剪贴板");
+      } catch (_e) {
+        if (area) { area.focus(); area.select(); }
+        showToast("浏览器禁止自动复制，已全选文本请按 Ctrl+C", "error");
+      }
+    };
+
+    const btnDlRelay = document.getElementById("btn-download-relay");
+    if (btnDlRelay) btnDlRelay.onclick = () => {
+      const area = document.getElementById("relay-json");
+      const text = area ? area.value : "";
+      if (!text) { showToast("文本框为空，请先导出内容", "error"); return; }
+      const isJson = text.trim().startsWith("{");
+      const ext = isJson ? "json" : "md";
+      const mime = isJson ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8";
+      const blob = new Blob([text], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `studyledger-${StudyStore.course}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`已触发下载：studyledger-${StudyStore.course}.${ext}`);
+    };
+
+    const btnUploadRelay = document.getElementById("btn-upload-relay-file");
+    const fileInputRelay = document.getElementById("relay-file-input");
+    if (btnUploadRelay && fileInputRelay) {
+      btnUploadRelay.onclick = () => fileInputRelay.click();
+      fileInputRelay.onchange = () => {
+        const f = fileInputRelay.files && fileInputRelay.files[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          StudyStore.relayExportText = String(reader.result || "");
+          const area = document.getElementById("relay-json");
+          if (area) area.value = StudyStore.relayExportText;
+          showToast(`已载入文件：${f.name}`);
+          fileInputRelay.value = "";
+        };
+        reader.onerror = () => showToast("读取文件失败", "error");
+        reader.readAsText(f, "utf-8");
+      };
+    }
+
+    const btnEval = document.getElementById("btn-run-eval-smoke");
+    if (btnEval) btnEval.onclick = async () => {
+      try {
+        btnEval.disabled = true;
+        const r = await StudyApi.post("/api/study/eval/smoke", {});
+        StudyStore.evalSmokeResult = r.result;
+        render();
+        showToast("合成语料对照评测冒烟完成（结果已显式标注）");
+      } catch (e) {
+        btnEval.disabled = false;
+        showToast(e.message, "error");
+      }
+    };
+
+    const selBenchPreset = document.getElementById("sel-bench-preset");
+    if (selBenchPreset) selBenchPreset.onchange = () => {
+      StudyStore.benchPreset = selBenchPreset.value || "50,200";
+    };
+    const btnBench = document.getElementById("btn-run-scale-bench");
+    if (btnBench) btnBench.onclick = async () => {
+      try {
+        btnBench.disabled = true;
+        const preset = (document.getElementById("sel-bench-preset") || {}).value || StudyStore.benchPreset || "50,200";
+        StudyStore.benchPreset = preset;
+        const counts = preset.split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => Number.isFinite(n) && n >= 1);
+        showToast(`正在隔离临时库执行规模压测 (${counts.join("/")})，请稍候…`);
+        const r = await StudyApi.post("/api/study/eval/benchmark", { counts, compare_wal: true });
+        StudyStore.benchResult = r.result;
+        render();
+        showToast("端侧规模压测完成（delete vs WAL）");
+      } catch (e) {
+        btnBench.disabled = false;
+        showToast(e.message, "error");
+      }
+    };
+    const btnCopyBench = document.getElementById("btn-copy-bench-md");
+    if (btnCopyBench) btnCopyBench.onclick = async () => {
+      const md = (StudyStore.benchResult && StudyStore.benchResult.markdown) || "";
+      if (!md) return;
+      try {
+        await navigator.clipboard.writeText(md);
+        showToast("已复制 Markdown 压测表");
+      } catch (_e) {
+        showToast("剪贴板不可用，请手动选中表格复制", "warn");
+      }
+    };
+
+    const fPilotEnroll = document.getElementById("form-pilot-enroll");
+    if (fPilotEnroll) fPilotEnroll.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fPilotEnroll);
+        const r = await StudyApi.post("/api/study/pilot/enroll", {
+          participant_code: fd.get("participant_code"),
+        });
+        StudyStore.lastPilotEnroll = r.result;
+        showToast(r.result.already_enrolled ? "该脱敏参与者已登记" : `已脱敏登记并分配至 ${r.result.arm}`);
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const btnPilotSmoke = document.getElementById("btn-run-pilot-smoke");
+    if (btnPilotSmoke) btnPilotSmoke.onclick = async () => {
+      try {
+        btnPilotSmoke.disabled = true;
+        const r = await StudyApi.post("/api/study/pilot/smoke", {});
+        StudyStore.pilotSmokeResult = r.result;
+        render();
+        showToast("实验三试点聚合冒烟完成（synthetic_smoke 已明标）");
+      } catch (e) {
+        btnPilotSmoke.disabled = false;
+        showToast(e.message, "error");
+      }
+    };
+
+    const btnPilotMd = document.getElementById("btn-export-pilot-md");
+    if (btnPilotMd) btnPilotMd.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/pilot/report", {});
+        StudyStore.relayExportText = r.result.markdown;
+        render();
+        showToast("已导出实验三脱敏试点 Markdown 报告至上方文本框");
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    const fPilotQuiz = document.getElementById("form-pilot-quiz");
+    if (fPilotQuiz) fPilotQuiz.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const fd = new FormData(fPilotQuiz);
+        const delayHrs = Number(fd.get("delay_hours"));
+        const nowTs = StudyStore.state ? StudyStore.state.server_clock_now : Date.now() / 1000;
+        const r = await StudyApi.post("/api/study/pilot/quiz", {
+          participant_hash: fd.get("participant_hash"),
+          memory_id: fd.get("memory_id"),
+          response_text: fd.get("response_text"),
+          study_ts: nowTs - delayHrs * 3600,
+          quiz_ts: nowTs,
+        });
+        showToast(`匿名成绩已记录：得分 ${Math.round(r.result.score * 100)}%（满48h=${r.result.eligible_48h ? "是" : "否"}）`);
+        await StudyStore.refresh();
+      } catch (e) { showToast(e.message, "error"); }
+    };
+
+    // View 6 Settings bindings
+    document.querySelectorAll("[data-pref-theme]").forEach((btn) => {
+      btn.onclick = () => savePrefPatch({ theme: btn.getAttribute("data-pref-theme") }, { toastMsg: "已切换并保存主题" });
+    });
+    document.querySelectorAll("[data-pref-font]").forEach((btn) => {
+      btn.onclick = () => savePrefPatch({ font_scale: btn.getAttribute("data-pref-font") }, { toastMsg: "已更新字号设置" });
+    });
+    document.querySelectorAll("[data-pref-density]").forEach((btn) => {
+      btn.onclick = () => savePrefPatch({ density: btn.getAttribute("data-pref-density") }, { toastMsg: "已更新布局密度" });
+    });
+    document.querySelectorAll("[data-pref-bool]").forEach((chk) => {
+      chk.onchange = () => {
+        const key = chk.getAttribute("data-pref-bool");
+        const patch = {};
+        patch[key] = Boolean(chk.checked);
+        savePrefPatch(patch, { rerender: false, toastMsg: "已保存偏好开关" });
+      };
+    });
+    const thrSlider = document.getElementById("pref-pass-threshold");
+    const thrValEl = document.getElementById("pref-pass-threshold-val");
+    if (thrSlider && thrValEl) {
+      thrSlider.oninput = () => { thrValEl.textContent = thrSlider.value + "%"; };
+    }
+    const btnSaveSettings = document.getElementById("btn-save-settings");
+    if (btnSaveSettings) btnSaveSettings.onclick = async () => {
+      const devEl = document.getElementById("pref-device-name");
+      const lecEl = document.getElementById("pref-default-lecture");
+      const srcEl = document.getElementById("pref-default-source");
+      const limEl = document.getElementById("pref-search-limit");
+      const autoEl = document.getElementById("pref-auto-confirm");
+      const mdEl = document.getElementById("pref-md-perm-only");
+      const patch = {
+        pass_threshold: thrSlider ? Number(thrSlider.value) / 100 : StudyStore.prefs.pass_threshold,
+        search_limit: limEl ? Number(limEl.value) : StudyStore.prefs.search_limit,
+        default_source_type: srcEl ? srcEl.value : StudyStore.prefs.default_source_type,
+        default_lecture: lecEl ? lecEl.value.trim() : StudyStore.prefs.default_lecture,
+        device_name: devEl ? devEl.value.trim() : StudyStore.prefs.device_name,
+        auto_confirm_on_pass: autoEl ? Boolean(autoEl.checked) : StudyStore.prefs.auto_confirm_on_pass,
+        markdown_permanent_only: mdEl ? Boolean(mdEl.checked) : StudyStore.prefs.markdown_permanent_only,
+      };
+      await savePrefPatch(patch, { rerender: true, toastMsg: "全部个性化设置已保存至本地旁路库" });
+    };
+    const btnResetSettings = document.getElementById("btn-reset-settings");
+    if (btnResetSettings) btnResetSettings.onclick = async () => {
+      try {
+        const r = await StudyApi.post("/api/study/preferences/reset", {});
+        StudyStore.prefs = mergePrefs(r.result);
+        applyPrefs(StudyStore.prefs);
+        saveCachedPrefs(StudyStore.prefs);
+        if (StudyStore.state) StudyStore.state.preferences = StudyStore.prefs;
+        render();
+        showToast("已恢复全部默认设置");
+      } catch (e) { showToast(e.message, "error"); }
+    };
+    const btnExportSettings = document.getElementById("btn-export-settings");
+    if (btnExportSettings) btnExportSettings.onclick = () => {
+      const jsonText = JSON.stringify(StudyStore.prefs, null, 2);
+      const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "studyledger-preferences.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("已导出非敏感个性化设置 JSON");
+    };
+
+    // Generic data-action bindings
+    document.querySelectorAll("[data-action]").forEach((btn) => {
+      btn.onclick = async () => {
+        const act = btn.getAttribute("data-action");
+        const id = btn.getAttribute("data-id");
+        const ver = Number(btn.getAttribute("data-ver"));
+        try {
+          if (act === "pick-correct") {
+            StudyStore.selectedCardId = id;
+            StudyRouter.go("correct");
+          } else if (act === "pick-quiz" || act === "start-quiz") {
+            const r = await StudyApi.post("/api/study/quiz/start", { memory_id: id });
+            StudyStore.activeQuiz = r.result;
+            StudyStore.lastQuizResult = null;
+            StudyStore.activeHints = [];
+            StudyRouter.go("review");
+            scrollQuizIntoViewMobile();
+          } else if (act === "socratic-hint") {
+            const level = Number(btn.getAttribute("data-level") || 1);
+            const r = await StudyApi.post("/api/study/quiz/hint", { memory_id: id, hint_level: level });
+            const existing = StudyStore.activeHints.filter((h) => h.hint_level !== r.result.hint_level);
+            existing.push(r.result);
+            existing.sort((a, b) => a.hint_level - b.hint_level);
+            StudyStore.activeHints = existing;
+            const hintsBox = document.getElementById("socratic-hints-box");
+            if (hintsBox) {
+              hintsBox.innerHTML = StudyStore.activeHints.map((h) =>
+                `<div class="note-item" style="margin:6px 0;padding:8px 10px;"><span class="pill ok">L${esc(h.hint_level)}</span> ${esc(h.hint_text)}</div>`
+              ).join("");
+            } else {
+              render();
+            }
+            showToast(`已生成 L${r.result.hint_level} 无剧透提示`);
+          } else if (act === "confirm-after-recall") {
+            const r = await StudyApi.post("/api/study/confirm", { memory_id: id, version: ver });
+            showToast(r.result.confirmed ? "已确认钉为永久记忆" : ("未确认：" + r.result.confirm_blocked_reason), r.result.confirmed ? "ok" : "error");
+            await StudyStore.refresh();
+          } else if (act === "open-ticket") {
+            StudyStore.clearTicket();
+            const r = await StudyApi.post("/api/study/ticket/reflection", { memory_id: id, version: ver, field_keys: ["reflection"] });
+            if (!r.result.opened) throw new Error(r.result.reason || "票据签发失败");
+            const totalTtl = Math.max(1, r.result.expires_in_seconds);
+            const deadline = Date.now() + totalTtl * 1000;
+            StudyStore.ticketState = { values: r.result.values, remaining: r.result.expires_in_seconds };
+            const existingBox = document.getElementById("ticket-box");
+            if (existingBox) existingBox.remove();
+            const panel = document.getElementById("quiz-workspace") || document.querySelector("#view-root .grid-2 > .card:last-child");
+            if (panel) {
+              const wrap = document.createElement("div");
+              wrap.innerHTML = `
+                <div class="ticket-box" id="ticket-box">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <strong>5 秒短时内存票据已兑现</strong>
+                    <span id="ticket-rem-pill" class="pill ok">剩余 ${r.result.expires_in_seconds.toFixed(1)}s 自动收回</span>
+                  </div>
+                  <div id="ticket-rem-meter" class="meter"><div id="ticket-rem-bar" style="width:100%"></div></div>
+                  <div class="raw-box" style="margin-top:8px;">${esc(JSON.stringify(r.result.values, null, 2))}</div>
+                </div>`;
+              panel.appendChild(wrap.firstElementChild);
+            } else {
+              render();
+            }
+            StudyStore.ticketTimer = setInterval(() => {
+              const rem = (deadline - Date.now()) / 1000;
+              if (rem <= 0) {
+                StudyStore.clearTicket();
+                const box = document.getElementById("ticket-box");
+                if (box) box.remove();
+                showToast("5 秒短时票据已过期并自动收回敏感内容");
+                return;
+              }
+              StudyStore.ticketState.remaining = rem;
+              const pill = document.getElementById("ticket-rem-pill");
+              const meter = document.getElementById("ticket-rem-meter");
+              const bar = document.getElementById("ticket-rem-bar");
+              if (pill) {
+                pill.textContent = "剩余 " + rem.toFixed(1) + "s 自动收回";
+                pill.className = "pill " + (rem > 1.5 ? "ok" : "danger");
+              }
+              if (meter) meter.className = "meter " + (rem > 1.5 ? "" : "danger");
+              if (bar) bar.style.width = Math.max(0, Math.min(100, (rem / totalTtl) * 100)) + "%";
+            }, 250);
+          } else if (act === "quick-search-term") {
+            const q = btn.getAttribute("data-query") || "";
+            const r = await StudyApi.post("/api/study/search/hybrid", {
+              query: q,
+              limit: Number(StudyStore.prefs.search_limit || 10),
+            });
+            StudyStore.lastSearchResult = r.result;
+            render();
+            const qInp = document.getElementById("input-search-query");
+            if (qInp) qInp.value = q;
+          } else if (act === "edit-term") {
+            const ck = btn.getAttribute("data-ck");
+            const tc = btn.getAttribute("data-course");
+            const found = s && s.glossary_terms
+              ? s.glossary_terms.find((t) => t.canonical_key === ck && t.course_id === tc)
+              : null;
+            if (found) {
+              StudyStore.editingTerm = found;
+              render();
+              const f = document.getElementById("form-term");
+              if (f && f.scrollIntoView) f.scrollIntoView({ behavior: StudyStore.prefs.reduce_motion ? "auto" : "smooth", block: "nearest" });
+            }
+          } else if (act === "arm-erase") {
+            StudyStore.armedEraseId = id;
+            render();
+          } else if (act === "cancel-erase") {
+            StudyStore.armedEraseId = null;
+            render();
+          } else if (act === "del-term") {
+            const r = await StudyApi.post("/api/study/glossary/delete", {
+              canonical_key: btn.getAttribute("data-ck"),
+              term_course: btn.getAttribute("data-course"),
+            });
+            if (!r.result || !r.result.deleted) {
+              showToast("未找到可删除的术语条目", "error");
+            } else {
+              showToast("术语已删除");
+            }
+            await StudyStore.refresh();
+          } else if (act === "clock-adv") {
+            await StudyApi.post("/api/study/clock", { advance_days: Number(btn.getAttribute("data-days")) });
+            showToast("模拟时钟已推进");
+            await StudyStore.refresh();
+          } else if (act === "forget-soft") {
+            const r = await StudyApi.post("/api/study/forget", { memory_id: id, erase_text: false });
+            if (!r.result || !r.result.forgotten) {
+              showToast("逻辑遗忘未生效（可能已遗忘或权限不足）", "error");
+            } else {
+              showToast("已逻辑遗忘（隐藏 + 墓碑，保留原文供审计）");
+            }
+            await StudyStore.refresh();
+          } else if (act === "forget-erase") {
+            const r = await StudyApi.post("/api/study/forget", { memory_id: id, erase_text: true });
+            if (!r.result || !r.result.forgotten) {
+              showToast("物理擦除未生效（可能权限不足或记忆不存在）", "error");
+            } else {
+              showToast("已物理擦除主库与旁路库原文，并写入防重放墓碑");
+            }
+            await StudyStore.refresh();
+          }
+        } catch (e) { showToast(e.message, "error"); }
+      };
+    });
+  }
+

@@ -754,6 +754,20 @@ class StudyLedgerModulesTest(unittest.TestCase):
                     now=self.t0,
                 )
 
+    def test_guardrail_reexports_match_modular_submodules(self) -> None:
+        import layered_memory.study_guardrail as sg
+        import layered_memory.study_prefs as sp
+        import layered_memory.study_schema as ss
+
+        self.assertIs(sg.DEFAULT_USER_PREFS, sp.DEFAULT_USER_PREFS)
+        self.assertIs(sg.validate_user_prefs, sp.validate_user_prefs)
+        self.assertIs(sg.VALID_THEMES, sp.VALID_THEMES)
+        self.assertIs(sg._STUDY_SCHEMA, ss._STUDY_SCHEMA)
+        self.assertIs(sg.REVIEW_INTERVAL_DAYS, ss.REVIEW_INTERVAL_DAYS)
+        self.assertIs(sg.DECAY_MILESTONE_DAYS, ss.DECAY_MILESTONE_DAYS)
+        self.assertIs(sg.DEFAULT_PASS_THRESHOLD, ss.DEFAULT_PASS_THRESHOLD)
+        self.assertIs(sg._course_key, ss._course_key)
+
 
 if __name__ == "__main__":
     unittest.main()
