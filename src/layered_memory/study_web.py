@@ -306,6 +306,21 @@ class StudyWebApp:
 
     def render_index_html(self) -> str:
         html = self.ui_html_path.read_text(encoding="utf-8")
+        assets_dir = self.ui_html_path.parent / "study_assets"
+        if "/*__STUDY_UI_CSS__*/" in html:
+            css_text = (assets_dir / "study_ui.css").read_text(encoding="utf-8")
+            html = html.replace("/*__STUDY_UI_CSS__*/", css_text)
+        if "/*__STUDY_UI_JS__*/" in html:
+            js_parts = [
+                (assets_dir / name).read_text(encoding="utf-8")
+                for name in (
+                    "study_ui_store.js",
+                    "study_ui_views_core.js",
+                    "study_ui_views_tools.js",
+                    "study_ui_events.js",
+                )
+            ]
+            html = html.replace("/*__STUDY_UI_JS__*/", "\n".join(js_parts))
         bootstrap = {
             "version": __version__,
             "owner": self.owner,

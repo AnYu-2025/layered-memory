@@ -2,6 +2,39 @@
 
 [![ci](https://github.com/ohGGBob/layered-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/ohGGBob/layered-memory/actions/workflows/ci.yml)
 
+> ## 学迹（StudyLedger）· 第二十届全国大学生软件创新大赛（赛题 1）30 秒评审导航
+>
+> **一句话定位**：面向大学生的**离线可信学习账本与端侧 AI 记忆护栏 Android 应用**（可飞行模式运行的 Chaquopy 独立 APK + 零外部依赖本地 PWA），解决 AI 学习助手中“OCR 错字永久污染、过期勘误混淆与盲目代答”三大痛点。
+>
+> **六步端侧离线闭环**：
+> 1. **离线多模态感知**：Android 端 Google ML Kit 中文 OCR 拍板书/PPT + 离线优先语音输入 + `ACTION_SEND` 分享入库；
+> 2. **本地脱敏与错字检测**：外发前正则脱敏密钥/手机号/学号/反思行，启发式检测常见中文专业课 OCR 错字；
+> 3. **双栏纠错保原证**：修正摘要时强制保留 `observed` 原文与 `correction_logs` 审计，勘误按证据覆盖；
+> 4. **护栏主动回忆防假会**：独立 `1d / 3d / 7d` 主动回忆检验通过后才允许钉 `permanent`，敏感反思走 5 秒内存票据；
+> 5. **离线声明核验（Grounding）**：只读核对笔记或答案声明为 `supported` / `weakly_supported` / `contradicted` / `ungrounded`；
+> 6. **跨端安全接力与双库备份**：原生 SAF 离线 JSON 同步包（`sync_bundle.py`）+ Argon2id / AES-256-GCM `.lmb` 双库加密备份（与桌面端互通校验）。
+>
+> **AI 架构分层声明（回应“AI 含金量”）**：本作品采用**双层分工**——上层负责**端侧神经/多模态感知与可选无状态 LLM**（Google ML Kit 离线中文 OCR、端侧语音、可选 HTTPS+SSRF 校验的 `OpenAICompatibleStatelessProvider`）；下层负责**确定性可信记忆治理护栏**（`study_guardrail` / `grounding` / `packer` / `consolidate` / `policy`）。核验与防污染护栏**故意不使用黑盒大模型自检**，以杜绝二次幻觉、保障手机端可预测延迟与可审计溯源。
+>
+> **30 秒体验入口**：
+> - **Android 独立离线 APK**：构建与安装说明见 [`android-standalone/README.md`](android-standalone/README.md)（支持原生 SAF 离线同步与 `.lmb` 加密导出）
+> - **桌面/浏览器一键体验 PWA**：`layered-memory-study --ephemeral --seed-demo --open-browser`（默认折叠高级实验与压测工具）
+> - **全量工程门禁复现**：`python scripts/verify_all.py --require-types --packaging`
+>
+> | 评审文档 | 作用 |
+> | --- | --- |
+> | [`docs/STUDYLEDGER.md`](docs/STUDYLEDGER.md) | 方案 B 模块总览、AI 分层边界与诚实声明 |
+> | [`docs/PROVENANCE.md`](docs/PROVENANCE.md) | 原创溯源（`upstream/` 为团队早期原型）、Git 贡献者占位与依赖许可 |
+> | [`docs/EXPERIMENTS-GUIDE.md`](docs/EXPERIMENTS-GUIDE.md) | 实验一/二/三采集模板、配额校验与真机压测步骤 |
+> | [`android-standalone/README.md`](android-standalone/README.md) | Chaquopy + ML Kit 离线独立 APK 构建与安全边界 |
+> | [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) | Schema v4 分层记忆原理说明（论文体） |
+>
+> **当前进度诚实徽章**：软件工程、端侧离线 APK、跨端同步与双端 CI 闭环**已完成**；真实专业课对照语料（实验一）、物理 OPPO 真机压测（实验二）与校园 48h 闭卷试点（实验三）**尚未回填实测数据**，模板保持 `template_unfilled`、`p_value: null`，绝不虚构任何指标。
+
+---
+
+## 底层引擎与开发者总览
+
 Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字段、带票读详情、证据裁决、领养关系，以及按 owner 执行的分阶段衰减。
 
 - **原理说明（论文体）**：[docs/PRINCIPLES.md](docs/PRINCIPLES.md)
@@ -33,7 +66,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警、声明溯源/主张接地与零依赖离线同步包等表征测试。全量 **1004** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警、声明溯源/主张接地与零依赖离线同步包等表征测试。全量 **1008** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 

@@ -1,0 +1,423 @@
+"""StudyLedger active-recall quiz, confirmation gate, ticket reveal, and decay forecast."""
+
+# SPDX-License-Identifier: MIT
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+from contextlib import closing
+from copy import copy
+from pathlib import Path
+from typing import Any, Iterable
+
+from layered_memory.batch import _audit_connect
+from layered_memory.service import DAY, Access, MemoryService, stamp
+from layered_memory.study_schema import (
+    DECAY_MILESTONE_DAYS,
+    DEFAULT_PASS_THRESHOLD,
+    REVIEW_INTERVAL_DAYS,
+    _normalize_match_text,
+    _review_concepts,
+    _safe_prefix_hint,
+)
+from layered_memory.study_transaction import paired_reader, paired_transaction
+
+
+def get_recall_quiz_impl(
+    svc: MemoryService,
+    sidecar_path: Path,
+    access: Access,
+    memory_id: str,
+    *,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """Return a spoiler-free pedagogical guardrail prompt (never leaks full summary)."""
+    eff_now = stamp(now)
+    with paired_reader(svc, sidecar_path) as conn:
+        # Reuse MemoryService's visibility checks against this snapshot
+        # without rebinding the shared service or opening a new reader.
+        reader = copy(svc)
+        reader._bound_db = conn
+        reader._read_only = True
+        live = reader.get_memory(access, memory_id, now=eff_now)
+        if live is None:
+            return None
+        card_row = conn.execute(
+            "SELECT * FROM study.study_cards WHERE owner = ? AND memory_id = ?",
+            (access.owner, memory_id),
+        ).fetchone()
+        sched_row = conn.execute(
+            "SELECT * FROM study.review_schedule WHERE owner = ? AND memory_id = ?",
+            (access.owner, memory_id),
+        ).fetchone()
+
+    if card_row is None:
+        return None
+
+    concepts = _review_concepts(card_row, live.summary)
+    hints = [
+        f"要点 {i + 1}：{_safe_prefix_hint(c)}（{len(c)} 字/字符）"
+        for i, c in enumerate(concepts[:4])
+    ]
+    sched = {
+        "stage_index": int(sched_row["stage_index"]) if sched_row else 0,
+        "next_review_at": float(sched_row["next_review_at"]) if sched_row else eff_now,
+        "mastered": bool(sched_row["mastered"]) if sched_row else False,
+        "attempt_count": int(sched_row["attempt_count"]) if sched_row else 0,
+        "pass_count": int(sched_row["pass_count"]) if sched_row else 0,
+        "last_passed": bool(sched_row["last_passed"]) if (sched_row and sched_row["last_passed"] is not None) else None,
+    }
+    return {
+        "memory_id": memory_id,
+        "version": live.version,
+        "permanent": live.permanent,
+        "course_id": str(card_row["course_id"]),
+        "lecture_id": str(card_row["lecture_id"]),
+        "canonical_key": str(card_row["canonical_key"]),
+        "source_type": str(card_row["source_type"]),
+        "source_ref": str(card_row["source_ref"]),
+        "recall_prompt": str(card_row["raw_question"]),
+        "concept_count": len(concepts),
+        "hints": hints,
+        "guardrail_active": True,
+        "answer_hidden": True,
+        "has_sensitive_reflection": bool(card_row["has_sensitive_reflection"]),
+        "is_demo": bool(card_row["is_demo"]),
+        "schedule": sched,
+    }
+
+
+def submit_recall_attempt_impl(
+    svc: MemoryService,
+    sidecar_path: Path,
+    access: Access,
+    memory_id: str,
+    response_text: str,
+    *,
+    now: float | None = None,
+    auto_confirm: bool = False,
+    version: int | None = None,
+    pass_threshold: float = DEFAULT_PASS_THRESHOLD,
+) -> dict[str, Any]:
+    """Grade a recall attempt deterministically, update 1d/3d/7d schedule, then reveal."""
+    if isinstance(pass_threshold, bool):
+        raise ValueError("pass_threshold must be a finite number between 0.0 and 1.0")
+    thr = float(pass_threshold)
+    if not math.isfinite(thr) or thr < 0.0 or thr > 1.0:
+        raise ValueError(f"pass_threshold must be within [0.0, 1.0]; got {pass_threshold!r}")
+    eff_now = stamp(now)
+    with paired_transaction(svc, sidecar_path) as (tx, conn):
+        live = tx.get_memory(access, memory_id, now=eff_now)
+        if live is None:
+            raise ValueError(f"Memory {memory_id!r} is not live for this access")
+
+        if version is not None and (isinstance(version, bool) or version != live.version):
+            raise ValueError("Quiz version changed. Restart the quiz before submitting.")
+        card_row = conn.execute(
+            "SELECT * FROM study.study_cards WHERE owner = ? AND memory_id = ?",
+            (access.owner, memory_id),
+        ).fetchone()
+        sched_row = conn.execute(
+            "SELECT * FROM study.review_schedule WHERE owner = ? AND memory_id = ?",
+            (access.owner, memory_id),
+        ).fetchone()
+
+        if card_row is None:
+            raise ValueError(f"Study card not found for memory {memory_id!r}")
+
+        concepts = _review_concepts(card_row, live.summary)
+        resp_norm = _normalize_match_text(response_text)
+        matched: list[str] = []
+        missing: list[str] = []
+        for c in concepts:
+            if resp_norm and _normalize_match_text(c) in resp_norm:
+                matched.append(c)
+            else:
+                missing.append(c)
+        if not concepts:
+            score = 1.0 if resp_norm else 0.0
+        else:
+            score = len(matched) / len(concepts)
+        passed = score >= float(pass_threshold)
+
+        cur_stage = int(sched_row["stage_index"]) if sched_row else 0
+        attempts = (int(sched_row["attempt_count"]) if sched_row else 0) + 1
+        passes = (int(sched_row["pass_count"]) if sched_row else 0) + (1 if passed else 0)
+        mastered = bool(sched_row["mastered"]) if sched_row else False
+
+        if passed:
+            next_stage = min(len(REVIEW_INTERVAL_DAYS) - 1, cur_stage + 1)
+            if cur_stage >= len(REVIEW_INTERVAL_DAYS) - 1:
+                mastered = True
+            next_review_at = eff_now + REVIEW_INTERVAL_DAYS[next_stage] * DAY
+        else:
+            next_stage = cur_stage
+            next_review_at = eff_now + REVIEW_INTERVAL_DAYS[0] * DAY
+
+        conn.execute(
+            """INSERT INTO study.review_attempts (
+                   owner, memory_id, memory_version, response_text, score, passed,
+                   matched_concepts_json, missing_concepts_json, grader, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                access.owner,
+                memory_id,
+                live.version,
+                response_text,
+                round(score, 4),
+                1 if passed else 0,
+                json.dumps(matched, ensure_ascii=False),
+                json.dumps(missing, ensure_ascii=False),
+                "deterministic_concept_coverage",
+                eff_now,
+            ),
+        )
+        conn.execute(
+            """INSERT INTO study.review_schedule (
+                   memory_id, owner, course_id, stage_index, next_review_at,
+                   last_attempt_at, last_passed, last_score, mastered, attempt_count, pass_count
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(memory_id) DO UPDATE SET
+                   stage_index = excluded.stage_index,
+                   next_review_at = excluded.next_review_at,
+                   last_attempt_at = excluded.last_attempt_at,
+                   last_passed = excluded.last_passed,
+                   last_score = excluded.last_score,
+                   mastered = excluded.mastered,
+                   attempt_count = excluded.attempt_count,
+                   pass_count = excluded.pass_count""",
+            (
+                memory_id,
+                access.owner,
+                str(card_row["course_id"]),
+                next_stage,
+                next_review_at,
+                eff_now,
+                1 if passed else 0,
+                round(score, 4),
+                1 if mastered else 0,
+                attempts,
+                passes,
+            ),
+        )
+
+        confirmed = False
+        new_version = live.version
+        blocked_reason: str | None = None
+        if auto_confirm:
+            if passed:
+                v = tx.confirm_memory(
+                    access,
+                    memory_id,
+                    live.version,
+                    include_summary=True,
+                    now=eff_now,
+                )
+                if v is not None:
+                    confirmed = True
+                    new_version = int(v)
+                else:
+                    blocked_reason = "confirm_rejected_by_service"
+            else:
+                blocked_reason = "recall_check_not_passed"
+
+    return {
+        "memory_id": memory_id,
+        "score": round(score, 4),
+        "pass_threshold": float(pass_threshold),
+        "passed": passed,
+        "grader": "deterministic_concept_coverage",
+        "matched_concepts": matched,
+        "missing_concepts": missing,
+        "verified_summary": live.summary,
+        "summary_redacted_l1": live.level == "L1" and live.summary is None,
+        "version": new_version,
+        "confirmed": confirmed,
+        "confirm_blocked_reason": blocked_reason,
+        "schedule": {
+            "stage_index": next_stage,
+            "next_interval_days": REVIEW_INTERVAL_DAYS[next_stage] if passed else REVIEW_INTERVAL_DAYS[0],
+            "next_review_at": next_review_at,
+            "mastered": mastered,
+            "attempt_count": attempts,
+            "pass_count": passes,
+        },
+    }
+
+
+def confirm_after_recall_impl(
+    svc: MemoryService,
+    sidecar_path: Path,
+    access: Access,
+    memory_id: str,
+    version: int,
+    *,
+    field_keys: Iterable[str] = (),
+    now: float | None = None,
+    force_unverified: bool = False,
+) -> dict[str, Any]:
+    """Confirm a memory as permanent only after a passing recall check (unless forced)."""
+    eff_now = stamp(now)
+    with paired_transaction(svc, sidecar_path) as (tx, conn):
+        passed_row = conn.execute(
+            """SELECT id FROM study.review_attempts
+               WHERE owner = ? AND memory_id = ? AND memory_version = ? AND passed = 1
+               LIMIT 1""",
+            (access.owner, memory_id, int(version)),
+        ).fetchone()
+
+        has_passed = passed_row is not None
+        if not has_passed and not force_unverified:
+            return {
+                "confirmed": False,
+                "memory_id": memory_id,
+                "version": None,
+                "recall_verified": False,
+                "confirm_blocked_reason": "recall_check_not_passed",
+            }
+        new_v = tx.confirm_memory(
+            access,
+            memory_id,
+            int(version),
+            include_summary=True,
+            field_keys=tuple(field_keys),
+            now=eff_now,
+        )
+    return {
+        "confirmed": new_v is not None,
+        "memory_id": memory_id,
+        "version": int(new_v) if new_v is not None else None,
+        "recall_verified": has_passed,
+        "forced": bool(force_unverified and not has_passed),
+        "confirm_blocked_reason": None if new_v is not None else "confirm_rejected_by_service",
+    }
+
+
+def reveal_reflection_ticket_impl(
+    svc: MemoryService,
+    access: Access,
+    memory_id: str,
+    version: int,
+    *,
+    query: str = "",
+    field_keys: Iterable[str] = ("reflection",),
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Issue an in-process 5s monotonic ticket and open sensitive reflection fields."""
+    eff_now = stamp(now)
+    keys = [str(k) for k in field_keys if str(k).strip()]
+    if not keys:
+        return {"issued": False, "reason": "no_field_keys", "values": {}}
+
+    live = svc.get_memory(access, memory_id, now=eff_now)
+    if live is None:
+        return {"issued": False, "reason": "memory_not_live", "values": {}}
+    eff_query = query.strip() or (live.summary or "")
+    try:
+        catalogued = svc.field_catalog(
+            access,
+            eff_query,
+            memory_id,
+            int(version),
+            max_depth=10,
+            now=eff_now,
+        )
+    except PermissionError as exc:
+        return {"issued": False, "reason": f"permission_denied:{exc}", "values": {}}
+
+    if catalogued is None:
+        return {"issued": False, "reason": "catalog_unavailable", "values": {}}
+
+    _search, token = catalogued
+    expires_in = 5.0
+    values = svc.open_details(access, token, keys, now=eff_now)
+    if values is None:
+        return {
+            "issued": True,
+            "opened": False,
+            "reason": "ticket_open_failed",
+            "expires_in_seconds": expires_in,
+            "values": {},
+        }
+    return {
+        "issued": True,
+        "opened": True,
+        "expires_in_seconds": expires_in,
+        "token_ttl_note": "5-second monotonic in-process ticket; expires automatically",
+        "available_keys": list(values.keys()),
+        "values": dict(values),
+    }
+
+
+def forecast_decay_on(db: sqlite3.Connection, access: Access, eff_now: float) -> list[dict[str, Any]]:
+    """Read-only forecast against MemoryService's 30/45/60/75/90d decay ladder."""
+    if access.project:
+        rows = db.execute(
+            """SELECT * FROM main.memories
+               WHERE owner = ? AND forgotten = 0
+                 AND ((scope = 'project' AND scope_ref = ?) OR scope = 'user')
+               ORDER BY started ASC, id ASC""",
+            (access.owner, access.project),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            """SELECT * FROM main.memories
+               WHERE owner = ? AND forgotten = 0 AND scope = 'user'
+               ORDER BY started ASC, id ASC""",
+            (access.owner,),
+        ).fetchall()
+    mids = [str(r["id"]) for r in rows]
+    non_perm_counts: dict[str, int] = {}
+    for start in range(0, len(mids), 500):
+        chunk = mids[start : start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        for f_row in db.execute(
+            f"""SELECT memory_id, COUNT(*) AS cnt FROM main.fields
+                WHERE memory_id IN ({placeholders}) AND deleted IS NULL AND permanent = 0
+                GROUP BY memory_id""",
+            chunk,
+        ).fetchall():
+            non_perm_counts[str(f_row["memory_id"])] = int(f_row["cnt"])
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        mid = str(r["id"])
+        started = float(r["started"])
+        age_days = max(0.0, (eff_now - started) / DAY)
+        next_m: int | None = None
+        for mark in DECAY_MILESTONE_DAYS:
+            if age_days < mark:
+                next_m = mark
+                break
+        non_perm_fields = non_perm_counts.get(mid, 0)
+        perm = bool(r["permanent"])
+        summary_live = bool(r["summary"])
+        status = "permanent_pinned" if perm else ("summary_cleared" if not summary_live else "aging")
+        out.append({
+            "memory_id": mid,
+            "scope": str(r["scope"]),
+            "canonical_key": str(r["canonical_key"] or r["fact_key"] or ""),
+            "summary_preview": (str(r["summary"])[:48] if r["summary"] else None),
+            "age_days": round(age_days, 1),
+            "next_milestone_day": next_m,
+            "days_until_next": round(next_m - age_days, 1) if next_m is not None else None,
+            "non_permanent_fields": non_perm_fields,
+            "permanent": perm,
+            "status": status,
+            "forecast_only": True,
+        })
+    return out
+
+
+def forecast_decay_impl(
+    svc: MemoryService,
+    access: Access,
+    *,
+    now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Open a read-only transaction on the primary DB and forecast decay."""
+    eff_now = stamp(now)
+    with closing(_audit_connect(svc.path)) as db:
+        db.execute("BEGIN")
+        return forecast_decay_on(db, access, eff_now)

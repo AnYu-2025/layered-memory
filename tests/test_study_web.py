@@ -1447,9 +1447,8 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertEqual(hit_again.summary, "desktop lunch is wonton noodles")
 
     def test_sync_bundle_ui_clears_preview_on_course_or_content_change(self) -> None:
-        html = (Path(__file__).resolve().parents[1] / "src" / "layered_memory" / "study_ui.html").read_text(
-            encoding="utf-8"
-        )
+        app, _port = self._start_server()
+        html = app.render_index_html()
         self.assertIn("function invalidateSyncPreview()", html)
         self.assertIn("function clearSyncState()", html)
         self.assertIn("clearSyncState();", html)
@@ -1512,6 +1511,34 @@ class StudyWebServerTest(unittest.TestCase):
                 port, "/api/study/sync/preview", app, {"bundle": json.loads(bundle_json)}
             )
             self.assertEqual(st_obj, 200, preview_obj)
+
+    def test_modular_study_ui_inlines_assets_and_folds_advanced_tools(self) -> None:
+        app, port = self._start_server()
+        st_html, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st_html, 200)
+        assert isinstance(html, str)
+        for marker in ("/*__STUDY_UI_CSS__*/", "/*__STUDY_UI_JS__*/", "__STUDY_BOOTSTRAP_JSON__"):
+            self.assertNotIn(marker, html)
+        for token in (
+            'id="advanced-eval-tools"',
+            'class="card advanced-tools"',
+            'id="card-sync-bundle"',
+            'id="btn-run-eval-smoke"',
+            'id="sel-bench-preset"',
+            'id="btn-run-scale-bench"',
+            'id="form-pilot-enroll"',
+            'id="btn-run-pilot-smoke"',
+            'id="form-pilot-quiz"',
+            "bindSyncBundleEvents();",
+            "bindGlobalEvents();",
+            "window.__studyReceiveNativeInput",
+        ):
+            self.assertIn(token, html)
+        # Ensure the <details id="advanced-eval-tools"> is collapsed by default when no results exist
+        self.assertIn(
+            'StudyStore.advancedToolsOpen || StudyStore.benchResult || StudyStore.evalSmokeResult || StudyStore.pilotSmokeResult || StudyStore.lastPilotEnroll',
+            html,
+        )
 
 
 if __name__ == "__main__":

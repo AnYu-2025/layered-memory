@@ -1,0 +1,632 @@
+  // --- Partial UI Helpers ---
+  function renderDraftFeedbackHtml(draft) {
+    if (!draft) return "";
+    const hasFixes = (draft.suspect_ocr_spans || []).some((sp) => sp.suggested);
+    return `
+      <div class="ticket-box" id="draft-feedback" style="margin-top:10px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="pill ok">来源：${esc(draft.draft_origin)}（无状态抽取）</span>
+          <span class="pill ${draft.desensitization.redaction_count > 0 ? "demo" : "ok"}">已脱敏 ${esc(draft.desensitization.redaction_count)} 处敏感片段</span>
+          ${draft.matched_glossary_keys.length ? `<span class="pill">命中术语：${draft.matched_glossary_keys.map(esc).join("、")}</span>` : ""}
+        </div>
+        ${draft.suspect_ocr_spans.length ? `
+          <div class="banner" style="margin:8px 0 0;">
+            <strong>疑似 OCR 错字/乱码提醒：</strong>
+            ${draft.suspect_ocr_spans.map((sp) => `<code>${esc(sp.span)}</code>${sp.suggested ? " → 建议核对为 <strong>" + esc(sp.suggested) + "</strong>" : ""}`).join("；")}
+            ${hasFixes ? `<div class="btn-row" style="margin-top:8px;"><button type="button" class="btn teal sm" id="btn-apply-ocr-fix">一键应用 OCR 纠错建议</button></div>` : ""}
+          </div>` : ""}
+      </div>`;
+  }
+
+  function renderCardListItems(s) {
+    const filterMode = StudyStore.cardFilter || "all";
+    const kw = (StudyStore.cardSearch || "").trim().toLowerCase();
+    const filteredCards = s.cards.filter((c) => {
+      if (filterMode === "pending" && (c.forgotten || c.permanent)) return false;
+      if (filterMode === "permanent" && (c.forgotten || !c.permanent)) return false;
+      if (filterMode === "demo" && !c.is_demo) return false;
+      if (kw) {
+        const hay = [
+          c.canonical_key, c.lecture_id, c.summary || "",
+          c.source_ref || "", (c.key_concepts || []).join(" "),
+        ].join(" ").toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+    if (!filteredCards.length) {
+      return '<p class="muted">当前筛选或搜索条件下暂无知识卡。可切换筛选标签、清空关键词，或点击顶部「载入操作系统演示课」。</p>';
+    }
+    return filteredCards.map((c) => {
+      const badges = [];
+      if (c.is_demo) badges.push('<span class="pill demo">演示数据</span>');
+      if (c.forgotten) {
+        badges.push(c.text_erased ? '<span class="pill danger">已物理擦除</span>' : '<span class="pill danger">已逻辑遗忘</span>');
+      } else if (c.permanent) {
+        badges.push('<span class="pill ok">已确认永久</span>');
+      } else {
+        badges.push('<span class="pill">待巩固</span>');
+      }
+      if (c.source_type === "errata") badges.push('<span class="pill ok">勘误证据</span>');
+      const conceptsHtml = (c.key_concepts && c.key_concepts.length && !c.text_erased)
+        ? `<div class="concept-tags">${c.key_concepts.map((k) => `<span class="concept-tag">${esc(k)}</span>`).join("")}</div>`
+        : "";
+      return `
+        <div class="note-item">
+          <div class="note-head">
+            <span class="note-title">${esc(c.canonical_key)} · ${esc(c.lecture_id)}</span>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">${badges.join("")}</div>
+          </div>
+          <div>${esc(c.summary || (c.text_erased ? "[原文与摘要已擦除]" : "[摘要已清空/衰减]"))}</div>
+          ${conceptsHtml}
+          <div class="note-sub" style="margin-top:4px;">
+            来源：${esc(c.source_type)} ${c.source_ref ? "(" + esc(c.source_ref) + ")" : ""} ·
+            v${esc(c.version)} / srev=${esc(c.summary_revision)}
+            ${c.has_sensitive_reflection ? " · 含敏感反思字段(需5秒票据)" : ""}
+          </div>
+          ${!c.forgotten ? `
+            <div class="btn-row" style="margin-top:8px;">
+              <button class="btn secondary sm" data-action="pick-correct" data-id="${esc(c.memory_id)}">双栏纠错</button>
+              <button class="btn teal sm" data-action="pick-quiz" data-id="${esc(c.memory_id)}">护栏复习</button>
+            </div>` : ""}
+        </div>`;
+    }).join("");
+  }
+
+  function bindCardActionButtons(scopeEl) {
+    (scopeEl || document).querySelectorAll("[data-action='pick-correct'], [data-action='pick-quiz']").forEach((btn) => {
+      btn.onclick = async () => {
+        const act = btn.getAttribute("data-action");
+        const id = btn.getAttribute("data-id");
+        try {
+          if (act === "pick-correct") {
+            StudyStore.selectedCardId = id;
+            StudyRouter.go("correct");
+          } else if (act === "pick-quiz") {
+            const r = await StudyApi.post("/api/study/quiz/start", { memory_id: id });
+            StudyStore.activeQuiz = r.result;
+            StudyStore.lastQuizResult = null;
+            StudyStore.activeHints = [];
+            StudyRouter.go("review");
+            scrollQuizIntoViewMobile();
+          }
+        } catch (e) { showToast(e.message, "error"); }
+      };
+    });
+  }
+
+  function scrollQuizIntoViewMobile() {
+    if (window.innerWidth <= 768) {
+      setTimeout(() => {
+        const ws = document.getElementById("quiz-workspace");
+        if (ws && ws.scrollIntoView) ws.scrollIntoView({ behavior: StudyStore.prefs.reduce_motion ? "auto" : "smooth", block: "start" });
+      }, 40);
+    }
+  }
+
+  function bindApplyOcrFixButton() {
+    const btn = document.getElementById("btn-apply-ocr-fix");
+    if (!btn) return;
+    btn.onclick = () => {
+      const draft = StudyStore.lastDraftResult;
+      const form = document.getElementById("form-capture");
+      if (!draft || !form) return;
+      const sumEl = form.querySelector('[name="summary"]');
+      if (!sumEl) return;
+      let val = sumEl.value;
+      let fixed = 0;
+      (draft.suspect_ocr_spans || []).forEach((sp) => {
+        if (sp.span && sp.suggested && val.includes(sp.span)) {
+          val = val.split(sp.span).join(sp.suggested);
+          fixed += 1;
+        }
+      });
+      sumEl.value = val;
+      showToast(fixed > 0 ? `已应用 ${fixed} 处 OCR 纠错建议至摘要草稿` : "当前摘要中未检测到需替换的错字");
+    };
+  }
+
+  // --- Views ---
+  function renderCapture(s) {
+    const activeCards = s.cards.filter((c) => !c.forgotten);
+    const permanentCount = activeCards.filter((c) => c.permanent).length;
+    const dueCount = s.due_reviews.length;
+    const queued = OfflineQueue.list(StudyStore.course);
+    const defaultLec = StudyStore.prefs.default_lecture || StudyStore.lecture;
+    const defaultSrc = StudyStore.prefs.default_source_type || "ocr_board";
+
+    const queueHtml = `
+      <details class="card m-fold" style="margin-top:14px;" open>
+        <summary>手机离线暂存队列（${queued.length} 条）</summary>
+        <p class="muted" style="margin-top:8px;">仅缓存待同步笔记草稿至本机浏览器 <code>localStorage</code>，绝不存储操作者令牌或 5 秒票据内容。</p>
+        ${queued.length ? `<div class="note-sub" style="margin:6px 0;">${queued.map((q, i) => `${i + 1}. ${esc(q.canonical_key || "未命名")} — ${esc(String(q.question || "").slice(0, 28))}`).join("<br>")}</div>` : ""}
+        <div class="btn-row" style="margin-top:8px;">
+          <button type="button" class="btn teal sm" id="btn-sync-offline" ${queued.length ? "" : "disabled"}>一键同步全部</button>
+          <button type="button" class="btn secondary sm" id="btn-clear-offline" ${queued.length ? "" : "disabled"}>清空队列</button>
+        </div>
+      </details>`;
+
+    const filterMode = StudyStore.cardFilter || "all";
+    const cntAll = s.cards.length;
+    const cntPending = s.cards.filter((c) => !c.forgotten && !c.permanent).length;
+    const cntPerm = s.cards.filter((c) => !c.forgotten && c.permanent).length;
+    const cntDemo = s.cards.filter((c) => c.is_demo).length;
+
+    return `
+      <div class="grid-3" style="margin-bottom:14px;">
+        <div class="card" style="margin:0;"><div class="stat-num">${activeCards.length}</div><div class="stat-label">当前课程有效知识卡</div></div>
+        <div class="card" style="margin:0;"><div class="stat-num">${dueCount}</div><div class="stat-label">待主动回忆复习（1d/3d/7d）</div></div>
+        <div class="card" style="margin:0;"><div class="stat-num">${permanentCount}</div><div class="stat-label">已检验钉为永久</div></div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <div class="card">
+            <h2>智能草稿抽取与隐私脱敏（OCR/ASR 原文 → 结构化草稿）</h2>
+            <p class="muted">抽取前自动脱敏手机号、邮箱、学号、身份证号、密钥与个人反思行，并标记常见 OCR 错字（零外部 API 调用）。</p>
+            <div class="btn-row" id="native-multimodal-bar" style="margin:8px 0;">
+              <button type="button" class="btn secondary sm" id="btn-native-camera-ocr">拍照板书 OCR</button>
+              <button type="button" class="btn secondary sm" id="btn-native-gallery-ocr">相册图片 OCR</button>
+              <button type="button" class="btn secondary sm" id="btn-native-voice-asr">课堂语音转写</button>
+            </div>
+            <label for="ingest-raw-text">粘贴或端侧采集原始 OCR / 语音转写片段</label>
+            <textarea id="ingest-raw-text" placeholder="例如：缺页中段发生时从磁盘调入页面；联系 13800138000"></textarea>
+            <div class="btn-row" style="margin-top:8px;">
+              <select id="ingest-source-type" style="width:auto;min-width:150px;">
+                <option value="ocr_board" ${defaultSrc === "ocr_board" ? "selected" : ""}>板书/PPT OCR</option>
+                <option value="asr_voice" ${defaultSrc === "asr_voice" ? "selected" : ""}>课堂语音转写</option>
+                <option value="manual_note" ${defaultSrc === "manual_note" ? "selected" : ""}>手写/文字批注</option>
+              </select>
+              <button type="button" class="btn teal sm" id="btn-extract-draft">本地脱敏抽取并回填表单</button>
+            </div>
+            <div id="draft-feedback-slot">${renderDraftFeedbackHtml(StudyStore.lastDraftResult)}</div>
+          </div>
+          <div class="card">
+            <h2>随身采集新学习记录</h2>
+            <p class="muted">原文先落 points（防重放），再生成课程作用域内知识卡草稿。</p>
+            <form id="form-capture">
+              <label>课次 / 会话</label>
+              <input type="text" name="lecture" value="${esc(defaultLec)}" required>
+              <label>概念规范键 canonical_key</label>
+              <input type="text" name="canonical_key" placeholder="如：paging-thrashing" required>
+              <label>提问 / 复习线索（护栏模式可见）</label>
+              <input type="text" name="question" placeholder="如：什么是页面抖动？" required>
+              <label>原始 OCR / 语音转写文本（留存溯源）</label>
+              <textarea name="raw_transcript" placeholder="板书 OCR 或课堂转写原文…" required></textarea>
+              <label>知识卡摘要草稿</label>
+              <textarea name="summary" placeholder="提炼后的可检索摘要…" required></textarea>
+              <label>核心得分要点（逗号分隔，用于主动回忆检验）</label>
+              <input type="text" name="key_concepts" placeholder="如：工作集, 频繁换页, CPU利用率下降">
+              <label>来源类型与出处</label>
+              <div class="grid-2" style="gap:8px;">
+                <select name="source_type">
+                  <option value="ocr_board" ${defaultSrc === "ocr_board" ? "selected" : ""}>板书/PPT OCR</option>
+                  <option value="asr_voice" ${defaultSrc === "asr_voice" ? "selected" : ""}>课堂语音转写</option>
+                  <option value="manual_note" ${defaultSrc === "manual_note" ? "selected" : ""}>手写/文字批注</option>
+                </select>
+                <input type="text" name="source_ref" placeholder="如：第9周 PPT P12">
+              </div>
+              <label>敏感个人反思（可选，查看时需 5 秒内存票据）</label>
+              <input type="text" name="reflection" placeholder="如：上次作业这里常漏写边界条件">
+              <div class="btn-row">
+                <button type="submit" class="btn">采集并入库</button>
+                <button type="button" class="btn secondary" id="btn-queue-offline">暂存离线队列</button>
+                <button type="reset" class="btn secondary sm">重置表单</button>
+              </div>
+            </form>
+          </div>
+          ${queueHtml}
+        </div>
+        <div class="card">
+          <h2>课程知识卡（${esc(s.active_course)}）</h2>
+          <input type="text" id="input-card-search" value="${esc(StudyStore.cardSearch)}" placeholder="按规范键、摘要、课次筛选知识卡…" style="margin-bottom:10px;">
+          <div class="chip-row" role="tablist" aria-label="知识卡筛选">
+            <button type="button" class="chip ${filterMode === "all" ? "active" : ""}" data-filter="all">全部 (${cntAll})</button>
+            <button type="button" class="chip ${filterMode === "pending" ? "active" : ""}" data-filter="pending">待巩固 (${cntPending})</button>
+            <button type="button" class="chip ${filterMode === "permanent" ? "active" : ""}" data-filter="permanent">已永久 (${cntPerm})</button>
+            <button type="button" class="chip ${filterMode === "demo" ? "active" : ""}" data-filter="demo">演示数据 (${cntDemo})</button>
+          </div>
+          <div id="cards-list-container">${renderCardListItems(s)}</div>
+        </div>
+      </div>`;
+  }
+
+  function renderCorrect(s) {
+    const alive = s.cards.filter((c) => !c.forgotten);
+    const cur = alive.find((c) => c.memory_id === StudyStore.selectedCardId) || alive[0];
+    const opts = alive.map((c) =>
+      `<option value="${esc(c.memory_id)}" ${cur && c.memory_id === cur.memory_id ? "selected" : ""}>${esc(c.canonical_key)} (${esc(c.lecture_id)}) v${esc(c.version)}</option>`
+    ).join("");
+
+    const logsHtml = s.correction_logs.length === 0
+      ? '<p class="muted">暂无修订日志。</p>'
+      : `<div class="table-wrap"><table><thead><tr><th>版本变化</th><th>字段</th><th>修改前</th><th>修改后</th><th>原因</th><th>保留 observed</th></tr></thead><tbody>` +
+        s.correction_logs.map((l) =>
+          `<tr><td class="mono">v${esc(l.old_version)}→v${esc(l.new_version)}</td><td class="mono">${esc(l.field_name)}</td><td>${esc(l.old_value)}</td><td>${esc(l.new_value)}</td><td>${esc(l.reason || "-")}</td><td>${l.observed_preserved ? "是" : "否"}</td></tr>`
+        ).join("") + `</tbody></table></div>`;
+
+    const errataBox = StudyStore.lastErrataResult ? (() => {
+      const er = StudyStore.lastErrataResult;
+      const prevs = er.previous_cards || [];
+      const prevHtml = prevs.length
+        ? prevs.map((pc) => `
+            <div class="note-item" style="margin:6px 0;padding:8px;">
+              <div class="note-sub">v${esc(pc.version)} · ${esc(pc.lecture_id)} · ${esc(pc.source_ref || pc.source_type)}</div>
+              <div>${esc(pc.summary || "[空]")}</div>
+            </div>`).join("")
+        : '<p class="muted">无历史同键旧笔记。</p>';
+      const nc = er.errata_card;
+      const ncLive = s.cards.find((c) => c.memory_id === nc.memory_id) || {};
+      const ncSummary = ncLive.summary || nc.summary || "[空]";
+      const ncSource = ncLive.source_ref || nc.source_ref || ncLive.source_type || nc.source_type || "errata";
+      return `
+        <div class="ticket-box" style="margin-top:12px;" id="errata-diff-box">
+          <div style="margin-bottom:8px;">
+            <strong>勘误裁决结果：</strong>
+            attested=<code>${esc(er.attested)}</code> ·
+            evidence=<code class="mono">${esc(er.evidence_key)}</code> ·
+            覆盖旧笔记=<strong>${er.overrode_previous ? "是（新证据胜出）" : "否"}</strong>
+          </div>
+          <div class="grid-2">
+            <div>
+              <h3>旧版本（历史记录 / 已退位）</h3>
+              ${prevHtml}
+            </div>
+            <div>
+              <h3>新勘误版本（当前赢家 ID: <code class="mono">${esc(String(er.active_winner_id || "").slice(0, 8))}</code>）</h3>
+              <div class="note-item errata-win" style="margin:6px 0;padding:8px;">
+                <div class="note-sub">v${esc(nc.version)} · ${esc(nc.lecture_id)} · ${esc(ncSource)}</div>
+                <div><strong>${esc(ncSummary)}</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    })() : "";
+
+    return `
+      <div class="card">
+        <h2>双栏对照纠错（points 原文 vs memories 知识卡）</h2>
+        ${!cur ? '<p class="muted">请先在「课程与采集」中录入至少一条知识卡。</p>' : `
+          <label for="sel-correct-card">选择待核对知识卡</label>
+          <select id="sel-correct-card">${opts}</select>
+          <div class="grid-2" style="margin-top:12px;">
+            <div>
+              <h3>左栏：原始观测点（只读留证）</h3>
+              <div class="raw-box"><strong>线索：</strong>${esc(cur.raw_question)}\n\n<strong>原文：</strong>${esc(cur.raw_answer)}\n\n<span class="muted">point_id=${esc(cur.point_id)} · 来源=${esc(cur.source_ref || cur.source_type)}</span></div>
+            </div>
+            <div>
+              <h3>右栏：修订结构化摘要（保留 observed）</h3>
+              <form id="form-correct">
+                <input type="hidden" name="memory_id" value="${esc(cur.memory_id)}">
+                <input type="hidden" name="version" value="${esc(cur.version)}">
+                <label>当前摘要（v${esc(cur.version)} / srev=${esc(cur.summary_revision)}）</label>
+                <textarea id="input-correct-summary" name="new_summary" data-orig="${esc(cur.summary || "")}" required>${esc(cur.summary || "")}</textarea>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;">
+                  <span class="pill" id="correct-diff-badge">未修改（${(cur.summary || "").length} 字）</span>
+                  <button type="button" class="btn secondary sm" id="btn-reset-summary">恢复当前摘要</button>
+                </div>
+                <label for="correct-concepts">复习要点（随摘要修订）</label>
+                <input id="correct-concepts" name="key_concepts" type="text"
+                  value="${cur.concepts_auto ? "" : esc(cur.key_concepts.join(", "))}" placeholder="留空时从新摘要自动提取">
+                <p class="note-sub">多项用逗号分隔。摘要变更后，保留历次成绩，重新从 1 天后开始复习。钉为永久前需通过新版自测。</p>
+                <label>修订原因（记入旁路审计日志）</label>
+                <input type="text" name="reason" placeholder="如：修正 OCR 错字 缺页中段 -> 缺页中断">
+                <div class="btn-row">
+                  <button type="submit" class="btn">保存修正并保留业务时间</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `}
+      </div>
+      <div class="card">
+        <h2>提交勘误证据（确定性覆盖旧笔记）</h2>
+        <p class="muted">挂载同一 <code>canonical_key</code> 与更新的 <code>verified_at</code> 证据，由底层规则自动裁决胜出版本。</p>
+        <form id="form-errata">
+          <div class="grid-2">
+            <div>
+              <label>冲突键 canonical_key</label>
+              <input type="text" name="canonical_key" value="${cur ? esc(cur.canonical_key) : "tlb-lookup"}" required>
+            </div>
+            <div>
+              <label>证据编号 evidence_key</label>
+              <input type="text" name="evidence_key" value="errata-ppt-${Math.floor(Date.now() / 1000) % 10000}" required>
+            </div>
+          </div>
+          <label>复习线索</label>
+          <input type="text" name="question" placeholder="如：TLB 未命中时的正确处理步骤？" required>
+          <label>勘误原文依据</label>
+          <textarea name="raw_errata_text" placeholder="教师最新勘误 PPT 或教材修订版原文…" required></textarea>
+          <label>勘误后的权威摘要</label>
+          <input type="text" name="new_summary" placeholder="修正后的准确结论…" required>
+          <div class="grid-2" style="gap:8px;">
+            <div>
+              <label>出处引用（可选）</label>
+              <input type="text" name="source_ref" placeholder="如：第8周勘误 PPT P42">
+            </div>
+            <div>
+              <label>核心得分要点（可选，逗号分隔）</label>
+              <input type="text" name="key_concepts" placeholder="如：多级页表, 回填TLB">
+            </div>
+          </div>
+          <div class="btn-row"><button type="submit" class="btn teal">提交勘误并作证裁决</button></div>
+        </form>
+        ${errataBox}
+      </div>
+      <div class="card">
+        <h2>修订轨迹日志</h2>
+        ${logsHtml}
+      </div>`;
+  }
+
+  function renderReview(s) {
+    const dueIds = new Set(s.due_reviews.map((d) => d.memory_id));
+    const alive = s.cards.filter((c) => !c.forgotten && c.summary).slice().sort((a, b) => {
+      const aDue = dueIds.has(a.memory_id) ? 0 : 1;
+      const bDue = dueIds.has(b.memory_id) ? 0 : 1;
+      if (aDue !== bDue) return aDue - bDue;
+      const aPerm = a.permanent ? 1 : 0;
+      const bPerm = b.permanent ? 1 : 0;
+      return aPerm - bPerm;
+    });
+    const permCnt = alive.filter((c) => c.permanent).length;
+    const masteryPct = alive.length ? Math.round((permCnt / alive.length) * 100) : 0;
+    const thrPct = Math.round(Number(StudyStore.prefs.pass_threshold || 0.6) * 100);
+
+    const dueHtml = alive.length === 0
+      ? '<p class="muted">暂无可复习的知识卡。</p>'
+      : alive.map((c) => {
+          const isDue = dueIds.has(c.memory_id);
+          return `
+            <div class="note-item">
+              <div class="note-head">
+                <span class="note-title">${esc(c.canonical_key)} · ${esc(c.lecture_id)}</span>
+                <div style="display:flex;gap:4px;">
+                  ${isDue ? '<span class="pill demo">到期复习</span>' : '<span class="pill">未到期</span>'}
+                  ${c.permanent ? '<span class="pill ok">已永久</span>' : ""}
+                </div>
+              </div>
+              <div class="note-sub">阶段：${c.schedule ? "第 " + (c.schedule.stage_index + 1) + " 阶" : "-"} · 已测 ${c.schedule ? c.schedule.attempt_count : 0} 次 · 通过 ${c.schedule ? c.schedule.pass_count : 0} 次</div>
+              <div class="btn-row" style="margin-top:8px;">
+                <button class="btn teal sm" data-action="start-quiz" data-id="${esc(c.memory_id)}">开始护栏自测（不剧透）</button>
+                ${c.has_sensitive_reflection ? `<button class="btn secondary sm" data-action="open-ticket" data-id="${esc(c.memory_id)}" data-ver="${esc(c.version)}">申请 5 秒票据看反思</button>` : ""}
+              </div>
+            </div>`;
+        }).join("");
+
+    const q = StudyStore.activeQuiz;
+    const qr = StudyStore.lastQuizResult;
+    let quizPanel = '<p class="muted">请从左侧选择一张知识卡启动护栏式主动回忆练习。</p>';
+    if (q) {
+      const hintsHtml = (StudyStore.activeHints || []).map((h) =>
+        `<div class="note-item" style="margin:6px 0;padding:8px 10px;"><span class="pill ok">L${esc(h.hint_level)}</span> ${esc(h.hint_text)}</div>`
+      ).join("");
+      quizPanel = `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          <span class="pill ok">教学护栏已开启（answer_hidden=true）</span>
+          <span class="pill">当前及格线：${thrPct}%</span>
+          ${StudyStore.prefs.auto_confirm_on_pass ? '<span class="pill demo">达标自动钉永久</span>' : ""}
+        </div>
+        <div class="raw-box"><strong>问题线索：</strong>${esc(q.recall_prompt)}\n\n<strong>无剧透提示（共 ${esc(q.concept_count)} 个要点）：</strong>\n${q.hints.map((h) => "• " + esc(h)).join("\n")}</div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button type="button" class="btn secondary sm" data-action="socratic-hint" data-id="${esc(q.memory_id)}" data-level="1">苏格拉底提示 L1</button>
+          <button type="button" class="btn secondary sm" data-action="socratic-hint" data-id="${esc(q.memory_id)}" data-level="2">结构提示 L2</button>
+          <button type="button" class="btn secondary sm" data-action="socratic-hint" data-id="${esc(q.memory_id)}" data-level="3">引导追问 L3</button>
+        </div>
+        <div id="socratic-hints-box" style="margin-top:6px;">${hintsHtml}</div>
+        <form id="form-quiz-submit">
+          <input type="hidden" name="memory_id" value="${esc(q.memory_id)}">
+          <input type="hidden" name="version" value="${esc(q.version)}">
+          <label>用你自己的话作答（提交后按要点覆盖率评分并揭示标准摘要）</label>
+          <textarea id="input-quiz-resp" name="response_text" placeholder="尝试回忆关键概念与处理流程…" required></textarea>
+          <div class="btn-row">
+            <button type="submit" class="btn teal">提交回忆并校对</button>
+            <span class="shortcut-hint">快捷键：Ctrl / ⌘ + Enter</span>
+          </div>
+        </form>`;
+    }
+    if (qr) {
+      const pct = Math.round(qr.score * 100);
+      quizPanel += `
+        <div class="card" style="margin-top:12px;background:var(--surface-soft);box-shadow:none;">
+          <h3>本次自测结果（${qr.passed ? "通过 ✓" : "未通过，需再练"} · ${pct}%）</h3>
+          <div class="meter ${qr.passed ? "" : "warn"}"><div style="width:${pct}%"></div></div>
+          <div class="note-sub">评分方式：${esc(qr.grader)} · 阈值：${Math.round(qr.pass_threshold * 100)}%${qr.confirmed ? " · 已自动钉为永久" : ""}</div>
+          <p style="margin:8px 0 4px;"><strong>命中要点：</strong>${qr.matched_concepts.length ? qr.matched_concepts.map(esc).join("、") : "无"}</p>
+          <p style="margin:4px 0;"><strong>遗漏要点：</strong>${qr.missing_concepts.length ? qr.missing_concepts.map(esc).join("、") : "无"}</p>
+          <p style="margin:8px 0 4px;"><strong>揭示完整摘要：</strong>${esc(qr.verified_summary || "[L1 摘要已剥离]")}</p>
+          <div class="btn-row">
+            <button class="btn ${qr.passed ? "teal" : "secondary"}" data-action="confirm-after-recall" data-id="${esc(qr.memory_id)}" data-ver="${esc(qr.version)}" ${qr.passed && !qr.confirmed ? "" : "disabled"}>
+              ${qr.confirmed ? "已确认钉为永久 ✓" : (qr.passed ? "检验通过：钉为永久记忆" : "未通过检验，已拦截钉永久")}
+            </button>
+            <span class="muted">下次复习间隔：+${esc(qr.schedule.next_interval_days)} 天</span>
+          </div>
+        </div>`;
+    }
+
+    const t = StudyStore.ticketState;
+    const ticketHtml = t ? `
+      <div class="ticket-box" id="ticket-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong>5 秒短时内存票据已兑现</strong>
+          <span id="ticket-rem-pill" class="pill ${t.remaining > 1.5 ? "ok" : "danger"}">剩余 ${t.remaining.toFixed(1)}s 自动收回</span>
+        </div>
+        <div id="ticket-rem-meter" class="meter ${t.remaining > 1.5 ? "" : "danger"}"><div id="ticket-rem-bar" style="width:${Math.max(0, Math.min(100, (t.remaining / 5) * 100))}%"></div></div>
+        <div class="raw-box" style="margin-top:8px;">${esc(JSON.stringify(t.values, null, 2))}</div>
+      </div>` : "";
+
+    return `
+      <div class="grid-2">
+        <div class="card">
+          <h2>复习队列（到期优先 · 1d / 3d / 7d 独立调度）</h2>
+          <div style="margin-bottom:10px;">
+            <div class="note-sub">课程掌握进度：已钉永久 <strong>${permCnt}</strong> / ${alive.length} 张（${masteryPct}%）</div>
+            <div class="meter"><div style="width:${masteryPct}%"></div></div>
+          </div>
+          ${dueHtml}
+        </div>
+        <div class="card" id="quiz-workspace">
+          <h2>护栏式主动回忆工作区</h2>
+          ${quizPanel}
+          ${ticketHtml}
+        </div>
+      </div>`;
+  }
+
+  function groundingVerdictClass(verdict) {
+    if (verdict === "supported") return "ok";
+    if (verdict === "contradicted") return "danger";
+    if (verdict === "weakly_supported") return "demo";
+    return "";
+  }
+
+  function renderGroundingEvidence(items, emptyText) {
+    if (!items || !items.length) {
+      return `<p class="muted">${esc(emptyText)}</p>`;
+    }
+    return items.map((item) => {
+      const signals = Array.isArray(item.conflict_signals) ? item.conflict_signals : [];
+      const terms = Array.isArray(item.matched_terms) ? item.matched_terms : [];
+      return `
+        <div class="note-item" style="padding:10px;">
+          <div class="note-head">
+            <span class="pill ${signals.length ? "danger" : "ok"}">${esc(item.confirmed ? "已确认" : "未确认")}</span>
+            <span class="pill">${esc(item.kind || "fact")}</span>
+            <span class="mono muted">${esc(item.memory_id)}</span>
+            <span class="pill">${esc(item.support_score)}</span>
+          </div>
+          <div>${esc(item.summary || "[L1 摘要不可用]")}</div>
+          ${terms.length ? `<div class="note-sub" style="margin-top:4px;">命中词：${terms.map(esc).join("、")}</div>` : ""}
+          ${signals.length ? `<div class="note-sub" style="margin-top:4px;">冲突信号：${signals.map(esc).join("、")}</div>` : ""}
+        </div>`;
+    }).join("");
+  }
+
+  function renderGroundingCard() {
+    const report = StudyStore.lastGroundingResult;
+    let resultHtml = '<p class="muted">粘贴课堂笔记或勘误声明后即可核验，全程只读，不改写主库。</p>';
+    if (report) {
+      const verdict = String(report.verdict || "ungrounded");
+      const reasons = Array.isArray(report.reasons) ? report.reasons : [];
+      resultHtml = `
+        <div class="note-head" style="margin-top:10px;">
+          <span class="pill ${groundingVerdictClass(verdict)}" id="grounding-verdict-pill">${esc(verdict)}</span>
+          <span class="pill">置信度 ${esc(report.confidence)}</span>
+          <span class="pill ok">只读核验</span>
+        </div>
+        <div class="note-sub" style="margin:6px 0;">声明：${esc(report.claim || "")}</div>
+        ${reasons.length ? `<div class="note-sub">依据：${reasons.map((r) => esc((r && (r.hint || r.code)) || "")).join("；")}</div>` : ""}
+        <div class="grid-2" style="margin-top:8px;">
+          <div>
+            <h3>匹配证据（L1）</h3>
+            ${renderGroundingEvidence(report.matches, "暂无匹配证据。")}
+          </div>
+          <div>
+            <h3>矛盾证据（L1）</h3>
+            ${renderGroundingEvidence(report.contradictions, "暂无矛盾证据。")}
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="card" id="card-ground-claim">
+        <h2>声明核验（Grounding）</h2>
+        <p class="muted">对照当前课程可见的 L1 记忆，给出 <code>supported</code> / <code>weakly_supported</code> / <code>contradicted</code> / <code>ungrounded</code>。不写入数据库，也不创建懒表。</p>
+        <form id="form-ground-claim">
+          <label for="input-ground-claim">学习笔记或勘误声明</label>
+          <textarea id="input-ground-claim" name="claim" rows="3" maxlength="2000" placeholder="例如：TLB 未命中时先查内存多级页表，再将映射回填 TLB" required>${esc(StudyStore.groundingClaimDraft || "")}</textarea>
+          <div class="btn-row">
+            <button type="submit" class="btn teal" id="btn-ground-claim">核验声明</button>
+          </div>
+        </form>
+        <div id="grounding-result-slot">${resultHtml}</div>
+      </div>`;
+  }
+
+  function renderSearch(s) {
+    const quickQueries = [];
+    const seenQ = new Set();
+    s.glossary_terms.forEach((t) => {
+      [t.term].concat(t.aliases || []).forEach((w) => {
+        const clean = String(w || "").trim();
+        if (clean && !seenQ.has(clean.toLowerCase()) && quickQueries.length < 6) {
+          seenQ.add(clean.toLowerCase());
+          quickQueries.push(clean);
+        }
+      });
+    });
+    const quickChipsHtml = quickQueries.length
+      ? `<div class="chip-row" style="margin-top:8px;margin-bottom:0;"><span class="muted" style="align-self:center;">快捷检索：</span>${quickQueries.map((w) => `<button type="button" class="chip" data-action="quick-search-term" data-query="${esc(w)}">${esc(w)}</button>`).join("")}</div>`
+      : "";
+
+    const et = StudyStore.editingTerm || {};
+    const termsHtml = s.glossary_terms.length === 0
+      ? '<p class="muted">暂无术语条目。</p>'
+      : `<div class="table-wrap"><table><thead><tr><th>规范键</th><th>主术语</th><th>双语别名</th><th>操作</th></tr></thead><tbody>` +
+        s.glossary_terms.map((t) =>
+          `<tr><td class="mono">${esc(t.canonical_key)}</td><td><strong>${esc(t.term)}</strong></td><td>${t.aliases.map(esc).join("、")}</td><td><div style="display:flex;gap:4px;flex-wrap:wrap;"><button class="btn secondary sm" data-action="quick-search-term" data-query="${esc(t.term)}">检索</button><button class="btn secondary sm" data-action="edit-term" data-ck="${esc(t.canonical_key)}" data-course="${esc(t.course_id)}">编辑</button><button class="btn danger sm" data-action="del-term" data-ck="${esc(t.canonical_key)}" data-course="${esc(t.course_id)}">删除</button></div></td></tr>`
+        ).join("") + `</tbody></table></div>`;
+
+    let srHtml = "";
+    if (StudyStore.lastSearchResult) {
+      const d = StudyStore.lastSearchResult.direct;
+      const h = StudyStore.lastSearchResult.hybrid;
+      const rowHtml = (list, showVia) => list.length === 0
+        ? '<p class="muted">无命中。</p>'
+        : list.map((x) => `
+          <div class="note-item" style="padding:10px;">
+            <div class="note-head">
+              <span class="pill ${x.level === "L1" ? "demo" : "ok"}">${esc(x.level)} · ${esc(x.score)}</span>
+              ${showVia ? `<span class="pill">${esc(x.matched_via)}</span>` : ""}
+            </div>
+            <div>${x.summary_redacted_l1 ? '<span class="pill demo">L1 摘要已按契约剥离 (summary=null)</span>' : esc(x.summary)}</div>
+            ${showVia && x.matched_terms && x.matched_terms.length ? `<div class="note-sub" style="margin-top:4px;">命中共现术语：${x.matched_terms.map(esc).join("、")}</div>` : ""}
+          </div>`).join("");
+      srHtml = `
+        <div class="note-sub" style="margin:8px 0;">
+          展开查询词：<code>${h.expanded_queries.map(esc).join(" | ")}</code> ·
+          原生命中 <strong>${h.direct_hit_count}</strong> 条 · 术语扩展新增 <strong>${h.expanded_only_count}</strong> 条 ·
+          条数上限 <code>${esc(StudyStore.prefs.search_limit)}</code>
+        </div>
+        <div class="grid-2">
+          <div><h3>原生词法检索（direct）</h3>${rowHtml(d.hits, false)}</div>
+          <div><h3>术语混合检索（hybrid）</h3>${rowHtml(h.hits, true)}</div>
+        </div>`;
+    }
+
+    return `
+      <div class="card">
+        <h2>原生 vs 术语扩展混合检索对比</h2>
+        <form id="form-search">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input type="text" id="input-search-query" name="query" placeholder="试试搜：快表 或 Virtual Memory" style="flex:1;min-width:200px;" required>
+            <button type="submit" class="btn">执行对比检索</button>
+          </div>
+        </form>
+        ${quickChipsHtml}
+        ${srHtml}
+      </div>
+      ${renderGroundingCard()}
+      <div class="grid-2">
+        <div class="card">
+          <h2>新增 / 更新课程术语</h2>
+          <form id="form-term">
+            <label>规范键 canonical_key</label>
+            <input type="text" name="canonical_key" value="${esc(et.canonical_key || "")}" placeholder="如：deadlock" required>
+            <label>主术语 term</label>
+            <input type="text" name="term" value="${esc(et.term || "")}" placeholder="如：死锁" required>
+            <label>双语/同义别名（逗号分隔）</label>
+            <input type="text" name="aliases" value="${esc(Array.isArray(et.aliases) ? et.aliases.join(", ") : "")}" placeholder="如：Deadlock, 相互等待, 银行家算法">
+            <label>简短释义提示</label>
+            <input type="text" name="definition_hint" value="${esc(et.definition_hint || "")}" placeholder="可选">
+            <div class="btn-row">
+              <button type="submit" class="btn teal">保存术语</button>
+              ${et.canonical_key ? '<button type="button" class="btn secondary sm" id="btn-cancel-edit-term">取消编辑</button>' : ""}
+            </div>
+          </form>
+        </div>
+        <div class="card">
+          <h2>课程术语表</h2>
+          ${termsHtml}
+        </div>
+      </div>`;
+  }
+
