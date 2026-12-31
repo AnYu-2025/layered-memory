@@ -23,17 +23,17 @@
 
 ## 二、Git 提交者与团队实名映射（待正式签章前补填）
 
-以下提交计数来自 `git shortlog -sn HEAD`（基线 `a30e9e7`，不含合并提交与 Co-authored-by）：
+以下提交计数来自 `git shortlog -sn HEAD`（基线 `219f524`，不含合并提交与 Co-authored-by；待 PR #53 合入后同步补入 `huangheshichai`）：
 
 | Git 作者标识 | 提交数 | 真实姓名 | 院校 / 院系 | 参赛角色与主要模块 |
 | --- | --- | --- | --- | --- |
-| `AnYu-2025` | 42 | `TODO_FILL_REAL_NAME` | `TODO_FILL_SCHOOL` | `TODO_FILL_ROLE`（如 StudyLedger 模块、评测模板、CI 提速、模块化重构） |
-| `ohGGBob` | 40 | `TODO_FILL_REAL_NAME` | `TODO_FILL_SCHOOL` | `TODO_FILL_ROLE`（如 Schema v4 核心引擎、双库加密备份、离线同步包与 Android 原生 UI） |
+| `AnYu-2025` | 44 | `TODO_FILL_REAL_NAME` | `TODO_FILL_SCHOOL` | `TODO_FILL_ROLE`（如 StudyLedger 模块、评测模板、CI 提速、模块化重构） |
+| `ohGGBob` | 44 | `TODO_FILL_REAL_NAME` | `TODO_FILL_SCHOOL` | `TODO_FILL_ROLE`（如 Schema v4 核心引擎、双库加密备份、离线同步包与 Android 原生 UI） |
 | `liee Qin` | 11 | `TODO_FILL_REAL_NAME` | `TODO_FILL_SCHOOL` | `TODO_FILL_ROLE` |
 
 ### AI 辅助编程工具协作边界
 
-- 部分 PR（如 PR #44、PR #46）的提交说明包含 `Co-authored-by: Cursor Agent <cursoragent@cursor.com>`，且研发过程中使用了 AI 编码/审查助手进行代码草拟、审查复核与测试用例补充。
+- 部分 PR（如 PR #44、PR #46、PR #48、PR #50、PR #51、PR #52）的提交说明包含 `Co-authored-by: Cursor Agent <cursoragent@cursor.com>`，且研发过程中使用了 AI 编码/审查助手进行代码草拟、审查复核与测试用例补充。
 - 全部架构设计、需求决策、安全边界确认、PR 审查与最终合入均由团队成员人工决策并承担责任；相关交互记录与 Agent 轨迹将按《附件 7》与《大赛上传附件指南：常见Agent轨迹导出方法》另行归档提交。
 
 ---

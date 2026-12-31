@@ -13,7 +13,7 @@
 | [../PERMISSIONS.md](../PERMISSIONS.md) | API ↔ permission matrix |
 | [../SECURITY.md](../SECURITY.md) | Local-operator threat model |
 | [../CHANGELOG.md](../CHANGELOG.md) | Version history |
-| [../REVIEW-INDEX.md](../REVIEW-INDEX.md) | Reviewer entrypoint |
-| [../RELEASING.md](../RELEASING.md) | Postponed public-publish checklist |
 | [../CITATION.cff](../CITATION.cff) | Citation metadata |
+
+> 说明：仓库维护文档 `REVIEW-INDEX.md`、`RELEASING.md`、`ACCEPTANCE-DRAFT.md`、`NIGHTLOG.md`、`REVIEW-QWEN.md` 在评审提交包（`scripts/export_submission_bundle.py`）中默认排除，此处不保留相对链接以免产生死链。
 

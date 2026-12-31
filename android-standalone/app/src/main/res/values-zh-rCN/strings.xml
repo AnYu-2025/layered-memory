@@ -122,4 +122,24 @@
     <string name="workbench_load_failed">WebView 加载失败：%1$s</string>
     <string name="workbench_native_failed">底层回退失败：%1$s</string>
     <string name="workbench_native_summary">底层 10 标签工作台回退页\nengine=%1$s\nurl=%2$s\ndoctor=%3$s\npreview_decay actions=%4$d\n总览与健康 / 上下文打包 / 时间线与摘要 / 策略与密钥扫描 / 图谱与整理 / 交接与导出 / 解释 / 为何未命中 / 暂存审阅队列 / 联邦 / 监视与告警</string>
+    <string name="action_retry">重试加载</string>
+    <string name="action_open_native_tools">备份与诊断</string>
+    <string name="section_offline_sync">离线同步包（.json · 日常互通）</string>
+    <string name="section_encrypted_backup">加密双库备份（.lmb · 全量容灾）</string>
+    <string name="toggle_advanced_diag">展开高级底层诊断（检索 / 核验 / 衰减 / 诊断）</string>
+    <string name="workbench_starting_lazy">正在按需启动通用 10 标签工作台…</string>
+    <string name="ocr_running">正在运行端侧离线中文 OCR…</string>
+    <string name="ocr_read_failed">无法读取用于 OCR 的图片</string>
+    <string name="ocr_no_text">图片中未识别到文字</string>
+    <string name="ocr_failed">端侧离线 OCR 识别失败</string>
+    <string name="ocr_cancelled">已取消采集</string>
+    <string name="ocr_permission_denied">未授予相机权限，可改用相册 OCR</string>
+    <string name="ocr_voice_prompt">请口述课堂要点（将自动脱敏抽取草稿）</string>
+    <string name="ocr_camera_unavailable">当前设备无法启动拍照 OCR</string>
+    <string name="ocr_gallery_unavailable">当前设备无法打开相册选择器</string>
+    <string name="ocr_voice_unavailable">当前设备不支持语音识别</string>
+    <string name="ocr_cache_failed">无法创建私有 OCR 缓存目录</string>
+    <string name="ocr_no_speech">未识别到有效语音文本</string>
+    <string name="ocr_image_missing">未找到拍摄图片</string>
+    <string name="ocr_no_image_selected">未选择图片</string>
 </resources>

@@ -122,4 +122,24 @@
     <string name="workbench_load_failed">WebView load failed: %1$s</string>
     <string name="workbench_native_failed">Native fallback failed: %1$s</string>
     <string name="workbench_native_summary">Native 10-tab workbench fallback\nengine=%1$s\nurl=%2$s\ndoctor=%3$s\npreview_decay actions=%4$d\nOverview &amp; Health / Context Packer / Timeline &amp; Digest / Policy &amp; Secret Scan / Graph &amp; Consolidate / Handoff &amp; Export / Explain / Why-Not / Staging Review Queue / Federation / Watchlist &amp; Alerts</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_open_native_tools">Backup &amp; Diagnostics</string>
+    <string name="section_offline_sync">Offline Sync Bundle (.json)</string>
+    <string name="section_encrypted_backup">Encrypted Dual-DB Backup (.lmb)</string>
+    <string name="toggle_advanced_diag">Show advanced diagnostics (Search / Grounding / Decay / Doctor)</string>
+    <string name="workbench_starting_lazy">Starting general workbench on demand…</string>
+    <string name="ocr_running">Running offline Chinese OCR…</string>
+    <string name="ocr_read_failed">Could not read image for OCR</string>
+    <string name="ocr_no_text">No text detected in image</string>
+    <string name="ocr_failed">Offline OCR failed</string>
+    <string name="ocr_cancelled">Capture cancelled</string>
+    <string name="ocr_permission_denied">Camera permission denied; use Gallery OCR instead</string>
+    <string name="ocr_voice_prompt">Speak class notes (desensitized draft extraction)</string>
+    <string name="ocr_camera_unavailable">Camera OCR unavailable on this device</string>
+    <string name="ocr_gallery_unavailable">Gallery picker unavailable on this device</string>
+    <string name="ocr_voice_unavailable">Speech recognizer unavailable on this device</string>
+    <string name="ocr_cache_failed">Cannot create private OCR cache directory</string>
+    <string name="ocr_no_speech">No speech text recognized</string>
+    <string name="ocr_image_missing">Camera image missing</string>
+    <string name="ocr_no_image_selected">No image selected</string>
 </resources>

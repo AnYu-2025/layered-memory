@@ -214,35 +214,36 @@ def start_study_server(
                 "host": "127.0.0.1" if actual_host in {"0.0.0.0", "::"} else actual_host,
             }
         )
-        return runtime_status()
+        status = runtime_status()
+        if _STATE["server"] is None:
+            print(
+                "LM_STANDALONE ready "
+                f"schema_version={status['schema_version']} "
+                f"application_id={status['application_id_hex']} "
+                f"python={status['python_version']} "
+                f"url={status['study_url']} "
+                f"study_port={status['study_port']} "
+                f"db={status['db_path']}",
+                flush=True,
+            )
+        return status
 
 
-def init_and_start_server(
-    db_path: str,
+def ensure_workbench_server(
     host: str = "127.0.0.1",
     port: int = 0,
-    enable_study: bool = False,
 ) -> dict[str, Any]:
-    """Open Schema v4 storage and start the real web workbench on loopback."""
+    """Lazily start the 10-tab general workbench HTTP server when requested."""
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("standalone server binds loopback only")
-    path = Path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK:
-        if _STATE["server"] is not None and _STATE["db_path"] == str(path.resolve()):
-            return runtime_status()
+        db_path = _STATE["db_path"]
+        if not db_path:
+            raise RuntimeError("mobile runtime is not initialized")
         if _STATE["server"] is not None:
-            stop_server()
-        service = MemoryService(path)
-        schema = inspect_schema(path)
-        if not schema["ok"]:
-            raise RuntimeError(
-                "database identity mismatch: "
-                f"application_id={schema['application_id_hex']} "
-                f"schema_version={schema['schema_version']}"
-            )
+            return runtime_status()
         app, server = create_server(
-            path,
+            Path(db_path),
             host=host,
             port=int(port),
             require_ui_token=True,
@@ -264,28 +265,73 @@ def init_and_start_server(
             time.sleep(0.05)
         _STATE.update(
             {
-                "service": service,
                 "app": app,
                 "server": server,
                 "thread": thread,
-                "db_path": str(path.resolve()),
                 "host": "127.0.0.1" if actual_host in {"0.0.0.0", "::"} else actual_host,
                 "port": actual_port,
                 "token": app.operator_token,
             }
         )
+        return runtime_status()
+
+
+def init_and_start_server(
+    db_path: str,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    enable_study: bool = False,
+    start_workbench: bool = True,
+) -> dict[str, Any]:
+    """Open Schema v4 storage and start loopback HTTP server(s).
+
+    Set ``start_workbench=False`` (e.g. Android standalone cold start) to skip
+    spawning the 10-tab general workbench until ``ensure_workbench_server`` is called.
+    """
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("standalone server binds loopback only")
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK:
+        resolved = str(path.resolve())
+        if _STATE["db_path"] == resolved and _STATE["service"] is not None:
+            if start_workbench and _STATE["server"] is None:
+                ensure_workbench_server(host=host, port=int(port))
+            if enable_study and _STATE["study_server"] is None:
+                return start_study_server(host=host, port=0)
+            return runtime_status()
+        if _STATE["server"] is not None or _STATE["study_server"] is not None:
+            stop_server()
+        service = MemoryService(path)
+        schema = inspect_schema(path)
+        if not schema["ok"]:
+            raise RuntimeError(
+                "database identity mismatch: "
+                f"application_id={schema['application_id_hex']} "
+                f"schema_version={schema['schema_version']}"
+            )
+        _STATE.update(
+            {
+                "service": service,
+                "db_path": resolved,
+                "host": host,
+            }
+        )
+        if start_workbench:
+            ensure_workbench_server(host=host, port=int(port))
         if enable_study:
             return start_study_server(host=host, port=0)
         status = runtime_status()
-        print(
-            "LM_STANDALONE ready "
-            f"schema_version={status['schema_version']} "
-            f"application_id={status['application_id_hex']} "
-            f"python={status['python_version']} "
-            f"url={status['url']} "
-            f"db={status['db_path']}",
-            flush=True,
-        )
+        if start_workbench:
+            print(
+                "LM_STANDALONE ready "
+                f"schema_version={status['schema_version']} "
+                f"application_id={status['application_id_hex']} "
+                f"python={status['python_version']} "
+                f"url={status['url']} "
+                f"db={status['db_path']}",
+                flush=True,
+            )
         return status
 
 

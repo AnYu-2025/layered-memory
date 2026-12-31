@@ -197,6 +197,7 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/study_loading_message"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
@@ -204,6 +205,40 @@
                 android:text="@string/loading_engine_hint"
                 android:textColor="#5A6577"
                 android:textSize="13sp" />
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btn_study_retry"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="8dp"
+                    android:background="#1B365D"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:text="@string/action_retry"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
+                <Button
+                    android:id="@+id/btn_study_fallback"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:background="#0F766E"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:text="@string/action_open_native_tools"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+            </LinearLayout>
         </LinearLayout>
     </FrameLayout>
 
@@ -286,163 +321,227 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
+        android:background="#F4F6FA"
         android:visibility="gone">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:padding="12dp">
 
-            <EditText
-                android:id="@+id/search_query"
+            <!-- Primary card 1: Daily offline sync bundle (.json) -->
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="@string/hint_search"
-                android:inputType="text"
-                android:textColor="@color/text"
-                android:textColorHint="@color/muted" />
+                android:layout_marginBottom="12dp"
+                android:background="#FFFFFF"
+                android:orientation="vertical"
+                android:padding="14dp">
 
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/section_offline_sync"
+                    android:textColor="#1B365D"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/sync_hint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/sync_hint"
+                    android:textColor="#5A6577"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btn_sync_export"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:enabled="false"
+                    android:text="@string/sync_export" />
+
+                <Button
+                    android:id="@+id/btn_sync_import"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:enabled="false"
+                    android:text="@string/sync_import" />
+
+                <RadioGroup
+                    android:id="@+id/sync_conflict_policy"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="4dp">
+
+                    <RadioButton
+                        android:id="@+id/sync_policy_skip"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="@string/sync_policy_skip"
+                        android:textColor="#1E293B" />
+
+                    <RadioButton
+                        android:id="@+id/sync_policy_keep_local"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/sync_policy_keep_local"
+                        android:textColor="#1E293B" />
+
+                    <RadioButton
+                        android:id="@+id/sync_policy_record_as_point"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/sync_policy_record_as_point"
+                        android:textColor="#1E293B" />
+                </RadioGroup>
+
+                <TextView
+                    android:id="@+id/sync_preview"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:textColor="#1E293B"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btn_sync_apply"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:enabled="false"
+                    android:text="@string/sync_apply" />
+
+                <TextView
+                    android:id="@+id/sync_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:paddingTop="4dp"
+                    android:textColor="#1E293B"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <!-- Primary card 2: Encrypted full dual-DB backup (.lmb) -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="#FFFFFF"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/section_encrypted_backup"
+                    android:textColor="#0F766E"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/backup_hint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/backup_hint"
+                    android:textColor="#5A6577"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btn_export"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:enabled="false"
+                    android:text="@string/export_backup" />
+
+                <TextView
+                    android:id="@+id/backup_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:paddingTop="4dp"
+                    android:textColor="#1E293B"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <!-- Collapsed developer diagnostics section -->
             <Button
-                android:id="@+id/btn_search"
+                android:id="@+id/btn_toggle_advanced_diag"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/search" />
-
-            <EditText
-                android:id="@+id/claim_query"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="@string/hint_claim"
-                android:inputType="textMultiLine"
-                android:minLines="2"
-                android:textColor="@color/text"
-                android:textColorHint="@color/muted" />
-
-            <Button
-                android:id="@+id/btn_verify_claim"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/verify_claim" />
-
-            <Button
-                android:id="@+id/btn_preview_decay"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/preview_decay" />
-
-            <Button
-                android:id="@+id/btn_doctor"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/run_doctor" />
-
-            <Button
-                android:id="@+id/btn_export"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/export_backup"
-                android:enabled="false" />
-
-            <TextView
-                android:id="@+id/backup_hint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="4dp"
-                android:text="@string/backup_hint"
-                android:textColor="@color/muted"
+                android:background="#E2E8F0"
+                android:text="@string/toggle_advanced_diag"
+                android:textAllCaps="false"
+                android:textColor="#1B365D"
                 android:textSize="12sp" />
 
-            <TextView
-                android:id="@+id/backup_status"
+            <LinearLayout
+                android:id="@+id/advanced_diag_panel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:accessibilityLiveRegion="polite"
-                android:textColor="@color/text"
-                android:textSize="14sp" />
+                android:layout_marginTop="6dp"
+                android:background="#FFFFFF"
+                android:orientation="vertical"
+                android:padding="14dp"
+                android:visibility="gone">
 
-            <TextView
-                android:id="@+id/sync_hint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="12dp"
-                android:text="@string/sync_hint"
-                android:textColor="@color/muted"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btn_sync_export"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:enabled="false"
-                android:text="@string/sync_export" />
-
-            <Button
-                android:id="@+id/btn_sync_import"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:enabled="false"
-                android:text="@string/sync_import" />
-
-            <RadioGroup
-                android:id="@+id/sync_conflict_policy"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical">
-
-                <RadioButton
-                    android:id="@+id/sync_policy_skip"
+                <EditText
+                    android:id="@+id/search_query"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:checked="true"
-                    android:text="@string/sync_policy_skip"
-                    android:textColor="@color/text" />
+                    android:hint="@string/hint_search"
+                    android:inputType="text"
+                    android:textColor="#1E293B"
+                    android:textColorHint="#64748B" />
 
-                <RadioButton
-                    android:id="@+id/sync_policy_keep_local"
+                <Button
+                    android:id="@+id/btn_search"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/sync_policy_keep_local"
-                    android:textColor="@color/text" />
+                    android:text="@string/search" />
 
-                <RadioButton
-                    android:id="@+id/sync_policy_record_as_point"
+                <EditText
+                    android:id="@+id/claim_query"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/sync_policy_record_as_point"
-                    android:textColor="@color/text" />
-            </RadioGroup>
+                    android:hint="@string/hint_claim"
+                    android:inputType="textMultiLine"
+                    android:minLines="2"
+                    android:textColor="#1E293B"
+                    android:textColorHint="#64748B" />
 
-            <TextView
-                android:id="@+id/sync_preview"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="4dp"
-                android:textColor="@color/text"
-                android:textSize="13sp" />
+                <Button
+                    android:id="@+id/btn_verify_claim"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/verify_claim" />
 
-            <Button
-                android:id="@+id/btn_sync_apply"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:enabled="false"
-                android:text="@string/sync_apply" />
+                <Button
+                    android:id="@+id/btn_preview_decay"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/preview_decay" />
 
-            <TextView
-                android:id="@+id/sync_status"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:accessibilityLiveRegion="polite"
-                android:paddingTop="4dp"
-                android:textColor="@color/text"
-                android:textSize="14sp" />
+                <Button
+                    android:id="@+id/btn_doctor"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/run_doctor" />
 
-            <TextView
-                android:id="@+id/recall_status"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="6dp"
-                android:textColor="@color/text"
-                android:textSize="13sp" />
+                <TextView
+                    android:id="@+id/recall_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="6dp"
+                    android:textColor="#1E293B"
+                    android:textSize="13sp" />
+            </LinearLayout>
         </LinearLayout>
     </ScrollView>
 

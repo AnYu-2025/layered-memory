@@ -4,7 +4,7 @@
 
 > ## 学迹（StudyLedger）· 第二十届全国大学生软件创新大赛（赛题 1）30 秒评审导航
 >
-> **一句话定位**：面向大学生的**离线可信学习账本与端侧 AI 记忆护栏 Android 应用**（可飞行模式运行的 Chaquopy 独立 APK + 零外部依赖本地 PWA），解决 AI 学习助手中“OCR 错字永久污染、过期勘误混淆与盲目代答”三大痛点。
+> **一句话定位**：面向大学生的**离线可信学习账本与端侧 AI 记忆护栏 Android 应用**（可飞行模式运行的 **Java 17 原生 Android 宿主 + Chaquopy（CPython 3.12）+ Google ML Kit 离线中文 OCR** 独立 APK + 零外部依赖本地 PWA），解决 AI 学习助手中“OCR 错字永久污染、过期勘误混淆与盲目代答”三大痛点。
 >
 > **六步端侧离线闭环**：
 > 1. **离线多模态感知**：Android 端 Google ML Kit 中文 OCR 拍板书/PPT + 离线优先语音输入 + `ACTION_SEND` 分享入库；
@@ -44,13 +44,13 @@ Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字�
 - **许可**：MIT（Copyright 2026 ohGGBob）— 见 [LICENSE](LICENSE) · [NOTICE](NOTICE)
 - **贡献**：见 [CONTRIBUTING.md](CONTRIBUTING.md)
 - **安全备忘**：见 [SECURITY.md](SECURITY.md)
-- **发布清单（暂缓）**：见 [RELEASING.md](RELEASING.md)
+- **发布清单（暂缓）**：仓库维护文档 `RELEASING.md`（提交包默认排除）
 - **引用**：见 [CITATION.cff](CITATION.cff)
 - **版本**：0.4.2
 
 本树由修复版单文件实现包装而来。原始基线保存在 `upstream/`（勿删）。现行 `src/layered_memory/service.py` 在 0.4.1 起相对基线有**有意分歧**（摘要权限、`observed` 保留、拒绝确认过期字段、过期票驱逐）；0.4.2 增加默认不变的可选 API。
 
-> 审查入口（贡献者）：[`REVIEW-INDEX.md`](REVIEW-INDEX.md)。云端若曾重写 `MemoryService`，以本地树与 `upstream/` 为准。
+> 维护者审查索引：仓库文档 `REVIEW-INDEX.md`（与 `ACCEPTANCE-DRAFT.md` 同属开发过程文档，评审提交包默认排除）。云端若曾重写 `MemoryService`，以本地树与 `upstream/` 为准。
 
 ## 安装与测试
 
@@ -66,7 +66,7 @@ python3 -m venv .venv
 
 也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警、声明溯源/主张接地与零依赖离线同步包等表征测试。全量 **1038** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警、声明溯源/主张接地与零依赖离线同步包等表征测试。全量 **1041** 项（分文件表见仓库维护文档 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -79,6 +79,9 @@ POSIX 一门闸：
 ```bash
 bash scripts/check_morning.sh
 ```
+
+<details>
+<summary><strong>展开：底层通用分层记忆引擎与开发者参考（CLI / MCP / 图谱 / 审计 / 备份运维）</strong></summary>
 
 ## 命令行概览
 
@@ -550,3 +553,5 @@ layered-memory-mcp --db memory.db --owner student --session Lec08 --enable-study
 ```
 
 保留默认行为（勿随手改）：衰减时钟用 `started`；默认非 WAL；L1 `Hit.summary is None`；默认 `forget` 留文案；默认 `run_decay` 为 owner 全局。
+
+</details>

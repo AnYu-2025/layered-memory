@@ -51,6 +51,10 @@ public final class MainActivity extends Activity {
     private EditText claimQuery;
     private View devChromePanel;
     private View studyLoadingOverlay;
+    private TextView studyLoadingMessage;
+    private View btnStudyRetry;
+    private View btnStudyFallback;
+    private View advancedDiagPanel;
     private View studyPanel;
     private View capturePanel;
     private View recallPanel;
@@ -63,10 +67,13 @@ public final class MainActivity extends Activity {
     private PyObject runtime;
     private JSONObject engineInfo;
     private volatile boolean engineReady;
+    private volatile boolean engineStarting;
+    private volatile boolean workbenchStarting;
     private BackupExport backupExport;
     private SyncBundlePanel syncPanel;
     private OcrCaptureHelper ocrHelper;
     private boolean studyLoaded;
+    private boolean studyMainFrameError;
     private boolean workbenchLoaded;
     private int currentTab = 3;
     private String lastSharedText = "";
@@ -96,6 +103,10 @@ public final class MainActivity extends Activity {
         claimQuery = (EditText) findViewById(R.id.claim_query);
         devChromePanel = findViewById(R.id.dev_chrome_panel);
         studyLoadingOverlay = findViewById(R.id.study_loading_overlay);
+        studyLoadingMessage = (TextView) findViewById(R.id.study_loading_message);
+        btnStudyRetry = findViewById(R.id.btn_study_retry);
+        btnStudyFallback = findViewById(R.id.btn_study_fallback);
+        advancedDiagPanel = findViewById(R.id.advanced_diag_panel);
         studyPanel = findViewById(R.id.study_panel);
         capturePanel = findViewById(R.id.capture_panel);
         recallPanel = findViewById(R.id.recall_panel);
@@ -137,17 +148,39 @@ public final class MainActivity extends Activity {
                 .setOnClickListener(
                         v -> {
                             if (currentTab == TAB_RECALL) {
-                                if (devChromePanel != null) {
-                                    devChromePanel.setVisibility(View.GONE);
-                                }
                                 showTab(TAB_STUDY);
                             } else {
                                 if (devChromePanel != null) {
-                                    devChromePanel.setVisibility(View.VISIBLE);
+                                    devChromePanel.setVisibility(View.GONE);
                                 }
                                 showTab(TAB_RECALL);
                             }
                         });
+        if (btnStudyRetry != null) {
+            btnStudyRetry.setOnClickListener(v -> retryStudyLoad());
+        }
+        if (btnStudyFallback != null) {
+            btnStudyFallback.setOnClickListener(
+                    v -> {
+                        hideStudyLoadingOverlay();
+                        if (devChromePanel != null) {
+                            devChromePanel.setVisibility(View.VISIBLE);
+                        }
+                        showTab(TAB_RECALL);
+                    });
+        }
+        View toggleDiag = findViewById(R.id.btn_toggle_advanced_diag);
+        if (toggleDiag != null) {
+            toggleDiag.setOnClickListener(
+                    v -> {
+                        if (advancedDiagPanel != null) {
+                            int next = advancedDiagPanel.getVisibility() == View.VISIBLE
+                                    ? View.GONE
+                                    : View.VISIBLE;
+                            advancedDiagPanel.setVisibility(next);
+                        }
+                    });
+        }
         findViewById(R.id.tab_study)
                 .setOnClickListener(
                         new View.OnClickListener() {
@@ -453,7 +486,13 @@ public final class MainActivity extends Activity {
     }
 
     private void startEmbeddedEngine() {
+        if (engineStarting) {
+            return;
+        }
+        engineStarting = true;
+        engineStatus.setTextColor(getColor(R.color.muted));
         engineStatus.setText(getString(R.string.engine_starting));
+        showStudyLoadingOverlay(getString(R.string.loading_engine_hint));
         new Thread(
                         new Runnable() {
                             @Override
@@ -465,12 +504,15 @@ public final class MainActivity extends Activity {
                                     Python py = Python.getInstance();
                                     runtime = py.getModule("mobile_runtime");
                                     File dbFile = new File(getFilesDir(), "layered_memory.db");
+                                    // Lazy-start the general 10-tab workbench only when opened.
                                     JSONObject status =
                                             callJson(
                                                     "init_and_start_server",
                                                     dbFile.getAbsolutePath(),
                                                     "127.0.0.1",
-                                                    0);
+                                                    0,
+                                                    false,
+                                                    false);
                                     if (status.optBoolean("ok", false)) {
                                         status = callJson("start_study_server", "127.0.0.1", 0);
                                     }
@@ -502,30 +544,28 @@ public final class MainActivity extends Activity {
                                                     captureStatus.setText(
                                                             getString(R.string.engine_ready_capture));
                                                     if (!engineReady) {
-                                                        hideStudyLoadingOverlay();
-                                                        studyStatus.setText(
-                                                                getString(R.string.study_server_unavailable));
+                                                        showStudyLoadError(
+                                                                getString(R.string.study_server_unavailable),
+                                                                true);
                                                     }
                                                 }
                                             });
                                 } catch (final Exception exc) {
                                     Log.e(TAG, "engine start failed", exc);
+                                    final String err = getString(
+                                            R.string.engine_failed,
+                                            String.valueOf(exc.getMessage()));
                                     runOnUiThread(
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
-                                                    engineStatus.setText(
-                                                            getString(
-                                                                    R.string.engine_failed,
-                                                                    String.valueOf(exc.getMessage())));
+                                                    engineStatus.setText(err);
                                                     engineStatus.setTextColor(getColor(R.color.danger));
-                                                    hideStudyLoadingOverlay();
-                                                    studyStatus.setText(
-                                                            getString(
-                                                                    R.string.engine_failed,
-                                                                    String.valueOf(exc.getMessage())));
+                                                    showStudyLoadError(err, true);
                                                 }
                                             });
+                                } finally {
+                                    engineStarting = false;
                                 }
                             }
                         },
@@ -819,6 +859,10 @@ public final class MainActivity extends Activity {
     }
 
     private String formatBanner(JSONObject status) {
+        String url = status.optString("url", "");
+        if (url.isEmpty() || "null".equals(url)) {
+            url = status.optString("study_url", "");
+        }
         return getString(R.string.engine_banner)
                 + "\ndb="
                 + status.optString("db_path")
@@ -831,7 +875,7 @@ public final class MainActivity extends Activity {
                 + " package="
                 + status.optString("package_version")
                 + "\n"
-                + status.optString("url");
+                + url;
     }
 
     private void showTab(int tab) {
@@ -881,8 +925,7 @@ public final class MainActivity extends Activity {
         } catch (Throwable exc) {
             Log.w(TAG, "StudyLedger WebView unavailable", exc);
             studyView = null;
-            hideStudyLoadingOverlay();
-            studyStatus.setText(getString(R.string.study_webview_unavailable));
+            showStudyLoadError(getString(R.string.study_webview_unavailable), false);
             return;
         }
         WebSettings settings = studyView.getSettings();
@@ -904,11 +947,15 @@ public final class MainActivity extends Activity {
 
                     @Override
                     public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                        studyMainFrameError = false;
                         studyStatus.setText(getString(R.string.study_loading));
                     }
 
                     @Override
                     public void onPageFinished(WebView view, String url) {
+                        if (studyMainFrameError) {
+                            return;
+                        }
                         studyLoaded = true;
                         hideStudyLoadingOverlay();
                         studyStatus.setText(getString(R.string.app_subtitle_ready));
@@ -919,15 +966,16 @@ public final class MainActivity extends Activity {
                     public void onReceivedError(
                             WebView view, WebResourceRequest request, WebResourceError error) {
                         if (request != null && request.isForMainFrame()) {
+                            studyMainFrameError = true;
                             studyLoaded = false;
-                            hideStudyLoadingOverlay();
-                            studyStatus.setText(getString(R.string.study_load_failed));
+                            showStudyLoadError(getString(R.string.study_load_failed), true);
                         }
                     }
 
                     @Override
                     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                         studyLoaded = false;
+                        studyMainFrameError = false;
                         if (studyView != null) {
                             studyHost.removeView(studyView);
                             try {
@@ -937,17 +985,66 @@ public final class MainActivity extends Activity {
                             }
                             studyView = null;
                         }
-                        hideStudyLoadingOverlay();
-                        studyStatus.setText(getString(R.string.study_renderer_restarted));
+                        showStudyLoadError(getString(R.string.study_renderer_restarted), true);
                         return true;
                     }
                 });
+    }
+
+    private void showStudyLoadingOverlay(String message) {
+        if (studyLoadingMessage != null && message != null) {
+            studyLoadingMessage.setText(message);
+        }
+        if (btnStudyRetry != null) {
+            btnStudyRetry.setVisibility(View.GONE);
+        }
+        if (btnStudyFallback != null) {
+            btnStudyFallback.setVisibility(View.GONE);
+        }
+        if (studyLoadingOverlay != null) {
+            studyLoadingOverlay.setVisibility(View.VISIBLE);
+        }
     }
 
     private void hideStudyLoadingOverlay() {
         if (studyLoadingOverlay != null) {
             studyLoadingOverlay.setVisibility(View.GONE);
         }
+    }
+
+    private void showStudyLoadError(String message, boolean allowRetry) {
+        studyStatus.setText(message);
+        if (devChromePanel != null) {
+            devChromePanel.setVisibility(View.VISIBLE);
+        }
+        if (studyLoadingMessage != null) {
+            studyLoadingMessage.setText(message);
+        }
+        if (btnStudyRetry != null) {
+            btnStudyRetry.setVisibility(allowRetry ? View.VISIBLE : View.GONE);
+        }
+        if (btnStudyFallback != null) {
+            btnStudyFallback.setVisibility(View.VISIBLE);
+        }
+        if (studyLoadingOverlay != null) {
+            studyLoadingOverlay.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void retryStudyLoad() {
+        studyMainFrameError = false;
+        studyLoaded = false;
+        if (!engineReady || engineInfo == null) {
+            startEmbeddedEngine();
+            return;
+        }
+        int port = engineInfo.optInt("study_port");
+        String token = engineInfo.optString("study_token");
+        if (port < 1 || port > 65535 || token.isEmpty()) {
+            startEmbeddedEngine();
+            return;
+        }
+        maybeLoadStudy();
     }
 
     private void maybeLoadStudy() {
@@ -958,8 +1055,7 @@ public final class MainActivity extends Activity {
         int port = engineInfo.optInt("study_port");
         String token = engineInfo.optString("study_token");
         if (port < 1 || port > 65535 || token.isEmpty()) {
-            hideStudyLoadingOverlay();
-            studyStatus.setText(getString(R.string.study_server_unavailable));
+            showStudyLoadError(getString(R.string.study_server_unavailable), true);
             return;
         }
         String url = "http://127.0.0.1:" + port + "/";
@@ -967,17 +1063,18 @@ public final class MainActivity extends Activity {
             configureStudyView();
         }
         if (studyView == null) {
-            hideStudyLoadingOverlay();
             return;
         }
         if (!studyLoaded) {
+            showStudyLoadingOverlay(getString(R.string.study_loading));
             studyStatus.setText(getString(R.string.study_loading_url, url));
             try {
                 studyView.loadUrl(url, Collections.singletonMap("X-LM-Operator-Token", token));
             } catch (Throwable exc) {
-                hideStudyLoadingOverlay();
-                studyStatus.setText(
-                        getString(R.string.study_load_failed_detail, String.valueOf(exc.getMessage())));
+                studyMainFrameError = true;
+                showStudyLoadError(
+                        getString(R.string.study_load_failed_detail, String.valueOf(exc.getMessage())),
+                        true);
             }
         }
     }
@@ -1032,7 +1129,41 @@ public final class MainActivity extends Activity {
         int port = engineInfo.optInt("port");
         String token = engineInfo.optString("token");
         if (port < 1 || port > 65535 || token.isEmpty()) {
-            showNativeWorkbench(getString(R.string.workbench_unavailable));
+            if (workbenchStarting) {
+                return;
+            }
+            workbenchStarting = true;
+            workbenchStatus.setText(getString(R.string.workbench_starting_lazy));
+            new Thread(
+                            () -> {
+                                try {
+                                    final JSONObject updated =
+                                            callJson("ensure_workbench_server", "127.0.0.1", 0);
+                                    runOnUiThread(
+                                            () -> {
+                                                workbenchStarting = false;
+                                                engineInfo = updated;
+                                                if (updated.optInt("port") >= 1
+                                                        && !updated.optString("token").isEmpty()) {
+                                                    maybeLoadWorkbench();
+                                                } else {
+                                                    showNativeWorkbench(
+                                                            getString(R.string.workbench_unavailable));
+                                                }
+                                            });
+                                } catch (final Exception exc) {
+                                    runOnUiThread(
+                                            () -> {
+                                                workbenchStarting = false;
+                                                showNativeWorkbench(
+                                                        getString(
+                                                                R.string.workbench_load_failed,
+                                                                String.valueOf(exc.getMessage())));
+                                            });
+                                }
+                            },
+                            "lm-workbench-start")
+                    .start();
             return;
         }
         String url = "http://127.0.0.1:" + port + "/mobile";

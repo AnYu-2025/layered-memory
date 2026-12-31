@@ -3,6 +3,7 @@ package com.layeredmemory.standalone;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -140,7 +141,7 @@ final class OcrCaptureHelper {
         try {
             File dir = new File(activity.getCacheDir(), "ocr_captures");
             if (!dir.exists() && !dir.mkdirs()) {
-                callback.onStatus("Cannot create private OCR cache directory", "error");
+                callback.onStatus(activity.getString(R.string.ocr_cache_failed), "error");
                 return;
             }
             deletePendingPhoto();
@@ -157,7 +158,7 @@ final class OcrCaptureHelper {
             activity.startActivityForResult(intent, REQUEST_CAMERA_OCR);
         } catch (IOException | RuntimeException exc) {
             deletePendingPhoto();
-            callback.onStatus("Camera OCR unavailable on this device", "warn");
+            callback.onStatus(activity.getString(R.string.ocr_camera_unavailable), "warn");
         }
     }
 
@@ -168,7 +169,7 @@ final class OcrCaptureHelper {
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             activity.startActivityForResult(intent, REQUEST_GALLERY_OCR);
         } catch (RuntimeException exc) {
-            callback.onStatus("Gallery picker unavailable on this device", "warn");
+            callback.onStatus(activity.getString(R.string.ocr_gallery_unavailable), "warn");
         }
     }
 
@@ -180,10 +181,12 @@ final class OcrCaptureHelper {
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
             intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "请口述课堂要点（将自动脱敏抽取草稿）");
+            intent.putExtra(
+                    RecognizerIntent.EXTRA_PROMPT,
+                    activity.getString(R.string.ocr_voice_prompt));
             activity.startActivityForResult(intent, REQUEST_VOICE_ASR);
         } catch (RuntimeException exc) {
-            callback.onStatus("Speech recognizer unavailable on this device", "warn");
+            callback.onStatus(activity.getString(R.string.ocr_voice_unavailable), "warn");
         }
     }
 
@@ -194,7 +197,7 @@ final class OcrCaptureHelper {
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             launchCamera();
         } else {
-            callback.onStatus("Camera permission denied; use Gallery OCR instead", "warn");
+            callback.onStatus(activity.getString(R.string.ocr_permission_denied), "warn");
         }
     }
 
@@ -208,7 +211,7 @@ final class OcrCaptureHelper {
             if (requestCode == REQUEST_CAMERA_OCR) {
                 deletePendingPhoto();
             }
-            callback.onStatus("Capture cancelled", "warn");
+            callback.onStatus(activity.getString(R.string.ocr_cancelled), "warn");
             return true;
         }
         if (requestCode == REQUEST_VOICE_ASR) {
@@ -219,7 +222,7 @@ final class OcrCaptureHelper {
                     ? ""
                     : matches.get(0).trim();
             if (transcript.isEmpty()) {
-                callback.onStatus("No speech text recognized", "warn");
+                callback.onStatus(activity.getString(R.string.ocr_no_speech), "warn");
             } else {
                 callback.onCaptured("asr_voice", "android-voice-asr", transcript, "");
             }
@@ -229,7 +232,7 @@ final class OcrCaptureHelper {
             File photo = pendingPhoto;
             pendingPhoto = null;
             if (photo == null || !photo.isFile()) {
-                callback.onStatus("Camera image missing", "warn");
+                callback.onStatus(activity.getString(R.string.ocr_image_missing), "warn");
                 return true;
             }
             runOfflineChineseOcr(Uri.fromFile(photo), photo, "android-camera-ocr");
@@ -237,7 +240,7 @@ final class OcrCaptureHelper {
         }
         Uri uri = data == null ? null : data.getData();
         if (uri == null) {
-            callback.onStatus("No image selected", "warn");
+            callback.onStatus(activity.getString(R.string.ocr_no_image_selected), "warn");
             return true;
         }
         runOfflineChineseOcr(uri, null, "android-gallery-ocr");
@@ -245,18 +248,20 @@ final class OcrCaptureHelper {
     }
 
     private void runOfflineChineseOcr(Uri uri, File tempToDelete, String sourceRef) {
-        callback.onStatus("Running offline Chinese OCR…", "ok");
-        final InputImage image;
-        try {
-            image = InputImage.fromFilePath(activity, uri);
-        } catch (IOException | RuntimeException exc) {
-            deleteQuietly(tempToDelete);
-            callback.onStatus("Could not read image for OCR", "error");
-            return;
-        }
+        callback.onStatus(activity.getString(R.string.ocr_running), "ok");
+        final Context appContext = activity.getApplicationContext();
         new Thread(
                         () -> {
-                            final String thumbnailDataUrl = buildThumbnailDataUrl(activity, uri);
+                            final InputImage image;
+                            try {
+                                image = InputImage.fromFilePath(appContext, uri);
+                            } catch (IOException | RuntimeException exc) {
+                                deleteQuietly(tempToDelete);
+                                callback.onStatus(
+                                        appContext.getString(R.string.ocr_read_failed), "error");
+                                return;
+                            }
+                            final String thumbnailDataUrl = buildThumbnailDataUrl(appContext, uri);
                             activity.runOnUiThread(
                                     () -> processOcrWithThumbnail(
                                             image, tempToDelete, sourceRef, thumbnailDataUrl));
@@ -277,7 +282,7 @@ final class OcrCaptureHelper {
                     new ChineseTextRecognizerOptions.Builder().build());
         } catch (RuntimeException exc) {
             deleteQuietly(tempToDelete);
-            callback.onStatus("Offline OCR failed", "error");
+            callback.onStatus(activity.getString(R.string.ocr_failed), "error");
             return;
         }
         recognizer.process(image)
@@ -285,14 +290,15 @@ final class OcrCaptureHelper {
                     String text = visionText == null ? "" : visionText.getText();
                     String cleaned = text == null ? "" : text.trim();
                     if (cleaned.isEmpty()) {
-                        callback.onStatus("No text detected in image", "warn");
+                        callback.onStatus(activity.getString(R.string.ocr_no_text), "warn");
                     } else {
                         String ref = String.format(
                                 Locale.US, "%s-%d", sourceRef, System.currentTimeMillis() / 1000L);
                         callback.onCaptured("ocr_board", ref, cleaned, thumbnailDataUrl);
                     }
                 })
-                .addOnFailureListener(exc -> callback.onStatus("Offline OCR failed", "error"))
+                .addOnFailureListener(
+                        exc -> callback.onStatus(activity.getString(R.string.ocr_failed), "error"))
                 .addOnCompleteListener(task -> {
                     try {
                         recognizer.close();
@@ -303,7 +309,7 @@ final class OcrCaptureHelper {
                 });
     }
 
-    private static String buildThumbnailDataUrl(Activity activity, Uri uri) {
+    private static String buildThumbnailDataUrl(Context context, Uri uri) {
         final int maxDim = 640;
         final int maxBase64Len = 98_304;
         Bitmap sampled = null;
@@ -311,7 +317,7 @@ final class OcrCaptureHelper {
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
-            try (InputStream is = activity.getContentResolver().openInputStream(uri)) {
+            try (InputStream is = context.getContentResolver().openInputStream(uri)) {
                 if (is == null) {
                     return "";
                 }
@@ -328,7 +334,7 @@ final class OcrCaptureHelper {
             }
             BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
             decodeOpts.inSampleSize = sampleSize;
-            try (InputStream is = activity.getContentResolver().openInputStream(uri)) {
+            try (InputStream is = context.getContentResolver().openInputStream(uri)) {
                 if (is == null) {
                     return "";
                 }
@@ -337,7 +343,7 @@ final class OcrCaptureHelper {
             if (sampled == null) {
                 return "";
             }
-            Bitmap oriented = applyExifOrientation(activity, uri, sampled);
+            Bitmap oriented = applyExifOrientation(context, uri, sampled);
             if (oriented != sampled) {
                 sampled.recycle();
                 sampled = oriented;
@@ -374,9 +380,9 @@ final class OcrCaptureHelper {
         }
     }
 
-    private static Bitmap applyExifOrientation(Activity activity, Uri uri, Bitmap src) {
+    private static Bitmap applyExifOrientation(Context context, Uri uri, Bitmap src) {
         int orientation = ExifInterface.ORIENTATION_NORMAL;
-        try (InputStream is = activity.getContentResolver().openInputStream(uri)) {
+        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
             if (is != null) {
                 ExifInterface exif = new ExifInterface(is);
                 orientation = exif.getAttributeInt(

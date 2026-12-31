@@ -397,6 +397,33 @@ class VerifyAllSubmissionBundleGateTests(unittest.TestCase):
                 verify_all.check_submission_bundle(ROOT)
         self.assertIn("verified is not True", str(ctx.exception))
 
+    def test_submission_bundle_readme_docs_have_no_dead_excluded_links(self) -> None:
+        import re
+
+        exporter = _load_exporter()
+        link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)")
+        excluded = set(exporter.EXCLUDED_EXACT_FILES)
+        for rel in (Path("README.md"), Path("docs/README.md")):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            dead: list[str] = []
+            for target in link_re.findall(text):
+                if "://" in target or target.startswith("mailto:"):
+                    continue
+                resolved = (rel.parent / target).as_posix()
+                parts: list[str] = []
+                for part in resolved.split("/"):
+                    if part in ("", "."):
+                        continue
+                    if part == "..":
+                        if parts:
+                            parts.pop()
+                    else:
+                        parts.append(part)
+                norm = "/".join(parts)
+                if norm in excluded:
+                    dead.append(f"{rel.as_posix()} -> {target}")
+            self.assertEqual(dead, [], f"Dead links to excluded bundle files: {dead}")
+
 
 if __name__ == "__main__":
     unittest.main()

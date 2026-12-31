@@ -508,3 +508,114 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         self.assertNotIn("Starting embedded Python engine", layout)
         self.assertNotIn("Waiting for StudyLedger engine", layout)
         self.assertNotIn("Workbench idle", layout)
+
+    def test_mobile_runtime_lazy_workbench_and_study_ready_startup(self) -> None:
+        import http.client
+
+        runtime = _load_runtime()
+        temp = tempfile.TemporaryDirectory(prefix="lm-standalone-lazy-")
+        self.addCleanup(temp.cleanup)
+        db_path = Path(temp.name) / "layered_memory.db"
+        self.addCleanup(runtime.stop_server)
+
+        init_status = runtime.init_and_start_server(
+            str(db_path), "127.0.0.1", 0, enable_study=False, start_workbench=False
+        )
+        self.assertTrue(init_status["ok"], init_status)
+        self.assertIsNone(init_status["port"])
+        self.assertIsNone(init_status["token"])
+        self.assertFalse(init_status["study_ready"])
+
+        study_status = runtime.start_study_server("127.0.0.1", 0)
+        self.assertTrue(study_status["study_ready"])
+        self.assertIsNone(study_status["port"])
+        self.assertGreater(int(study_status["study_port"]), 0)
+        self.assertTrue(study_status["study_token"])
+
+        conn_study = http.client.HTTPConnection("127.0.0.1", int(study_status["study_port"]), timeout=10)
+        try:
+            conn_study.request("GET", "/", headers={"X-LM-Operator-Token": study_status["study_token"]})
+            resp = conn_study.getresponse()
+            body = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertIn("android_standalone_offline", body)
+        finally:
+            conn_study.close()
+
+        wb_status = runtime.ensure_workbench_server("127.0.0.1", 0)
+        self.assertGreater(int(wb_status["port"]), 0)
+        self.assertTrue(wb_status["token"])
+        self.assertTrue(wb_status["study_ready"])
+
+        conn_wb = http.client.HTTPConnection("127.0.0.1", int(wb_status["port"]), timeout=10)
+        try:
+            conn_wb.request("GET", "/mobile", headers={"X-LM-Operator-Token": wb_status["token"]})
+            resp = conn_wb.getresponse()
+            html = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertIn("Watchlist & Alerts", html)
+        finally:
+            conn_wb.close()
+
+    def test_android_recovery_latch_off_main_ocr_and_recall_hierarchy(self) -> None:
+        pkg = APP / "src" / "main" / "java" / "com" / "layeredmemory" / "standalone"
+        ocr_java = _read(pkg / "OcrCaptureHelper.java")
+        activity_java = _read(pkg / "MainActivity.java")
+        layout = _read(APP / "src" / "main" / "res" / "layout" / "activity_main.xml")
+        en_strings = _read(APP / "src" / "main" / "res" / "values" / "strings.xml")
+        zh_strings = _read(APP / "src" / "main" / "res" / "values-zh-rCN" / "strings.xml")
+
+        # InputImage.fromFilePath must run inside the lm-ocr-thumbnail background thread.
+        bg_start = ocr_java.index("new Thread(")
+        bg_end = ocr_java.index('"lm-ocr-thumbnail"')
+        bg_block = ocr_java[bg_start:bg_end]
+        self.assertIn("InputImage.fromFilePath(appContext, uri)", bg_block)
+        self.assertIn("buildThumbnailDataUrl(appContext, uri)", bg_block)
+        self.assertNotIn("Log.", ocr_java)
+
+        # StudyLedger error recovery latch & retry/fallback buttons + lazy workbench.
+        for token in (
+            "studyMainFrameError",
+            "showStudyLoadError",
+            "retryStudyLoad",
+            "ensure_workbench_server",
+            "workbenchStarting",
+            "engineStarting",
+            "btn_study_retry",
+            "btn_study_fallback",
+            "btn_toggle_advanced_diag",
+            "advanced_diag_panel",
+        ):
+            self.assertIn(token, activity_java)
+        for token in (
+            "study_loading_message",
+            "btn_study_retry",
+            "btn_study_fallback",
+            "btn_toggle_advanced_diag",
+            "advanced_diag_panel",
+            "section_offline_sync",
+            "section_encrypted_backup",
+        ):
+            self.assertIn(token, layout)
+        for key in (
+            "action_retry",
+            "action_open_native_tools",
+            "section_offline_sync",
+            "section_encrypted_backup",
+            "toggle_advanced_diag",
+            "workbench_starting_lazy",
+            "ocr_running",
+            "ocr_read_failed",
+            "ocr_no_text",
+            "ocr_failed",
+            "ocr_cancelled",
+            "ocr_permission_denied",
+            "ocr_voice_prompt",
+        ):
+            self.assertIn(f'name="{key}"', en_strings)
+            self.assertIn(f'name="{key}"', zh_strings)
+
+        # Explicit Java 17 host wording across user/judge documentation.
+        self.assertIn("Java 17", _read(ROOT / "README.md"))
+        self.assertIn("Java 17", _read(ROOT / "docs" / "STUDYLEDGER.md"))
+        self.assertIn("Java 17", _read(STANDALONE / "README.md"))

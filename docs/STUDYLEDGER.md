@@ -2,7 +2,7 @@
 
 本文档说明基于团队自研 `layered-memory`（0.4.2，Schema v4）构建的 **学迹（StudyLedger，第二十届全国大学生软件创新大赛 · 赛题 1 · 方案 B）** 全部可选模块、命令行入口、安全边界与真实性声明。
 
-> **核心不变式**：`upstream/layered_memory.py` 保持原样，现行服务与原始基线的 SHA-256 分别记录在 `scripts/baseline_hashes.sh`；`MemoryService` Schema v4 核心表结构不变。联合写入按需为主库和旁路库增加一行提交标记。学迹运行仅依赖标准库，加密备份需安装 `.[backup]`。学习内容与复习数据的扩展表均存放在独立的旁路 SQLite 文件 `<db_stem>.study.db` 中。
+> **核心不变式**：`upstream/layered_memory.py` 保持原样，现行服务与原始基线的 SHA-256 分别记录在 `scripts/baseline_hashes.sh`；`MemoryService` Schema v4 核心表结构不变。联合写入按需为主库和旁路库增加一行提交标记。学迹运行仅依赖标准库，加密备份需安装 `.[backup]`。学习内容与复习数据的扩展表均存放在独立的旁路 SQLite 文件 `<db_stem>.study.db` 中。移动端独立安装包采用 **Java 17 原生 Android 宿主 + Chaquopy（CPython 3.12）+ Google ML Kit 离线中文 OCR**（`android-standalone/`，`0` 个 `.kt` 文件，`kotlin-bom` 仅用于对齐 ML Kit/AndroidX 传递依赖）。
 
 ---
 
@@ -53,7 +53,19 @@
 
 ---
 
-## 三、命令行入口（零新增第三方依赖）
+## 三、跨端互通与备份机制主次分层（2 套主力 + 底层扩展）
+
+为方便评委与学生快速区分，学迹只主推 **2 套面向用户的跨端互通/备份方案**，其余格式归属底层引擎或按需扩展能力：
+
+| 层次 | 机制 / 格式 | 适用场景 | 隐私与覆盖语义 |
+| --- | --- | --- | --- |
+| **主力 1（日常增量互通）** | **离线同步包（`.json`）**（`sync_bundle.py` / 手机「备份与同步」置顶卡片） | 手机 ↔ 电脑日常离线同步、跨端学习卡片互传 | 只读差异预览，永不覆盖已确认/永久本地记忆，不含本地板书缩略图与敏感反思 |
+| **主力 2（全量容灾备份）** | **加密双库备份（`.lmb`）**（`backup.py` / Argon2id + 流式 AES-256-GCM） | 换机、重装、定期容灾归档（覆盖主库 + `memory.study.db`） | 强口令端到端加密，Android BouncyCastle ↔ 桌面 `cryptography` 逐字节互通校验 |
+| 扩展能力（按需启用） | `study_relay.py`（`studyledger.delta.v1`）/ `export_course_bundle`（课程 JSON）/ `snapshots.py`（明文 `.tar.gz`）/ `handoff.py`（多智能体交接包） | 课程小组资料分享、底层引擎快照对比或 MCP/多 Agent 协同 | 非普通学生日常默认入口；均通过公开 API 读取并剥离受保护字段或敏感 `reflection` |
+
+---
+
+## 四、命令行入口（零新增第三方依赖）
 
 ```bash
 # 1. 启动 StudyLedger 移动端优先本地 PWA 工作台（默认仅绑 127.0.0.1）
@@ -77,7 +89,7 @@ layered-memory-mcp --db study.db --owner student --session Lec08 --enable-study 
 
 ---
 
-## 四、数据诚实与待办真机/校园工作边界
+## 五、数据诚实与待办真机/校园工作边界
 
 1. **软件侧能力**：方案 B 的全部可自动化软件模块、安全护栏、可复现实验协议脚本与本地 PWA 原型均已在仓库内实现并通过 `scripts/verify_all.py --require-types --packaging` 与跨平台双端 Cloud CI。
 2. **诚实标注**：内置的 `study_eval` 默认语料与 `study_pilot --smoke` 均显式标注 `synthetic_smoke`（非真实学生数据）；`study_pilot` 报告保持 `p_value=None`（仅输出描述统计与样本量 `n`）；`--allow-remote` 模式显式标注为 `lan_bridge_preliminary`（非纯离线端侧）。
@@ -85,7 +97,7 @@ layered-memory-mcp --db study.db --owner student --session Lec08 --enable-study 
 
 ---
 
-## 五、安全边界摘要
+## 六、安全边界摘要
 
 详见仓库根目录 [SECURITY.md](../SECURITY.md)。核心防护包括：
 
