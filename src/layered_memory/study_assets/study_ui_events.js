@@ -3,6 +3,20 @@
     const s = StudyStore.state;
     bindDecayPreview(s);
 
+    document.querySelectorAll("[data-jump-route]").forEach((el) => {
+      el.onclick = () => {
+        const target = el.getAttribute("data-jump-route");
+        if (target) StudyRouter.go(target);
+      };
+    });
+
+    const captureFormFold = document.getElementById("capture-form-fold");
+    if (captureFormFold) {
+      captureFormFold.addEventListener("toggle", () => {
+        StudyStore.captureFormOpen = Boolean(captureFormFold.open);
+      });
+    }
+
     // View 1 partial search & filter (never wipes #ingest-raw-text or #form-capture)
     const cardSearchEl = document.getElementById("input-card-search");
     if (cardSearchEl) cardSearchEl.oninput = () => {
@@ -93,6 +107,9 @@
         }
         const form = document.getElementById("form-capture");
         if (form) {
+          const fold = document.getElementById("capture-form-fold");
+          if (fold) fold.open = true;
+          StudyStore.captureFormOpen = true;
           form.querySelector('[name="canonical_key"]').value = r.result.canonical_key || "";
           form.querySelector('[name="question"]').value = r.result.question || "";
           form.querySelector('[name="raw_transcript"]').value = r.result.sanitized_preview || "";

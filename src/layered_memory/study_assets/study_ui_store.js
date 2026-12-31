@@ -25,9 +25,9 @@
     return typeof u === "string" && u.length > 0 && u.length <= 131072 && THUMB_DATA_URL_RE.test(u);
   }
   const THEME_META_COLOR = {
-    light: "#1B365D",
+    light: "#FFFFFF",
     dark: "#0F172A",
-    sepia: "#3D2E1E",
+    sepia: "#FBF6EC",
     high_contrast: "#003380",
   };
 
@@ -81,7 +81,7 @@
       if (!p.compact_banner) banner.classList.remove("expanded");
     }
     const fabCap = document.getElementById("fab-capture");
-    if (fabCap) fabCap.hidden = !p.show_fab || StudyStore.route === "capture";
+    if (fabCap) fabCap.hidden = !p.show_fab || StudyStore.route === "capture" || StudyStore.route === "settings";
   }
 
   let toastTimer = null;
@@ -176,6 +176,7 @@
     lastPilotEnroll: null,
     armedEraseId: null,
     advancedToolsOpen: false,
+    captureFormOpen: false,
     syncingOffline: false,
     showNewCourse: false,
     cardFilter: "all",
@@ -302,11 +303,20 @@
   // Global bindings
   const honestyBanner = document.getElementById("honesty-banner");
   if (honestyBanner) honestyBanner.addEventListener("click", () => {
-    if (honestyBanner.classList.contains("compact")) honestyBanner.classList.toggle("expanded");
+    if (honestyBanner.classList.contains("compact") || window.innerWidth <= 768) {
+      honestyBanner.classList.toggle("expanded");
+    }
   });
 
   const fabCaptureBtn = document.getElementById("fab-capture");
-  if (fabCaptureBtn) fabCaptureBtn.addEventListener("click", () => StudyRouter.go("capture"));
+  if (fabCaptureBtn) fabCaptureBtn.addEventListener("click", () => {
+    StudyStore.captureFormOpen = true;
+    StudyRouter.go("capture");
+    setTimeout(() => {
+      const el = document.getElementById("ingest-raw-text");
+      if (el && el.focus) el.focus();
+    }, 40);
+  });
 
   // Passive horizontal touch-swipe navigation between main tabs (respects prefs.swipe_nav)
   let swipeStartX = 0;
@@ -374,6 +384,7 @@
     StudyStore.relayExportText = "";
     StudyStore.pilotSmokeResult = null;
     StudyStore.armedEraseId = null;
+    StudyStore.captureFormOpen = false;
     StudyStore.showNewCourse = false;
     clearGroundingState();
     clearSyncState();

@@ -6,17 +6,27 @@
     android:background="@color/bg"
     android:orientation="vertical">
 
-    <!-- Compact branded header bar; native dev chrome stays collapsed by default -->
+    <!-- Clean light branded header bar; native dev chrome stays collapsed by default -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#1B365D"
+        android:layout_height="48dp"
+        android:background="@color/header_bg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="12dp"
-        android:paddingTop="6dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="6dp">
+        android:paddingEnd="10dp">
+
+        <TextView
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:layout_marginEnd="9dp"
+            android:background="@drawable/bg_brand_badge"
+            android:gravity="center"
+            android:importantForAccessibility="no"
+            android:text="学"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/title"
@@ -26,106 +36,150 @@
             android:ellipsize="end"
             android:singleLine="true"
             android:text="@string/app_name"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp"
+            android:textColor="@color/text"
+            android:textSize="15.5sp"
             android:textStyle="bold" />
 
         <Button
             android:id="@+id/btn_quick_backup_sync"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
+            android:layout_height="30dp"
             android:layout_marginEnd="6dp"
-            android:background="#0F766E"
+            android:background="@drawable/bg_pill_teal"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
+            android:paddingStart="11dp"
+            android:paddingEnd="11dp"
+            android:stateListAnimator="@null"
             android:text="@string/nav_backup_sync"
             android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            android:textSize="11sp" />
+            android:textColor="@color/teal_dark"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
 
         <Button
             android:id="@+id/btn_toggle_dev_chrome"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:background="#2B579A"
+            android:layout_height="30dp"
+            android:background="@drawable/bg_pill_subtle"
             android:minWidth="0dp"
             android:minHeight="0dp"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
+            android:paddingStart="11dp"
+            android:paddingEnd="11dp"
+            android:stateListAnimator="@null"
             android:text="@string/nav_dev_tools"
             android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            android:textSize="11sp" />
+            android:textColor="@color/muted"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/divider" />
+
+    <!-- Collapsible native tools drawer -->
     <LinearLayout
         android:id="@+id/dev_chrome_panel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="10dp"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_card"
         android:orientation="vertical"
-        android:paddingStart="8dp"
-        android:paddingTop="4dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="4dp"
+        android:padding="12dp"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/engine_banner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingTop="2dp"
             android:text="@string/engine_banner"
             android:textColor="@color/ok"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/engine_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingBottom="4dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="8dp"
             android:text="@string/engine_starting"
             android:textColor="@color/muted"
-            android:textSize="12sp" />
+            android:textSize="11.5sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginBottom="6dp"
             android:orientation="horizontal">
 
             <Button
                 android:id="@+id/tab_study"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_btn_secondary"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:stateListAnimator="@null"
                 android:text="@string/tab_study"
-                android:textSize="11sp" />
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/tab_capture"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_btn_secondary"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:stateListAnimator="@null"
                 android:text="@string/tab_capture"
-                android:textSize="11sp" />
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/tab_recall"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_btn_secondary"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:stateListAnimator="@null"
                 android:text="@string/tab_recall"
-                android:textSize="11sp" />
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/tab_workbench"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="34dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_btn_secondary"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:stateListAnimator="@null"
                 android:text="@string/tab_workbench"
-                android:textSize="11sp" />
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="11sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
@@ -136,38 +190,62 @@
             <Button
                 android:id="@+id/btn_study_camera_ocr"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_pill_teal"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:stateListAnimator="@null"
                 android:text="@string/ocr_camera"
-                android:textSize="11sp" />
+                android:textAllCaps="false"
+                android:textColor="@color/teal_dark"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btn_study_gallery_ocr"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_pill_teal"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:stateListAnimator="@null"
                 android:text="@string/ocr_gallery"
-                android:textSize="11sp" />
+                android:textAllCaps="false"
+                android:textColor="@color/teal_dark"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <Button
                 android:id="@+id/btn_study_voice"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="34dp"
                 android:layout_weight="1"
+                android:background="@drawable/bg_pill_subtle"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:stateListAnimator="@null"
                 android:text="@string/voice_input"
-                android:textSize="11sp" />
+                android:textAllCaps="false"
+                android:textColor="@color/text"
+                android:textSize="11sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/study_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingBottom="2dp"
+            android:paddingTop="6dp"
             android:text="@string/study_waiting_engine"
             android:textColor="@color/muted"
-            android:textSize="12sp" />
+            android:textSize="11.5sp" />
     </LinearLayout>
 
+    <!-- Main StudyLedger WebView panel -->
     <FrameLayout
         android:id="@+id/study_panel"
         android:layout_width="match_parent"
@@ -183,168 +261,274 @@
             android:id="@+id/study_loading_overlay"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="#F4F6FA"
+            android:background="@color/bg"
             android:gravity="center"
             android:orientation="vertical"
             android:padding="24dp">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/app_name"
-                android:textColor="#1B365D"
-                android:textSize="22sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/study_loading_message"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:gravity="center"
-                android:text="@string/loading_engine_hint"
-                android:textColor="#5A6577"
-                android:textSize="13sp" />
-
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:orientation="horizontal">
+                android:background="@drawable/bg_card"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:padding="26dp">
 
-                <Button
-                    android:id="@+id/btn_study_retry"
-                    android:layout_width="wrap_content"
-                    android:layout_height="40dp"
-                    android:layout_marginEnd="8dp"
-                    android:background="#1B365D"
-                    android:paddingStart="16dp"
-                    android:paddingEnd="16dp"
-                    android:text="@string/action_retry"
-                    android:textAllCaps="false"
+                <TextView
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:background="@drawable/bg_brand_badge"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:text="学"
                     android:textColor="#FFFFFF"
-                    android:textSize="13sp"
-                    android:visibility="gone" />
+                    android:textSize="26sp"
+                    android:textStyle="bold" />
 
-                <Button
-                    android:id="@+id/btn_study_fallback"
+                <TextView
                     android:layout_width="wrap_content"
-                    android:layout_height="40dp"
-                    android:background="#0F766E"
-                    android:paddingStart="16dp"
-                    android:paddingEnd="16dp"
-                    android:text="@string/action_open_native_tools"
-                    android:textAllCaps="false"
-                    android:textColor="#FFFFFF"
-                    android:textSize="13sp"
-                    android:visibility="gone" />
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/app_name"
+                    android:textColor="@color/text"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+
+                <ProgressBar
+                    style="?android:attr/progressBarStyle"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginTop="14dp"
+                    android:indeterminate="true"
+                    android:indeterminateTint="@color/primary" />
+
+                <TextView
+                    android:id="@+id/study_loading_message"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center"
+                    android:text="@string/loading_engine_hint"
+                    android:textColor="@color/muted"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btn_study_retry"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_btn_primary"
+                        android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp"
+                        android:stateListAnimator="@null"
+                        android:text="@string/action_retry"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <Button
+                        android:id="@+id/btn_study_fallback"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:background="@drawable/bg_btn_teal"
+                        android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp"
+                        android:stateListAnimator="@null"
+                        android:text="@string/action_open_native_tools"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </FrameLayout>
 
+    <!-- Native capture panel -->
     <ScrollView
         android:id="@+id/capture_panel"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:visibility="gone">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
-
-            <EditText
-                android:id="@+id/capture_question"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="@string/hint_question"
-                android:inputType="text"
-                android:textColor="@color/text"
-                android:textColorHint="@color/muted" />
-
-            <EditText
-                android:id="@+id/capture_answer"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="@string/hint_answer"
-                android:inputType="textMultiLine"
-                android:minLines="2"
-                android:textColor="@color/text"
-                android:textColorHint="@color/muted" />
-
-            <EditText
-                android:id="@+id/capture_source"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="@string/hint_source"
-                android:inputType="text"
-                android:textColor="@color/text"
-                android:textColorHint="@color/muted" />
-
-            <Button
-                android:id="@+id/btn_record"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/record_point" />
-
-            <Button
-                android:id="@+id/btn_consolidate"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/consolidate" />
-
-            <Button
-                android:id="@+id/btn_confirm"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/confirm_pin" />
-
-            <Button
-                android:id="@+id/btn_share_to_study"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/send_to_study" />
-
-            <TextView
-                android:id="@+id/capture_status"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:paddingTop="6dp"
-                android:textColor="@color/text"
-                android:textSize="13sp" />
-        </LinearLayout>
-    </ScrollView>
-
-    <ScrollView
-        android:id="@+id/recall_panel"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:background="#F4F6FA"
+        android:background="@color/bg"
         android:visibility="gone">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="12dp">
+            android:padding="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingBottom="10dp"
+                    android:text="@string/tab_capture"
+                    android:textColor="@color/text"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/capture_question"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="10dp"
+                    android:background="@drawable/bg_input"
+                    android:hint="@string/hint_question"
+                    android:inputType="text"
+                    android:padding="12dp"
+                    android:textColor="@color/text"
+                    android:textColorHint="@color/muted"
+                    android:textSize="14sp" />
+
+                <EditText
+                    android:id="@+id/capture_answer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="10dp"
+                    android:background="@drawable/bg_input"
+                    android:gravity="top|start"
+                    android:hint="@string/hint_answer"
+                    android:inputType="textMultiLine"
+                    android:minLines="3"
+                    android:padding="12dp"
+                    android:textColor="@color/text"
+                    android:textColorHint="@color/muted"
+                    android:textSize="14sp" />
+
+                <EditText
+                    android:id="@+id/capture_source"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_input"
+                    android:hint="@string/hint_source"
+                    android:inputType="text"
+                    android:padding="12dp"
+                    android:textColor="@color/text"
+                    android:textColorHint="@color/muted"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btn_record"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_btn_primary"
+                    android:stateListAnimator="@null"
+                    android:text="@string/record_point"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btn_consolidate"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_secondary"
+                        android:stateListAnimator="@null"
+                        android:text="@string/consolidate"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btn_confirm"
+                        android:layout_width="0dp"
+                        android:layout_height="42dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_teal"
+                        android:stateListAnimator="@null"
+                        android:text="@string/confirm_pin"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btn_share_to_study"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:stateListAnimator="@null"
+                    android:text="@string/send_to_study"
+                    android:textAllCaps="false"
+                    android:textColor="@color/primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/capture_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="10dp"
+                    android:textColor="@color/muted"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Backup & Sync panel -->
+    <ScrollView
+        android:id="@+id/recall_panel"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/bg"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="14dp">
 
             <!-- Primary card 1: Daily offline sync bundle (.json) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="12dp"
-                android:background="#FFFFFF"
+                android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="14dp">
+                android:padding="16dp">
 
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/section_offline_sync"
-                    android:textColor="#1B365D"
-                    android:textSize="15sp"
+                    android:textColor="@color/text"
+                    android:textSize="15.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -352,78 +536,113 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:paddingTop="4dp"
-                    android:paddingBottom="8dp"
+                    android:paddingBottom="12dp"
                     android:text="@string/sync_hint"
-                    android:textColor="#5A6577"
+                    android:textColor="@color/muted"
                     android:textSize="12sp" />
 
-                <Button
-                    android:id="@+id/btn_sync_export"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:enabled="false"
-                    android:text="@string/sync_export" />
+                    android:layout_marginBottom="10dp"
+                    android:orientation="horizontal">
 
-                <Button
-                    android:id="@+id/btn_sync_import"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:enabled="false"
-                    android:text="@string/sync_import" />
+                    <Button
+                        android:id="@+id/btn_sync_export"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_primary"
+                        android:enabled="false"
+                        android:stateListAnimator="@null"
+                        android:text="@string/sync_export"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btn_sync_import"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_secondary"
+                        android:enabled="false"
+                        android:stateListAnimator="@null"
+                        android:text="@string/sync_import"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <RadioGroup
                     android:id="@+id/sync_conflict_policy"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:paddingTop="4dp">
+                    android:paddingTop="2dp"
+                    android:paddingBottom="6dp">
 
                     <RadioButton
                         android:id="@+id/sync_policy_skip"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:buttonTint="@color/teal"
                         android:checked="true"
                         android:text="@string/sync_policy_skip"
-                        android:textColor="#1E293B" />
+                        android:textColor="@color/text"
+                        android:textSize="13sp" />
 
                     <RadioButton
                         android:id="@+id/sync_policy_keep_local"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:buttonTint="@color/teal"
                         android:text="@string/sync_policy_keep_local"
-                        android:textColor="#1E293B" />
+                        android:textColor="@color/text"
+                        android:textSize="13sp" />
 
                     <RadioButton
                         android:id="@+id/sync_policy_record_as_point"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:buttonTint="@color/teal"
                         android:text="@string/sync_policy_record_as_point"
-                        android:textColor="#1E293B" />
+                        android:textColor="@color/text"
+                        android:textSize="13sp" />
                 </RadioGroup>
 
                 <TextView
                     android:id="@+id/sync_preview"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:paddingTop="4dp"
-                    android:textColor="#1E293B"
-                    android:textSize="13sp" />
+                    android:paddingBottom="8dp"
+                    android:textColor="@color/text"
+                    android:textSize="12.5sp" />
 
                 <Button
                     android:id="@+id/btn_sync_apply"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_btn_teal"
                     android:enabled="false"
-                    android:text="@string/sync_apply" />
+                    android:stateListAnimator="@null"
+                    android:text="@string/sync_apply"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/sync_status"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:accessibilityLiveRegion="polite"
-                    android:paddingTop="4dp"
-                    android:textColor="#1E293B"
-                    android:textSize="13sp" />
+                    android:paddingTop="8dp"
+                    android:textColor="@color/muted"
+                    android:textSize="12.5sp" />
             </LinearLayout>
 
             <!-- Primary card 2: Encrypted full dual-DB backup (.lmb) -->
@@ -431,16 +650,16 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="12dp"
-                android:background="#FFFFFF"
+                android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="14dp">
+                android:padding="16dp">
 
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="@string/section_encrypted_backup"
-                    android:textColor="#0F766E"
-                    android:textSize="15sp"
+                    android:textColor="@color/teal_dark"
+                    android:textSize="15.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -448,108 +667,162 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:paddingTop="4dp"
-                    android:paddingBottom="8dp"
+                    android:paddingBottom="12dp"
                     android:text="@string/backup_hint"
-                    android:textColor="#5A6577"
+                    android:textColor="@color/muted"
                     android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/btn_export"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_btn_teal"
                     android:enabled="false"
-                    android:text="@string/export_backup" />
+                    android:stateListAnimator="@null"
+                    android:text="@string/export_backup"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/backup_status"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:accessibilityLiveRegion="polite"
-                    android:paddingTop="4dp"
-                    android:textColor="#1E293B"
-                    android:textSize="13sp" />
+                    android:paddingTop="8dp"
+                    android:textColor="@color/muted"
+                    android:textSize="12.5sp" />
             </LinearLayout>
 
             <!-- Collapsed developer diagnostics section -->
             <Button
                 android:id="@+id/btn_toggle_advanced_diag"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="#E2E8F0"
+                android:layout_height="42dp"
+                android:background="@drawable/bg_btn_secondary"
+                android:stateListAnimator="@null"
                 android:text="@string/toggle_advanced_diag"
                 android:textAllCaps="false"
-                android:textColor="#1B365D"
-                android:textSize="12sp" />
+                android:textColor="@color/text"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
 
             <LinearLayout
                 android:id="@+id/advanced_diag_panel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:background="#FFFFFF"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="14dp"
+                android:padding="16dp"
                 android:visibility="gone">
 
                 <EditText
                     android:id="@+id/search_query"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_input"
                     android:hint="@string/hint_search"
                     android:inputType="text"
-                    android:textColor="#1E293B"
-                    android:textColorHint="#64748B" />
+                    android:padding="12dp"
+                    android:textColor="@color/text"
+                    android:textColorHint="@color/muted"
+                    android:textSize="14sp" />
 
                 <Button
                     android:id="@+id/btn_search"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/search" />
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_btn_primary"
+                    android:stateListAnimator="@null"
+                    android:text="@string/search"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
 
                 <EditText
                     android:id="@+id/claim_query"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_input"
+                    android:gravity="top|start"
                     android:hint="@string/hint_claim"
                     android:inputType="textMultiLine"
                     android:minLines="2"
-                    android:textColor="#1E293B"
-                    android:textColorHint="#64748B" />
+                    android:padding="12dp"
+                    android:textColor="@color/text"
+                    android:textColorHint="@color/muted"
+                    android:textSize="14sp" />
 
                 <Button
                     android:id="@+id/btn_verify_claim"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/verify_claim" />
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_btn_teal"
+                    android:stateListAnimator="@null"
+                    android:text="@string/verify_claim"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
 
-                <Button
-                    android:id="@+id/btn_preview_decay"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/preview_decay" />
+                    android:orientation="horizontal">
 
-                <Button
-                    android:id="@+id/btn_doctor"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/run_doctor" />
+                    <Button
+                        android:id="@+id/btn_preview_decay"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_secondary"
+                        android:stateListAnimator="@null"
+                        android:text="@string/preview_decay"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btn_doctor"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_secondary"
+                        android:stateListAnimator="@null"
+                        android:text="@string/run_doctor"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/recall_status"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:paddingTop="6dp"
-                    android:textColor="#1E293B"
-                    android:textSize="13sp" />
+                    android:paddingTop="10dp"
+                    android:textColor="@color/text"
+                    android:textSize="12.5sp" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
 
+    <!-- 10-tab workbench panel -->
     <LinearLayout
         android:id="@+id/workbench_panel"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
+        android:background="@color/bg"
         android:orientation="vertical"
         android:visibility="gone">
 
@@ -557,9 +830,19 @@
             android:id="@+id/workbench_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:background="@color/header_bg"
+            android:paddingStart="14dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="8dp"
             android:text="@string/workbench_idle"
             android:textColor="@color/muted"
             android:textSize="12sp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/divider" />
 
         <FrameLayout
             android:id="@+id/workbench_host"
@@ -572,12 +855,15 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
+            android:padding="14dp"
             android:visibility="gone">
 
             <TextView
                 android:id="@+id/native_workbench_out"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:padding="16dp"
                 android:textColor="@color/text"
                 android:textSize="13sp" />
         </ScrollView>

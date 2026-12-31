@@ -19,24 +19,24 @@
       --warning: #f5a623;
       --danger: #f25f6b;
       --code-bg: #0d1328;
-      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
-      --radius: 12px;
+      --shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+      --radius: 14px;
     }
     [data-theme="light"] {
-      --bg: #f4f7fc;
+      --bg: #f5f7fb;
       --bg-elev: #ffffff;
       --card: #ffffff;
-      --card-hover: #f8faff;
-      --border: #d9e2f2;
-      --text: #141c36;
-      --muted: #59678c;
-      --primary: #2f65f5;
-      --primary-hover: #1d52e0;
-      --success: #0f9d6c;
-      --warning: #d48308;
-      --danger: #dc3545;
-      --code-bg: #eef3fb;
-      --shadow: 0 8px 22px rgba(20, 28, 54, 0.07);
+      --card-hover: #f8fafc;
+      --border: #e6ecf5;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --success: #059669;
+      --warning: #d97706;
+      --danger: #dc2626;
+      --code-bg: #f1f5f9;
+      --shadow: 0 2px 14px rgba(15, 23, 42, 0.05);
     }
     * { box-sizing: border-box; }
     body {
@@ -102,27 +102,28 @@
 
     .tabs {
       display: flex; gap: 6px; overflow-x: auto;
-      padding-bottom: 4px; margin-bottom: 14px;
+      padding: 4px 2px 10px; margin-bottom: 14px;
       border-bottom: 1px solid var(--border);
+      scrollbar-width: none;
     }
+    .tabs::-webkit-scrollbar { display: none; }
     .tab-btn {
       background: transparent;
       color: var(--muted);
       border: 1px solid transparent;
-      padding: 8px 14px;
-      border-radius: 9px 9px 0 0;
+      padding: 7px 14px;
+      border-radius: 999px;
       cursor: pointer;
       font-weight: 600;
-      font-size: 13.5px;
+      font-size: 13px;
       white-space: nowrap;
-      transition: all 0.15s;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
     }
-    .tab-btn:hover { color: var(--text); background: var(--card); }
+    .tab-btn:hover { color: var(--text); background: var(--card); border-color: var(--border); }
     .tab-btn.active {
-      color: var(--primary);
-      background: var(--card);
-      border-color: var(--border);
-      border-bottom-color: var(--card);
+      color: #ffffff;
+      background: var(--primary);
+      border-color: var(--primary);
     }
 
     .grid-2 { display: grid; grid-template-columns: 1fr 1.35fr; gap: 16px; }
@@ -147,7 +148,7 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 16px;
+      padding: 18px;
       box-shadow: var(--shadow);
     }
     .card h3 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }

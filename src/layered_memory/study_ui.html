@@ -3,8 +3,8 @@
 <html lang="zh-CN" data-theme="light" data-font="normal" data-density="comfortable" data-motion="normal">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#1B365D">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#FFFFFF">
 <link rel="manifest" href="/manifest.webmanifest">
 <title>学迹 StudyLedger — 可控分层记忆学习工作台</title>
 <style>
@@ -13,46 +13,53 @@
 </head>
 <body>
 <div class="shell">
-  <aside class="sidebar">
+  <aside class="sidebar" aria-label="桌面主导航">
     <div class="brand">
-      <h1>学迹 StudyLedger</h1>
-      <p>可控分层记忆 · 教学护栏原型</p>
+      <div class="brand-mark" aria-hidden="true">学</div>
+      <div class="brand-text">
+        <h1>学迹 StudyLedger</h1>
+        <p>可控分层记忆 · 离线学习</p>
+      </div>
     </div>
+    <div class="nav-group-label">学习流程</div>
     <button class="nav-btn" data-route="capture"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>课程与采集</span></button>
     <button class="nav-btn" data-route="correct"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>双栏纠错与勘误</span></button>
     <button class="nav-btn" data-route="review"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>护栏复习台</span><span id="sb-due-badge" class="nav-badge" hidden>0</span></button>
     <button class="nav-btn" data-route="search"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>术语与混合检索</span></button>
+    <div class="nav-group-label">数据与偏好</div>
     <button class="nav-btn" data-route="ledger"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>透明账本与接力</span></button>
     <button class="nav-btn" data-route="settings"><span class="nav-label"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>个性化设置</span></button>
     <div class="sidebar-foot">
-      <div>核心：layered-memory v<span id="sb-ver"></span></div>
+      <div><span class="sidebar-foot-dot"></span>layered-memory v<span id="sb-ver"></span></div>
       <div>真源：本地 SQLite + 旁路索引</div>
     </div>
   </aside>
 
   <main class="main">
     <header class="topbar">
-      <div class="topbar-meta">
-        <div style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">
-          <label for="sel-course" style="margin:0;font-size:12px;color:var(--muted);">课程：</label>
-          <select id="sel-course" style="width:auto;min-width:140px;padding:4px 8px;font-size:12px;font-weight:600;"></select>
-          <button type="button" class="btn secondary sm" id="btn-new-course">+ 新课程</button>
-          <span id="new-course-box" hidden style="display:none;align-items:center;gap:4px;">
-            <input type="text" id="input-new-course" placeholder="如 CS-NET-2026Fall" style="width:150px;padding:4px 8px;font-size:12px;">
-            <button type="button" class="btn sm" id="btn-confirm-course">切换</button>
-          </span>
+      <div class="topbar-left">
+        <div class="course-picker-wrap">
+          <svg class="course-picker-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <select id="sel-course" aria-label="选择课程"></select>
         </div>
-        <span class="pill" id="tb-clock">模拟时钟：-</span>
-        <span class="pill" id="tb-mode">部署模式：-</span>
-        <span class="pill ok" id="tb-net">在线</span>
-        <span class="pill demo" id="tb-demo" hidden>含明确标注的演示数据</span>
+        <button type="button" class="btn secondary sm pill-btn" id="btn-new-course" title="新增或切换课程" aria-label="新增或切换课程">+ 课程</button>
+        <span id="new-course-box" class="new-course-inline" hidden>
+          <input type="text" id="input-new-course" placeholder="如 CS-NET-2026Fall">
+          <button type="button" class="btn sm pill-btn" id="btn-confirm-course">切换</button>
+        </span>
       </div>
-      <div class="btn-row" style="margin:0;">
-        <button class="btn secondary sm" id="btn-refresh">刷新</button>
-        <button class="btn warn sm" id="btn-seed-demo">载入操作系统演示课</button>
+      <div class="topbar-right">
+        <button type="button" class="btn ghost sm pill-btn" id="btn-refresh" title="刷新当前课程状态">刷新</button>
+        <button type="button" class="btn warn sm pill-btn" id="btn-seed-demo" title="载入操作系统演示课">演示课</button>
       </div>
     </header>
     <section class="content">
+      <div class="meta-ribbon" aria-label="运行状态">
+        <span class="pill ok" id="tb-net">在线</span>
+        <span class="pill" id="tb-clock">模拟时钟：-</span>
+        <span class="pill" id="tb-mode">部署模式：-</span>
+        <span class="pill demo" id="tb-demo" hidden>含明确标注的演示数据</span>
+      </div>
       <div class="banner" id="honesty-banner" title="点击展开或折叠说明">
         <strong>数据诚实说明：</strong>本界面为 StudyLedger（方案 B）本地受控前端框架，零外部 CDN/Node 依赖，<code>Access</code> 与操作者令牌由服务端构造。凡带「演示数据」角标的卡片及「模拟时钟」推进均明确标注，不代表真实用户实验数据。
       </div>
@@ -63,12 +70,12 @@
 
 <button type="button" class="fab-btn" id="fab-capture" aria-label="快速采集笔记" title="快速采集笔记">+</button>
 <nav class="bottom-nav" aria-label="主导航">
-  <button class="bnav-btn" data-route="capture"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>采集</span></button>
-  <button class="bnav-btn" data-route="correct"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>纠错</span></button>
-  <button class="bnav-btn" data-route="review"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>复习</span><span id="bn-due-badge" class="bnav-badge" hidden>0</span></button>
-  <button class="bnav-btn" data-route="search"><svg class="nav-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span>检索</span></button>
-  <button class="bnav-btn" data-route="ledger"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>账本</span></button>
-  <button class="bnav-btn" data-route="settings"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span>设置</span></button>
+  <button class="bnav-btn" data-route="capture"><span class="bnav-ico-wrap"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span><span>采集</span></button>
+  <button class="bnav-btn" data-route="correct"><span class="bnav-ico-wrap"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></span><span>纠错</span></button>
+  <button class="bnav-btn" data-route="review"><span class="bnav-ico-wrap"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><span>复习</span><span id="bn-due-badge" class="bnav-badge" hidden>0</span></button>
+  <button class="bnav-btn" data-route="search"><span class="bnav-ico-wrap"><svg class="nav-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span><span>检索</span></button>
+  <button class="bnav-btn" data-route="ledger"><span class="bnav-ico-wrap"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span><span>账本</span></button>
+  <button class="bnav-btn" data-route="settings"><span class="bnav-ico-wrap"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span><span>设置</span></button>
 </nav>
 <div id="toast" class="toast" hidden></div>
 
@@ -109,10 +116,14 @@
       ? "asr_voice"
       : (requested === "manual_note" || requested === "share" ? "manual_note" : "ocr_board");
     const srcRef = String(payload.source_ref || (requested === "share" ? "android-share" : "")).trim();
+    StudyStore.captureFormOpen = true;
     if (StudyStore.route !== "capture") {
       StudyRouter.go("capture");
     }
     const apply = () => {
+      const fold = document.getElementById("capture-form-fold");
+      if (fold) fold.open = true;
+      StudyStore.captureFormOpen = true;
       const rawEl = document.getElementById("ingest-raw-text");
       const typeEl = document.getElementById("ingest-source-type");
       const refEl = document.querySelector('#form-capture [name="source_ref"]');

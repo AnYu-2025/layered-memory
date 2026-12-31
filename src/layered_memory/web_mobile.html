@@ -7,28 +7,36 @@
   <title>Layered Memory mobile workbench</title>
   <style>
     :root {
-      --bg: #0b1020; --card: #161f3d; --border: #273566;
-      --text: #e7ecff; --muted: #95a4d6; --primary: #5b8cff; --ok: #21c58b;
+      --bg: #f5f7fb; --card: #ffffff; --border: #e6ecf5; --input-bg: #f8fafc;
+      --text: #0f172a; --muted: #64748b; --primary: #2563eb; --ok: #059669;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
-      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
-      overflow-x: hidden; max-width: 100%; }
-    .wrap { padding: 10px 12px 28px; max-width: 100%; }
-    h1 { font-size: 16px; margin: 0 0 8px; }
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
+      overflow-x: hidden; max-width: 100%; -webkit-font-smoothing: antialiased; }
+    .wrap { padding: 14px 14px 32px; max-width: 780px; margin: 0 auto; }
+    h1 { font-size: 16.5px; font-weight: 800; margin: 0 0 4px; letter-spacing: -0.01em; }
     .muted { color: var(--muted); font-size: 12px; }
-    .tabs { display: flex; flex-wrap: wrap; gap: 6px;
-      padding-bottom: 8px; margin: 8px 0 10px; border-bottom: 1px solid var(--border); }
-    .tab-btn { flex: 0 0 auto; background: transparent; color: var(--muted);
-      border: 1px solid var(--border); border-radius: 999px; padding: 6px 10px;
-      font-size: 12px; white-space: nowrap; max-width: 100%; }
-    .tab-btn.active { color: var(--primary); border-color: var(--primary); }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-      padding: 10px 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
-    pre { white-space: pre-wrap; word-break: break-word; margin: 0; font-size: 12px; color: var(--text); }
-    input, button.action { width: 100%; margin-top: 8px; padding: 8px; border-radius: 8px;
-      border: 1px solid var(--border); background: #121931; color: var(--text); }
-    button.action { background: #1c274c; }
+    .tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; gap: 6px;
+      padding: 8px 0 10px; margin: 6px 0 12px; border-bottom: 1px solid var(--border); scrollbar-width: none; }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab-btn { flex: 0 0 auto; background: var(--card); color: var(--muted);
+      border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px;
+      font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease; }
+    .tab-btn.active { background: var(--primary); color: #ffffff; border-color: var(--primary); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 14px 16px; margin-bottom: 12px; overflow-wrap: anywhere;
+      box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04); }
+    #panel-title { font-size: 14px; font-weight: 700; color: var(--text); }
+    pre { white-space: pre-wrap; word-break: break-word; margin: 0; font-size: 12px;
+      color: var(--text); font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace; line-height: 1.5; }
+    input, button.action { width: 100%; margin-top: 9px; padding: 10px 12px; border-radius: 10px;
+      border: 1px solid #cbd5e1; background: var(--input-bg); color: var(--text); font-size: 14px; font-family: inherit; }
+    input:focus { outline: none; border-color: var(--primary); background: #ffffff; }
+    button.action { background: var(--primary); border-color: var(--primary); color: #ffffff;
+      font-weight: 600; cursor: pointer; }
+    button.action:active { opacity: 0.9; }
     .ok { color: var(--ok); }
   </style>
 </head>

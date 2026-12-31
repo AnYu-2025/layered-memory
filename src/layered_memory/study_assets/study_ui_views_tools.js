@@ -88,34 +88,42 @@
       : "";
     return `
       <div class="card" id="card-sync-bundle">
-        <h2>手机↔电脑离线同步包（Sync Bundle）</h2>
-        <p class="muted">在手机与电脑之间传递 Schema v4 L1 记忆。导出与预览只读；导入幂等，永不覆盖已确认/永久的本地记忆。</p>
-        <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
-          <button type="button" class="btn teal sm" id="btn-export-sync-bundle" ${StudyStore.syncBusy ? "disabled" : ""}>导出同步包 (.json)</button>
-          <button type="button" class="btn secondary sm" id="btn-copy-sync-bundle" ${StudyStore.syncBusy ? "disabled" : ""}>复制同步包</button>
+        <div class="card-head">
+          <h2>手机↔电脑离线同步包（Sync Bundle）</h2>
+          <span class="pill ok">SHA-256 校验</span>
         </div>
-        ${exportMeta}
-        <textarea id="sync-export-json" class="code-area" placeholder="点击「导出同步包」生成 JSON，可下载或复制到另一台设备…">${esc(StudyStore.syncBundleText || "")}</textarea>
-        <h3 style="margin-top:12px;">导入对端同步包</h3>
-        <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
-          <button type="button" class="btn secondary sm" id="btn-upload-sync-file" ${StudyStore.syncBusy ? "disabled" : ""}>选择 JSON 文件</button>
-          <input type="file" id="sync-file-input" accept=".json,application/json" hidden>
-          <label class="inline-chk" for="sync-conflict-policy">冲突策略
-            <select id="sync-conflict-policy">
-              <option value="skip" ${policy === "skip" ? "selected" : ""}>skip（跳过冲突）</option>
-              <option value="keep_local" ${policy === "keep_local" ? "selected" : ""}>keep_local（保留本地）</option>
-              <option value="record_as_point" ${policy === "record_as_point" ? "selected" : ""}>record_as_point（记为观察点）</option>
-            </select>
-          </label>
+        <p class="muted" style="margin:0 0 10px;">在手机与电脑之间传递 Schema v4 L1 记忆。导出与预览只读；导入幂等，永不覆盖已确认/永久的本地记忆。</p>
+        <div class="btn-group-box">
+          <div class="btn-group-label">导出本机同步包</div>
+          <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
+            <button type="button" class="btn teal sm" id="btn-export-sync-bundle" ${StudyStore.syncBusy ? "disabled" : ""}>导出同步包 (.json)</button>
+            <button type="button" class="btn secondary sm" id="btn-copy-sync-bundle" ${StudyStore.syncBusy ? "disabled" : ""}>复制同步包</button>
+          </div>
+          ${exportMeta}
+          <textarea id="sync-export-json" class="code-area" placeholder="点击「导出同步包」生成 JSON，可下载或复制到另一台设备…">${esc(StudyStore.syncBundleText || "")}</textarea>
         </div>
-        <textarea id="sync-import-json" class="code-area" placeholder="粘贴对端导出的同步包 JSON…">${esc(StudyStore.syncImportDraft || "")}</textarea>
-        <div class="btn-row">
-          <button type="button" class="btn secondary" id="btn-preview-sync-bundle" ${StudyStore.syncBusy ? "disabled" : ""}>预览差异（只读）</button>
-          <button type="button" class="btn teal" id="btn-apply-sync-bundle" ${StudyStore.syncBusy ? "disabled" : ""}>安全导入（幂等）</button>
+        <div class="btn-group-box" style="margin-bottom:0;">
+          <div class="btn-group-label">导入对端同步包</div>
+          <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
+            <button type="button" class="btn secondary sm" id="btn-upload-sync-file" ${StudyStore.syncBusy ? "disabled" : ""}>选择 JSON 文件</button>
+            <input type="file" id="sync-file-input" accept=".json,application/json" hidden>
+            <label class="inline-chk" for="sync-conflict-policy">冲突策略
+              <select id="sync-conflict-policy">
+                <option value="skip" ${policy === "skip" ? "selected" : ""}>skip（跳过冲突）</option>
+                <option value="keep_local" ${policy === "keep_local" ? "selected" : ""}>keep_local（保留本地）</option>
+                <option value="record_as_point" ${policy === "record_as_point" ? "selected" : ""}>record_as_point（记为观察点）</option>
+              </select>
+            </label>
+          </div>
+          <textarea id="sync-import-json" class="code-area" placeholder="粘贴对端导出的同步包 JSON…">${esc(StudyStore.syncImportDraft || "")}</textarea>
+          <div class="btn-row">
+            <button type="button" class="btn secondary" id="btn-preview-sync-bundle" ${StudyStore.syncBusy ? "disabled" : ""}>预览差异（只读）</button>
+            <button type="button" class="btn teal" id="btn-apply-sync-bundle" ${StudyStore.syncBusy ? "disabled" : ""}>安全导入（幂等）</button>
+          </div>
+          ${previewPills}
+          ${previewRows}
+          ${applyMeta}
         </div>
-        ${previewPills}
-        ${previewRows}
-        ${applyMeta}
       </div>`;
   }
 
@@ -135,19 +143,19 @@
 
     const aliveCards = s.cards.filter((c) => !c.forgotten);
     const manageRows = aliveCards.map((c) => `
-      <div class="note-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div>
-          <div class="note-title">${esc(c.canonical_key)} · ${esc(c.lecture_id)}</div>
+      <div class="note-item manage-row ${c.permanent ? "is-permanent" : "is-pending"}">
+        <div class="manage-info">
+          <div class="note-title">${esc(c.canonical_key)} <span class="muted" style="font-weight:500;">· ${esc(c.lecture_id)}</span></div>
           <div class="note-sub">${esc(c.summary || "[空]")}</div>
         </div>
-        <div class="btn-row" style="margin:0;">
-          <button class="btn secondary sm" data-action="forget-soft" data-id="${esc(c.memory_id)}">逻辑遗忘(留原文)</button>
+        <div class="manage-actions">
+          <button type="button" class="btn secondary sm" data-action="forget-soft" data-id="${esc(c.memory_id)}">逻辑遗忘(留原文)</button>
           ${StudyStore.armedEraseId === c.memory_id
-            ? `<button class="btn danger sm" data-action="forget-erase" data-id="${esc(c.memory_id)}">确认永久擦除（不可逆）</button>
-               <button class="btn secondary sm" data-action="cancel-erase" data-id="${esc(c.memory_id)}">取消</button>`
-            : `<button class="btn danger sm" data-action="arm-erase" data-id="${esc(c.memory_id)}">物理擦除原文</button>`}
+            ? `<button type="button" class="btn danger sm" data-action="forget-erase" data-id="${esc(c.memory_id)}">确认永久擦除（不可逆）</button>
+               <button type="button" class="btn secondary sm" data-action="cancel-erase" data-id="${esc(c.memory_id)}">取消</button>`
+            : `<button type="button" class="btn danger sm" data-action="arm-erase" data-id="${esc(c.memory_id)}">物理擦除原文</button>`}
         </div>
-      </div>`).join("") || '<p class="muted">当前无可管理的活跃卡片。</p>';
+      </div>`).join("") || '<p class="muted" style="margin:0;">当前无可管理的活跃卡片。</p>';
 
     const pilotCardOpts = aliveCards.length
       ? aliveCards.map((c) => `<option value="${esc(c.memory_id)}">${esc(c.canonical_key)} (${esc(c.lecture_id)})</option>`).join("")
@@ -155,15 +163,18 @@
 
     return `
       <div class="card">
-        <h2>模拟业务时钟与分阶段衰减控制（30 / 45 / 60 / 75 / 90 天）</h2>
-        <p class="muted">当前服务端模拟时钟：<strong>${fmtDay(s.server_clock_now)}</strong>（用于演示与验证生命周期衰减，明确非真实日历时间）。</p>
-        <div class="btn-row">
-          <button class="btn secondary sm" data-action="clock-adv" data-days="1">推进 +1 天</button>
-          <button class="btn secondary sm" data-action="clock-adv" data-days="30">推进 +30 天</button>
-          <button class="btn secondary sm" data-action="clock-adv" data-days="90">推进 +90 天</button>
-          <button class="btn sm" id="study-decay-preview">预演当前课程衰减</button>
+        <div class="card-head">
+          <h2>模拟业务时钟与分阶段衰减控制</h2>
+          <span class="pill demo">${fmtDay(s.server_clock_now)}</span>
         </div>
-        <p class="note-sub">仅检查课程 <strong>${esc(s.active_course)}</strong> 及其课次。预演不会写入更改。</p>
+        <p class="muted" style="margin:0 0 8px;">分阶段节点：30 / 45 / 60 / 75 / 90 天（仅用于演示与验证生命周期衰减，明确非真实日历时间）。</p>
+        <div class="btn-row" style="margin-top:0;">
+          <button type="button" class="btn secondary sm pill-btn" data-action="clock-adv" data-days="1">+1 天</button>
+          <button type="button" class="btn secondary sm pill-btn" data-action="clock-adv" data-days="30">+30 天</button>
+          <button type="button" class="btn secondary sm pill-btn" data-action="clock-adv" data-days="90">+90 天</button>
+          <button type="button" class="btn sm pill-btn" id="study-decay-preview">预演当前课程衰减</button>
+        </div>
+        <p class="note-sub" style="margin:8px 0 0;">仅检查课程 <strong>${esc(s.active_course)}</strong> 及其课次，预演不会写入更改。</p>
         <div id="study-decay-plan" role="status" hidden></div>
         <div class="table-wrap" style="margin-top:12px;">
           <table>
@@ -173,33 +184,44 @@
         </div>
       </div>
       <div class="card">
-        <h2>分层遗忘权（forget vs erase_text）</h2>
+        <div class="card-head">
+          <h2>分层遗忘权</h2>
+          <span class="pill danger">forget vs erase_text</span>
+        </div>
         ${manageRows}
       </div>
       <div class="card">
-        <h2>多端课程接力包（全量 / 增量 Delta + SHA-256 / Markdown 导出）</h2>
-        <div class="note-sub" style="margin-bottom:8px;">
-          上次增量导出游标：<strong>${s.last_export_until_ts > 0 ? fmtDay(s.last_export_until_ts) : "尚未导出（首次将导出全量 Delta）"}</strong> ·
-          当前设备标识：<code>${esc(StudyStore.prefs.device_name)}</code>
+        <div class="card-head">
+          <h2>多端课程接力包与讲义导出</h2>
+          <span class="pill mono">${esc(StudyStore.prefs.device_name)}</span>
         </div>
-        <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
-          <button class="btn teal sm" id="btn-export-relay">导出课程全量包</button>
-          <button class="btn secondary sm" id="btn-import-relay">导入全量包</button>
-          <button class="btn sm" id="btn-export-delta">自上次游标增量导出 Delta</button>
-          <button class="btn secondary sm" id="btn-export-delta-full">全量重新导出 Delta</button>
-          <button class="btn secondary sm" id="btn-import-delta">导入增量接力包</button>
-          <button class="btn secondary sm" id="btn-export-md">导出 Markdown 课程笔记</button>
-          <label class="inline-chk"><input type="checkbox" id="chk-md-perm-only" ${StudyStore.prefs.markdown_permanent_only ? "checked" : ""}> 仅已永久</label>
+        <div class="note-sub" style="margin-bottom:10px;">
+          上次增量导出游标：<strong>${s.last_export_until_ts > 0 ? fmtDay(s.last_export_until_ts) : "尚未导出（首次将导出全量 Delta）"}</strong>
         </div>
-        <div class="btn-row" style="margin-top:0;margin-bottom:8px;">
-          <button type="button" class="btn secondary sm" id="btn-copy-relay">复制内容</button>
-          <button type="button" class="btn secondary sm" id="btn-download-relay">下载文件</button>
-          <button type="button" class="btn secondary sm" id="btn-upload-relay-file">导入 JSON 文件</button>
-          <input type="file" id="relay-file-input" accept=".json,application/json" hidden>
+        <div class="btn-group-box">
+          <div class="btn-group-label">全量 / 增量接力包（SHA-256 校验）</div>
+          <div class="btn-row" style="margin-top:0;">
+            <button type="button" class="btn teal sm" id="btn-export-relay">导出全量包</button>
+            <button type="button" class="btn secondary sm" id="btn-import-relay">导入全量包</button>
+            <button type="button" class="btn sm" id="btn-export-delta">增量导出 Delta</button>
+            <button type="button" class="btn secondary sm" id="btn-export-delta-full">全量重导 Delta</button>
+            <button type="button" class="btn secondary sm" id="btn-import-delta">导入增量包</button>
+          </div>
+        </div>
+        <div class="btn-group-box">
+          <div class="btn-group-label">Markdown 讲义与文件操作</div>
+          <div class="btn-row" style="margin-top:0;">
+            <button type="button" class="btn secondary sm" id="btn-export-md">导出 Markdown 课程笔记</button>
+            <label class="inline-chk"><input type="checkbox" id="chk-md-perm-only" ${StudyStore.prefs.markdown_permanent_only ? "checked" : ""}> 仅已永久</label>
+            <button type="button" class="btn secondary sm" id="btn-copy-relay">复制内容</button>
+            <button type="button" class="btn secondary sm" id="btn-download-relay">下载文件</button>
+            <button type="button" class="btn secondary sm" id="btn-upload-relay-file">导入 JSON 文件</button>
+            <input type="file" id="relay-file-input" accept=".json,application/json" hidden>
+          </div>
         </div>
         <textarea id="relay-json" class="code-area" placeholder="点击「导出」生成课程包/增量 Delta 包/Markdown，或粘贴其他终端导出的 JSON…">${esc(StudyStore.relayExportText)}</textarea>
         ${(s.relay_history && s.relay_history.length) ? `
-          <h3 style="margin-top:12px;">接力历史记录</h3>
+          <div class="section-sub">接力历史记录</div>
           <div class="table-wrap"><table><thead><tr><th>packet_id</th><th>方向</th><th>设备</th><th>条数</th><th>SHA-256 前缀</th></tr></thead><tbody>
             ${s.relay_history.map((r) => `<tr><td class="mono">${esc(r.packet_id)}</td><td>${esc(r.direction)}</td><td>${esc(r.source_device)}</td><td>${esc(r.item_count)}</td><td class="mono">${esc(String(r.sha256).slice(0, 12))}…</td></tr>`).join("")}
           </tbody></table></div>` : ""}
@@ -323,10 +345,10 @@
     const p = StudyStore.prefs;
     const thrPct = Math.round(Number(p.pass_threshold || 0.6) * 100);
     const themes = [
-      { id: "light", name: "浅色经典", desc: "清爽海蓝学术配色", swatches: ["#F4F6FA", "#FFFFFF", "#1B365D", "#0F766E"] },
-      { id: "dark", name: "深色夜间", desc: "低眩光深蓝灰护眼", swatches: ["#0F172A", "#1E293B", "#60A5FA", "#14B8A6"] },
-      { id: "sepia", name: "纸张护眼", desc: "温润米白适合长读", swatches: ["#F7F2E8", "#FFFDF8", "#3D2E1E", "#115E59"] },
-      { id: "high_contrast", name: "高对比度", desc: "加粗边框清晰易辨", swatches: ["#FFFFFF", "#E5E7EB", "#000000", "#003380"] },
+      { id: "light", name: "浅色经典", desc: "清爽海蓝学术配色", bg: "#F5F7FB", card: "#FFFFFF", accent: "#2563EB", text: "#0F172A" },
+      { id: "dark", name: "深色夜间", desc: "低眩光深蓝灰护眼", bg: "#0B1120", card: "#131C31", accent: "#60A5FA", text: "#F1F5F9" },
+      { id: "sepia", name: "纸张护眼", desc: "温润米白适合长读", bg: "#F6F1E7", card: "#FFFDF9", accent: "#7C5A37", text: "#2D241B" },
+      { id: "high_contrast", name: "高对比度", desc: "加粗边框清晰易辨", bg: "#FFFFFF", card: "#FFFFFF", accent: "#003380", text: "#000000" },
     ];
     const fonts = [
       { id: "normal", label: "标准" },
@@ -348,7 +370,12 @@
         <div class="theme-grid">
           ${themes.map((th) => `
             <button type="button" class="theme-card ${p.theme === th.id ? "active" : ""}" data-pref-theme="${th.id}">
-              <div class="swatch-row">${th.swatches.map((c) => `<span class="swatch" style="background:${c};"></span>`).join("")}</div>
+              <div class="theme-mockup" style="background:${th.bg};">
+                <div style="background:${th.card};border-radius:5px;padding:5px;display:flex;flex-direction:column;gap:4px;">
+                  <div class="theme-mockup-bar" style="background:${th.accent};"></div>
+                  <div class="theme-mockup-line" style="background:${th.text};"></div>
+                </div>
+              </div>
               <strong style="font-size:13px;">${esc(th.name)}</strong>
               <span class="muted" style="font-size:11px;">${esc(th.desc)}</span>
             </button>`).join("")}
@@ -504,6 +531,11 @@
     if (modeEl) {
       const dep = s.deployment_mode || BOOT.deployment_mode || "loopback_local";
       modeEl.textContent = dep === "android_standalone_offline"
+        ? "端侧全离线 (Schema v4)"
+        : dep === "lan_bridge_preliminary"
+        ? "局域网 Bridge"
+        : "本机回环 (127.0.0.1)";
+      modeEl.title = dep === "android_standalone_offline"
         ? "真机全离线端侧内核 (Android Chaquopy + Schema v4)"
         : dep === "lan_bridge_preliminary"
         ? "初赛局域网受控 Bridge（非纯离线端侧）"
