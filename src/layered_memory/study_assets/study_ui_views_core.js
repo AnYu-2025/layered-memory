@@ -2,18 +2,21 @@
   // --- Partial UI Helpers ---
   function renderDraftFeedbackHtml(draft) {
     if (!draft) return "";
-    const hasFixes = (draft.suspect_ocr_spans || []).some((sp) => sp.suggested);
+    const matchedKeys = Array.isArray(draft.matched_glossary_keys) ? draft.matched_glossary_keys : [];
+    const suspectSpans = Array.isArray(draft.suspect_ocr_spans) ? draft.suspect_ocr_spans : [];
+    const redactionCount = draft.desensitization ? draft.desensitization.redaction_count : 0;
+    const hasFixes = suspectSpans.some((sp) => sp.suggested);
     return `
       <div class="ticket-box" id="draft-feedback" style="margin-top:10px;">
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <span class="pill ok">来源：${esc(draft.draft_origin)}（无状态抽取）</span>
-          <span class="pill ${draft.desensitization.redaction_count > 0 ? "demo" : "ok"}">已脱敏 ${esc(draft.desensitization.redaction_count)} 处敏感片段</span>
-          ${draft.matched_glossary_keys.length ? `<span class="pill info">命中术语：${draft.matched_glossary_keys.map(esc).join("、")}</span>` : ""}
+          <span class="pill ${redactionCount > 0 ? "demo" : "ok"}">已脱敏 ${esc(redactionCount)} 处敏感片段</span>
+          ${matchedKeys.length ? `<span class="pill info">命中术语：${matchedKeys.map(esc).join("、")}</span>` : ""}
         </div>
-        ${draft.suspect_ocr_spans.length ? `
+        ${suspectSpans.length ? `
           <div class="banner-inline">
             <strong>疑似 OCR 错字/乱码提醒：</strong>
-            ${draft.suspect_ocr_spans.map((sp) => `<code>${esc(sp.span)}</code>${sp.suggested ? " → 建议核对为 <strong>" + esc(sp.suggested) + "</strong>" : ""}`).join("；")}
+            ${suspectSpans.map((sp) => `<code>${esc(sp.span)}</code>${sp.suggested ? " → 建议核对为 <strong>" + esc(sp.suggested) + "</strong>" : ""}`).join("；")}
             ${hasFixes ? `<div class="btn-row" style="margin-top:8px;"><button type="button" class="btn teal sm" id="btn-apply-ocr-fix">一键应用 OCR 纠错建议</button></div>` : ""}
           </div>` : ""}
       </div>`;
@@ -79,15 +82,17 @@
 
   function bindCardActionButtons(scopeEl) {
     (scopeEl || document).querySelectorAll("[data-action='pick-correct'], [data-action='pick-quiz']").forEach((btn) => {
-      btn.onclick = async () => {
+      btn.onclick = () => runWithButtonLock(btn, async () => {
         const act = btn.getAttribute("data-action");
         const id = btn.getAttribute("data-id");
+        const courseAtStart = StudyStore.course;
         try {
           if (act === "pick-correct") {
             StudyStore.selectedCardId = id;
             StudyRouter.go("correct");
           } else if (act === "pick-quiz") {
             const r = await StudyApi.post("/api/study/quiz/start", { memory_id: id });
+            if (StudyStore.course !== courseAtStart) return;
             StudyStore.activeQuiz = r.result;
             StudyStore.lastQuizResult = null;
             StudyStore.activeHints = [];
@@ -95,7 +100,7 @@
             scrollQuizIntoViewMobile();
           }
         } catch (e) { showToast(e.message, "error"); }
-      };
+      });
     });
   }
 
@@ -269,11 +274,11 @@
             <span class="pill mono">${esc(s.active_course)}</span>
           </div>
           <input type="text" id="input-card-search" value="${esc(StudyStore.cardSearch)}" placeholder="搜索规范键、摘要、课次或要点…" style="margin-bottom:10px;">
-          <div class="chip-row" role="tablist" aria-label="知识卡筛选">
-            <button type="button" class="chip ${filterMode === "all" ? "active" : ""}" data-filter="all">全部 (${cntAll})</button>
-            <button type="button" class="chip ${filterMode === "pending" ? "active" : ""}" data-filter="pending">待巩固 (${cntPending})</button>
-            <button type="button" class="chip ${filterMode === "permanent" ? "active" : ""}" data-filter="permanent">已永久 (${cntPerm})</button>
-            <button type="button" class="chip ${filterMode === "demo" ? "active" : ""}" data-filter="demo">演示数据 (${cntDemo})</button>
+          <div class="chip-row" role="group" aria-label="知识卡筛选">
+            <button type="button" class="chip ${filterMode === "all" ? "active" : ""}" data-filter="all" aria-pressed="${filterMode === "all" ? "true" : "false"}">全部 (${cntAll})</button>
+            <button type="button" class="chip ${filterMode === "pending" ? "active" : ""}" data-filter="pending" aria-pressed="${filterMode === "pending" ? "true" : "false"}">待巩固 (${cntPending})</button>
+            <button type="button" class="chip ${filterMode === "permanent" ? "active" : ""}" data-filter="permanent" aria-pressed="${filterMode === "permanent" ? "true" : "false"}">已永久 (${cntPerm})</button>
+            <button type="button" class="chip ${filterMode === "demo" ? "active" : ""}" data-filter="demo" aria-pressed="${filterMode === "demo" ? "true" : "false"}">演示数据 (${cntDemo})</button>
           </div>
           <div id="cards-list-container">${renderCardListItems(s)}</div>
         </div>
@@ -491,7 +496,7 @@
         </form>`;
     }
     if (qr) {
-      const pct = Math.round(qr.score * 100);
+      const pct = Math.max(0, Math.min(100, Math.round(qr.score * 100)));
       const hitTags = qr.matched_concepts.length
         ? qr.matched_concepts.map((x) => `<span class="concept-tag hit">✓ ${esc(x)}</span>`).join("")
         : '<span class="muted">无</span>';
@@ -528,7 +533,7 @@
           <strong>5 秒短时内存票据已兑现</strong>
           <span id="ticket-rem-pill" class="pill ${t.remaining > 1.5 ? "ok" : "danger"}">剩余 ${t.remaining.toFixed(1)}s 自动收回</span>
         </div>
-        <div id="ticket-rem-meter" class="meter ${t.remaining > 1.5 ? "" : "danger"}"><div id="ticket-rem-bar" style="width:${Math.max(0, Math.min(100, (t.remaining / 5) * 100))}%"></div></div>
+        <div id="ticket-rem-meter" class="meter ${t.remaining > 1.5 ? "" : "danger"}"><div id="ticket-rem-bar" style="width:${Math.max(0, Math.min(100, (t.remaining / Math.max(1, t.totalTtl || 5)) * 100))}%"></div></div>
         <div class="raw-box" style="margin-top:8px;">${esc(JSON.stringify(t.values, null, 2))}</div>
       </div>` : "";
 

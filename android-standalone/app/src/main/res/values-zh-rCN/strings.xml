@@ -142,4 +142,5 @@
     <string name="ocr_no_speech">未识别到有效语音文本</string>
     <string name="ocr_image_missing">未找到拍摄图片</string>
     <string name="ocr_no_image_selected">未选择图片</string>
+    <string name="study_file_picker_unavailable">当前设备无法打开文件选择器</string>
 </resources>

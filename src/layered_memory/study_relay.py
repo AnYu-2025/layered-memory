@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -60,7 +61,16 @@ CREATE INDEX IF NOT EXISTS idx_relay_history_lookup
 
 
 def _canonical_json(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _finite_ts(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number")
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be a finite number")
+    return num
 
 
 def _escape_md_cell(value: str) -> str:
@@ -354,8 +364,8 @@ class StudyRelayService:
         now: float | None = None,
     ) -> dict[str, Any]:
         """Export an integrity-hashed incremental delta packet strictly for the active course."""
-        eff_now = float(now if now is not None else time.time())
-        since = float(since_ts)
+        eff_now = _finite_ts(now, "now") if now is not None else float(time.time())
+        since = _finite_ts(since_ts, "since_ts")
         cid = _course_key(access.project)
         pid = _validate_packet_id(packet_id or f"delta-{int(eff_now)}-{secrets.token_hex(3)}")
         dev = source_device.strip() or "local-device"
@@ -482,8 +492,10 @@ class StudyRelayService:
             )
         terms, ops, stream = _prepare_import(packet, access)
         src_dev = str(packet.get("source_device") or "remote-device")
-        since_val = float(packet.get("since_ts") or 0.0)
-        until_val = float(packet.get("until_ts") or eff_now)
+        raw_since = packet.get("since_ts")
+        raw_until = packet.get("until_ts")
+        since_val = 0.0 if raw_since is None else _finite_ts(raw_since, "since_ts")
+        until_val = eff_now if raw_until is None else _finite_ts(raw_until, "until_ts")
         with paired_transaction(self.svc, self.sidecar_path) as (tx, conn):
             # Serialize the duplicate check with the replay and history insert.
             previous = conn.execute(

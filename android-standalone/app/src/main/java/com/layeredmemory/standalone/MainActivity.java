@@ -2,14 +2,17 @@
 package com.layeredmemory.standalone;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.View;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -29,7 +32,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 
 /**
  * Standalone offline host: embedded CPython MemoryService plus the in-process
@@ -64,14 +70,15 @@ public final class MainActivity extends Activity {
     private FrameLayout workbenchHost;
     private WebView studyView;
     private WebView workbenchView;
-    private PyObject runtime;
-    private JSONObject engineInfo;
+    private volatile PyObject runtime;
+    private volatile JSONObject engineInfo;
     private volatile boolean engineReady;
     private volatile boolean engineStarting;
     private volatile boolean workbenchStarting;
     private BackupExport backupExport;
     private SyncBundlePanel syncPanel;
     private OcrCaptureHelper ocrHelper;
+    private ValueCallback<Uri[]> studyFileChooserCallback;
     private boolean studyLoaded;
     private boolean studyMainFrameError;
     private boolean workbenchLoaded;
@@ -84,6 +91,8 @@ public final class MainActivity extends Activity {
     private static final int TAB_RECALL = 1;
     private static final int TAB_WORKBENCH = 2;
     private static final int TAB_STUDY = 3;
+    private static final int REQUEST_STUDY_FILE_CHOOSER = 4201;
+    private static final String STATE_CURRENT_TAB = "lm_current_tab";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -121,9 +130,37 @@ public final class MainActivity extends Activity {
             ocrHelper.restoreState(savedInstanceState);
             ocrHelper.sweepStaleCaptures();
         }
-        showTab(TAB_STUDY);
+        int initialTab = TAB_STUDY;
+        if (savedInstanceState != null) {
+            int savedTab = savedInstanceState.getInt(STATE_CURRENT_TAB, TAB_STUDY);
+            if (savedTab >= TAB_CAPTURE && savedTab <= TAB_STUDY) {
+                initialTab = savedTab;
+            }
+        }
+        showTab(initialTab);
         startEmbeddedEngine();
         if (savedInstanceState == null) handleShareIntent(getIntent());
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (devChromePanel != null && devChromePanel.getVisibility() == View.VISIBLE) {
+            devChromePanel.setVisibility(View.GONE);
+            return;
+        }
+        if (currentTab == TAB_WORKBENCH && workbenchView != null && workbenchView.canGoBack()) {
+            workbenchView.goBack();
+            return;
+        }
+        if (currentTab == TAB_STUDY && studyView != null && studyView.canGoBack()) {
+            studyView.goBack();
+            return;
+        }
+        if (currentTab != TAB_STUDY) {
+            showTab(TAB_STUDY);
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
@@ -299,6 +336,9 @@ public final class MainActivity extends Activity {
                                 new Runnable() {
                                     @Override
                                     public void run() {
+                                        if (isFinishing() || isDestroyed()) {
+                                            return;
+                                        }
                                         studyStatus.setText(message);
                                         if (studyView != null && studyLoaded) {
                                             String js = "if(window.__studyNativeStatus)"
@@ -348,6 +388,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putInt(STATE_CURRENT_TAB, currentTab);
         if (ocrHelper != null) {
             ocrHelper.saveState(outState);
         }
@@ -382,6 +423,10 @@ public final class MainActivity extends Activity {
             showTab(TAB_RECALL);
             return;
         }
+        if (request == REQUEST_STUDY_FILE_CHOOSER) {
+            handleStudyFileChooserResult(result, data);
+            return;
+        }
         if (ocrHelper != null) {
             ocrHelper.onActivityResult(request, result, data);
         }
@@ -409,7 +454,7 @@ public final class MainActivity extends Activity {
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        workbenchView.setBackgroundColor(0xFF0B1020);
+        workbenchView.setBackgroundColor(getColor(R.color.bg));
         workbenchView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         workbenchView.setWebViewClient(
                 new WebViewClient() {
@@ -462,6 +507,15 @@ public final class MainActivity extends Activity {
                     @Override
                     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                         workbenchLoaded = false;
+                        if (workbenchView != null) {
+                            workbenchHost.removeView(workbenchView);
+                            try {
+                                workbenchView.destroy();
+                            } catch (Throwable ignored) {
+                                // Renderer already exited.
+                            }
+                            workbenchView = null;
+                        }
                         showNativeWorkbench(getString(R.string.workbench_renderer_crashed));
                         return true;
                     }
@@ -527,6 +581,9 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
+                                                    if (isFinishing() || isDestroyed()) {
+                                                        return;
+                                                    }
                                                     engineStatus.setText(banner);
                                                     if (engineReady) {
                                                         backupExport.engineReady();
@@ -559,6 +616,9 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
+                                                    if (isFinishing() || isDestroyed()) {
+                                                        return;
+                                                    }
                                                     engineStatus.setText(err);
                                                     engineStatus.setTextColor(getColor(R.color.danger));
                                                     showStudyLoadError(err, true);
@@ -608,6 +668,9 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
+                                                    if (isFinishing() || isDestroyed()) {
+                                                        return;
+                                                    }
                                                     captureStatus.setText(text);
                                                 }
                                             });
@@ -616,6 +679,9 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
+                                                    if (isFinishing() || isDestroyed()) {
+                                                        return;
+                                                    }
                                                     captureStatus.setText(getString(R.string.capture_share_failed));
                                                 }
                                             });
@@ -655,6 +721,9 @@ public final class MainActivity extends Activity {
                 new Runnable() {
                     @Override
                     public void run() {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
                         if (studyView == null || !studyLoaded) {
                             maybeLoadStudy();
                             studyStatus.setText(getString(R.string.study_share_waiting));
@@ -688,6 +757,9 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
+                                                    if (isFinishing() || isDestroyed()) {
+                                                        return;
+                                                    }
                                                     if ("search".equals(action)
                                                             || "preview_decay".equals(action)
                                                             || "doctor".equals(action)
@@ -703,6 +775,9 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
+                                                    if (isFinishing() || isDestroyed()) {
+                                                        return;
+                                                    }
                                                     String err = getString(R.string.action_failed, action);
                                                     captureStatus.setText(err);
                                                     recallStatus.setText(err);
@@ -936,7 +1011,35 @@ public final class MainActivity extends Activity {
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        studyView.setBackgroundColor(getColor(R.color.bg));
         studyView.addJavascriptInterface(new StudyAndroidBridge(), "StudyAndroid");
+        studyView.setWebChromeClient(
+                new WebChromeClient() {
+                    @Override
+                    public boolean onShowFileChooser(
+                            WebView webView,
+                            ValueCallback<Uri[]> filePathCallback,
+                            FileChooserParams fileChooserParams) {
+                        if (filePathCallback == null) {
+                            return false;
+                        }
+                        clearStudyFileChooser();
+                        studyFileChooserCallback = filePathCallback;
+                        Intent intent = buildFileChooserIntent(fileChooserParams);
+                        try {
+                            startActivityForResult(intent, REQUEST_STUDY_FILE_CHOOSER);
+                            return true;
+                        } catch (RuntimeException exc) {
+                            clearStudyFileChooser();
+                            String msg = getString(R.string.study_file_picker_unavailable);
+                            studyStatus.setText(msg);
+                            Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            // clearStudyFileChooser() already invoked onReceiveValue(null);
+                            // return true so WebView does not call it a second time.
+                            return true;
+                        }
+                    }
+                });
         studyView.setWebViewClient(
                 new WebViewClient() {
                     @Override
@@ -976,6 +1079,7 @@ public final class MainActivity extends Activity {
                     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                         studyLoaded = false;
                         studyMainFrameError = false;
+                        clearStudyFileChooser();
                         if (studyView != null) {
                             studyHost.removeView(studyView);
                             try {
@@ -989,6 +1093,105 @@ public final class MainActivity extends Activity {
                         return true;
                     }
                 });
+    }
+
+    private Intent buildFileChooserIntent(WebChromeClient.FileChooserParams params) {
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        if (params != null
+                && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        LinkedHashSet<String> mimeTypes = new LinkedHashSet<>();
+        boolean wildcard = false;
+        if (params != null && params.getAcceptTypes() != null) {
+            for (String raw : params.getAcceptTypes()) {
+                if (raw == null || wildcard) {
+                    continue;
+                }
+                for (String token : raw.split(",")) {
+                    String item = token.trim().toLowerCase(Locale.US);
+                    if (item.isEmpty()) {
+                        continue;
+                    }
+                    if ("*/*".equals(item)) {
+                        mimeTypes.clear();
+                        wildcard = true;
+                        break;
+                    }
+                    if (".json".equals(item)) {
+                        mimeTypes.add("application/json");
+                        mimeTypes.add("text/json");
+                        mimeTypes.add("text/plain");
+                        mimeTypes.add("application/octet-stream");
+                    } else if (".jpg".equals(item) || ".jpeg".equals(item)) {
+                        mimeTypes.add("image/jpeg");
+                    } else if (".png".equals(item)) {
+                        mimeTypes.add("image/png");
+                    } else if (".webp".equals(item)) {
+                        mimeTypes.add("image/webp");
+                    } else if (item.indexOf('/') > 0) {
+                        mimeTypes.add(item);
+                        if ("application/json".equals(item)) {
+                            mimeTypes.add("text/json");
+                            mimeTypes.add("text/plain");
+                            mimeTypes.add("application/octet-stream");
+                        }
+                    }
+                }
+            }
+        }
+        if (mimeTypes.size() == 1) {
+            intent.setType(mimeTypes.iterator().next());
+        } else if (mimeTypes.size() > 1) {
+            boolean allImages = true;
+            for (String mime : mimeTypes) {
+                if (!mime.startsWith("image/")) {
+                    allImages = false;
+                    break;
+                }
+            }
+            intent.setType(allImages ? "image/*" : "*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toArray(new String[0]));
+        } else {
+            intent.setType("*/*");
+        }
+        return intent;
+    }
+
+    private void handleStudyFileChooserResult(int result, Intent data) {
+        ValueCallback<Uri[]> cb = studyFileChooserCallback;
+        studyFileChooserCallback = null;
+        if (cb == null) {
+            return;
+        }
+        Uri[] uris = null;
+        if (result == RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                ArrayList<Uri> collected = new ArrayList<>();
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    ClipData.Item item = clip.getItemAt(i);
+                    if (item != null && item.getUri() != null) {
+                        collected.add(item.getUri());
+                    }
+                }
+                if (!collected.isEmpty()) {
+                    uris = collected.toArray(new Uri[0]);
+                }
+            } else if (data.getData() != null) {
+                uris = new Uri[] {data.getData()};
+            }
+        }
+        cb.onReceiveValue(uris);
+    }
+
+    private void clearStudyFileChooser() {
+        ValueCallback<Uri[]> cb = studyFileChooserCallback;
+        studyFileChooserCallback = null;
+        if (cb != null) {
+            cb.onReceiveValue(null);
+        }
     }
 
     private void showStudyLoadingOverlay(String message) {
@@ -1066,6 +1269,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (!studyLoaded) {
+            studyMainFrameError = false;
             showStudyLoadingOverlay(getString(R.string.study_loading));
             studyStatus.setText(getString(R.string.study_loading_url, url));
             try {
@@ -1085,6 +1289,9 @@ public final class MainActivity extends Activity {
                 new Runnable() {
                     @Override
                     public void run() {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
                         showTab(TAB_STUDY);
                         if (studyView == null || !studyLoaded) {
                             captureQuestion.setText(
@@ -1142,6 +1349,9 @@ public final class MainActivity extends Activity {
                                     runOnUiThread(
                                             () -> {
                                                 workbenchStarting = false;
+                                                if (isFinishing() || isDestroyed()) {
+                                                    return;
+                                                }
                                                 engineInfo = updated;
                                                 if (updated.optInt("port") >= 1
                                                         && !updated.optString("token").isEmpty()) {
@@ -1155,6 +1365,9 @@ public final class MainActivity extends Activity {
                                     runOnUiThread(
                                             () -> {
                                                 workbenchStarting = false;
+                                                if (isFinishing() || isDestroyed()) {
+                                                    return;
+                                                }
                                                 showNativeWorkbench(
                                                         getString(
                                                                 R.string.workbench_load_failed,
@@ -1210,6 +1423,9 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
+                                                    if (isFinishing() || isDestroyed()) {
+                                                        return;
+                                                    }
                                                     nativeWorkbenchOut.setText(text);
                                                 }
                                             });
@@ -1218,6 +1434,9 @@ public final class MainActivity extends Activity {
                                             new Runnable() {
                                                 @Override
                                                 public void run() {
+                                                    if (isFinishing() || isDestroyed()) {
+                                                        return;
+                                                    }
                                                     nativeWorkbenchOut.setText(
                                                             getString(
                                                                     R.string.workbench_native_failed,
@@ -1233,6 +1452,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        clearStudyFileChooser();
         if (ocrHelper != null && isFinishing() && !isChangingConfigurations()) {
             ocrHelper.cleanup();
         }
@@ -1241,18 +1461,26 @@ public final class MainActivity extends Activity {
             syncPanel.destroy();
         }
         if (studyView != null) {
+            if (studyHost != null) {
+                studyHost.removeView(studyView);
+            }
             try {
                 studyView.destroy();
             } catch (Throwable ignored) {
                 // TCG emulators can kill the WebView renderer during teardown.
             }
+            studyView = null;
         }
         if (workbenchView != null) {
+            if (workbenchHost != null) {
+                workbenchHost.removeView(workbenchView);
+            }
             try {
                 workbenchView.destroy();
             } catch (Throwable ignored) {
                 // TCG emulators can kill the WebView renderer during teardown.
             }
+            workbenchView = null;
         }
         super.onDestroy();
     }

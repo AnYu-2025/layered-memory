@@ -58,7 +58,11 @@ final class BackupExport {
                 try {
                     BackupJob.cleanAbandoned(root);
                 } catch (IOException | RuntimeException failure) {
-                    host.runOnUiThread(() -> status.setText(R.string.backup_cleanup_failed));
+                    host.runOnUiThread(() -> {
+                        if (!host.isDestroyed() && !host.isFinishing()) {
+                            status.setText(R.string.backup_cleanup_failed);
+                        }
+                    });
                 }
             });
         }
@@ -233,7 +237,10 @@ final class BackupExport {
     }
 
     void destroy() {
-        if (dialog != null) dialog.dismiss();
+        if (dialog != null) {
+            dialog.dismiss();
+            dialog = null;
+        }
         BackupJob job = retainPending();
         if (job != null) WORKER.execute(() -> discard(job, R.string.backup_cancelled));
     }

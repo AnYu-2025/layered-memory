@@ -31,7 +31,7 @@ from typing import Any, Iterable, Protocol
 from urllib.parse import urlparse
 
 from layered_memory.service import Access, tokens
-from layered_memory.study_guardrail import StudyLedgerService, _course_key
+from layered_memory.study_guardrail import StudyLedgerService, _course_key, _review_concepts
 
 
 MAX_RAW_TEXT_CHARS = 32768
@@ -691,7 +691,8 @@ class StudyIngestService:
         conn = self._connect_sidecar()
         try:
             card_row = conn.execute(
-                """SELECT canonical_key, lecture_id, source_ref, raw_question, key_concepts_json
+                """SELECT canonical_key, lecture_id, source_ref, raw_question,
+                          key_concepts_json, concepts_auto, text_erased
                    FROM study_cards
                    WHERE owner = ? AND course_id = ? AND memory_id = ? AND forgotten = 0""",
                 (access.owner, cid, memory_id),
@@ -700,8 +701,9 @@ class StudyIngestService:
                 """SELECT missing_concepts_json
                    FROM review_attempts
                    WHERE owner = ? AND memory_id = ?
+                     AND (memory_version IS NULL OR memory_version = ?)
                    ORDER BY id DESC LIMIT 1""",
-                (access.owner, memory_id),
+                (access.owner, memory_id, live.version),
             ).fetchone()
         finally:
             conn.close()
@@ -709,7 +711,7 @@ class StudyIngestService:
         if card_row is None:
             raise ValueError(f"Study card {memory_id!r} not found in active course {cid!r}")
 
-        concepts_raw = json.loads(card_row["key_concepts_json"])
+        concepts_raw = _review_concepts(card_row, live.summary)
         concepts = [str(c) for c in concepts_raw] if isinstance(concepts_raw, list) else []
         masked_concepts = [f"{_mask_prefix(c)}({len(c)}字)" for c in concepts[:5]]
 

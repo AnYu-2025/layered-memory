@@ -496,7 +496,7 @@
         <div class="grid-3">
           <div class="note-item" style="margin:0;"><div class="muted">核心版本 / 属主</div><div><strong>v${esc(BOOT.version)}</strong> · <code>${esc(s.owner)}</code></div></div>
           <div class="note-item" style="margin:0;"><div class="muted">当前课程 / 离线队列</div><div><code>${esc(s.active_course)}</code> · ${offlineCnt} 条待同步</div></div>
-          <div class="note-item" style="margin:0;"><div class="muted">部署模式</div><div>${dep === "lan_bridge_preliminary" ? "局域网受控 Bridge" : "本机回环 (127.0.0.1)"}</div></div>
+          <div class="note-item" style="margin:0;"><div class="muted">部署模式</div><div>${dep === "android_standalone_offline" ? "端侧全离线 (Schema v4)" : (dep === "lan_bridge_preliminary" ? "局域网受控 Bridge" : "本机回环 (127.0.0.1)")}</div></div>
         </div>
         <div style="margin-top:10px;">
           <div class="muted" style="margin-bottom:4px;">当前进程服务端授信权限集合（客户端不可提权）：</div>
@@ -553,10 +553,7 @@
       bnDueBadge.hidden = s.due_reviews.length === 0;
     }
     StudyNet.paint();
-
-    document.querySelectorAll("[data-route]").forEach((btn) => {
-      btn.classList.toggle("active", btn.getAttribute("data-route") === StudyStore.route);
-    });
+    syncNavChrome();
 
     const root = document.getElementById("view-root");
     if (StudyStore.route === "capture") root.innerHTML = renderCapture(s);
@@ -634,9 +631,11 @@
     const btnExportSync = document.getElementById("btn-export-sync-bundle");
     if (btnExportSync) btnExportSync.onclick = async () => {
       if (StudyStore.syncBusy) return;
+      const courseAtStart = StudyStore.course;
       setSyncBusy(true);
       try {
         const r = await StudyApi.post("/api/study/sync/export", { limit: 500 });
+        if (StudyStore.course !== courseAtStart) return;
         const bundle = r.result || {};
         // Prefer the exact Python dump. JSON.parse/JSON.stringify rewrites
         // integral floats such as 1798565094.0 and breaks items SHA-256.
@@ -647,12 +646,12 @@
           item_count: r.item_count != null ? r.item_count : ((bundle.items && bundle.items.length) || 0),
           sha256: r.sha256 || bundle.sha256 || "",
         };
-        render();
+        if (StudyStore.route === "ledger") render();
         const blob = new Blob([StudyStore.syncBundleText], { type: "application/json;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `studyledger-sync-${StudyStore.course}.json`;
+        a.download = `studyledger-sync-${courseAtStart}.json`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -738,7 +737,7 @@
           }
           fileInputSync.value = "";
         };
-        reader.onerror = () => showToast("读取文件失败", "error");
+        reader.onerror = () => { fileInputSync.value = ""; showToast("读取文件失败", "error"); };
         reader.readAsArrayBuffer(f);
       };
     }
@@ -761,14 +760,16 @@
     const btnPreviewSync = document.getElementById("btn-preview-sync-bundle");
     if (btnPreviewSync) btnPreviewSync.onclick = async () => {
       if (StudyStore.syncBusy) return;
+      const courseAtStart = StudyStore.course;
       setSyncBusy(true);
       try {
         const raw = readSyncImportRaw();
         const r = await StudyApi.post("/api/study/sync/preview", { bundle: raw });
+        if (StudyStore.course !== courseAtStart) return;
         StudyStore.lastSyncPreview = r.result;
         StudyStore.lastSyncApply = null;
         StudyStore.syncPreviewFingerprint = syncImportFingerprint(raw);
-        render();
+        if (StudyStore.route === "ledger") render();
         const counts = (r.result && r.result.counts) || {};
         showToast(`预览完成：new ${counts.new || 0} · identical ${counts.identical || 0} · conflict ${counts.conflict || 0}`);
       } catch (e) { showToast(e.message, "error"); }
@@ -778,6 +779,7 @@
     const btnApplySync = document.getElementById("btn-apply-sync-bundle");
     if (btnApplySync) btnApplySync.onclick = async () => {
       if (StudyStore.syncBusy) return;
+      const courseAtStart = StudyStore.course;
       setSyncBusy(true);
       try {
         const raw = readSyncImportRaw();
@@ -789,6 +791,7 @@
           bundle: raw,
           conflict_policy: policy,
         });
+        if (StudyStore.course !== courseAtStart) return;
         StudyStore.lastSyncApply = r.result;
         showToast(`安全导入完成，写入 ${r.result.writes} 条`);
         await StudyStore.refresh();

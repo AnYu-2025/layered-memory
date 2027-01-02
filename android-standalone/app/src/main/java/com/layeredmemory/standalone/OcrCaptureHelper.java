@@ -231,7 +231,8 @@ final class OcrCaptureHelper {
         if (requestCode == REQUEST_CAMERA_OCR) {
             File photo = pendingPhoto;
             pendingPhoto = null;
-            if (photo == null || !photo.isFile()) {
+            if (photo == null || !photo.isFile() || photo.length() == 0) {
+                deleteQuietly(photo);
                 callback.onStatus(activity.getString(R.string.ocr_image_missing), "warn");
                 return true;
             }
@@ -287,6 +288,9 @@ final class OcrCaptureHelper {
         }
         recognizer.process(image)
                 .addOnSuccessListener(visionText -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        return;
+                    }
                     String text = visionText == null ? "" : visionText.getText();
                     String cleaned = text == null ? "" : text.trim();
                     if (cleaned.isEmpty()) {
@@ -297,8 +301,12 @@ final class OcrCaptureHelper {
                         callback.onCaptured("ocr_board", ref, cleaned, thumbnailDataUrl);
                     }
                 })
-                .addOnFailureListener(
-                        exc -> callback.onStatus(activity.getString(R.string.ocr_failed), "error"))
+                .addOnFailureListener(exc -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        return;
+                    }
+                    callback.onStatus(activity.getString(R.string.ocr_failed), "error");
+                })
                 .addOnCompleteListener(task -> {
                     try {
                         recognizer.close();

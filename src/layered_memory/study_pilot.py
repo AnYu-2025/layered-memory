@@ -32,7 +32,7 @@ from typing import Any, Iterable
 from layered_memory.cli import DEFAULT_PERMS
 from layered_memory.service import DAY, Access, MemoryService, tokens
 from layered_memory.study_glossary import write_stdout_utf8 as _write_stdout_utf8
-from layered_memory.study_guardrail import StudyLedgerService, _course_key
+from layered_memory.study_guardrail import StudyLedgerService, _course_key, _review_concepts
 from layered_memory.study_recall import load_glossary_equiv_groups, match_concept_with_glossary
 from layered_memory.study_schema import _normalize_match_text
 
@@ -254,12 +254,22 @@ class StudyPilotService:
                 else:
                     chosen_arm = PILOT_ARMS[int(p_hash[-1], 16) % 2]
 
-            conn.execute(
-                """INSERT INTO study_pilot_participants (participant_hash, owner, course_id, arm, enrolled_at)
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO study_pilot_participants (participant_hash, owner, course_id, arm, enrolled_at)
                    VALUES (?, ?, ?, ?, ?)""",
                 (p_hash, access.owner, cid, chosen_arm, eff_now),
             )
             conn.commit()
+            if cur.rowcount == 0:
+                existing = self._get_participant(conn, access.owner, cid, p_hash)
+                if existing is not None:
+                    return {
+                        "participant_hash": str(existing["participant_hash"]),
+                        "course_id": cid,
+                        "arm": str(existing["arm"]),
+                        "enrolled_at": float(existing["enrolled_at"]),
+                        "already_enrolled": True,
+                    }
             return {
                 "participant_hash": p_hash,
                 "course_id": cid,
@@ -293,7 +303,7 @@ class StudyPilotService:
         meta_obj = metadata if metadata is not None else {}
         if not isinstance(meta_obj, dict):
             raise ValueError("metadata must be a JSON object")
-        meta_json = json.dumps(meta_obj, ensure_ascii=False, sort_keys=True)
+        meta_json = json.dumps(meta_obj, ensure_ascii=False, sort_keys=True, allow_nan=False)
         if len(meta_json.encode("utf-8")) > MAX_METADATA_JSON_BYTES:
             raise ValueError(f"metadata exceeds {MAX_METADATA_JSON_BYTES} bytes")
 
@@ -359,13 +369,15 @@ class StudyPilotService:
             conn_c = self._connect()
             try:
                 crow = conn_c.execute(
-                    "SELECT key_concepts_json FROM study_cards WHERE owner = ? AND course_id = ? AND memory_id = ?",
+                    """SELECT key_concepts_json, concepts_auto, text_erased
+                       FROM study_cards
+                       WHERE owner = ? AND course_id = ? AND memory_id = ?""",
                     (access.owner, cid, memory_id),
                 ).fetchone()
             finally:
                 conn_c.close()
             if crow is not None:
-                raw_list = json.loads(crow["key_concepts_json"])
+                raw_list = _review_concepts(crow, live.summary)
                 concepts = [str(c).strip() for c in raw_list if str(c).strip()] if isinstance(raw_list, list) else []
             else:
                 concepts = []

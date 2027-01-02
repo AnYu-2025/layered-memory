@@ -482,10 +482,10 @@ def verify_sync_bundle(bundle: Any) -> dict[str, Any]:
             errors.append(f"missing field {field}")
 
     format_version = payload.get("format_version")
-    if format_version != FORMAT_VERSION:
+    if type(format_version) is not int or format_version != FORMAT_VERSION:
         errors.append(f"format_version must be {FORMAT_VERSION}")
     schema_version = payload.get("schema_version")
-    if schema_version != SCHEMA_VERSION:
+    if type(schema_version) is not int or schema_version != SCHEMA_VERSION:
         errors.append(f"schema_version must be {SCHEMA_VERSION}")
 
     exported_at = payload.get("exported_at")

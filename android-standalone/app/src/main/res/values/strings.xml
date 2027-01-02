@@ -142,4 +142,5 @@
     <string name="ocr_no_speech">No speech text recognized</string>
     <string name="ocr_image_missing">Camera image missing</string>
     <string name="ocr_no_image_selected">No image selected</string>
+    <string name="study_file_picker_unavailable">File picker unavailable on this device</string>
 </resources>

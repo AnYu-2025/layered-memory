@@ -357,6 +357,25 @@
     cursor: pointer; text-overflow: ellipsis;
   }
   #sel-course:focus { outline: none; }
+  .course-picker-wrap:focus-within {
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  .nav-btn:focus-visible,
+  .bnav-btn:focus-visible,
+  .btn:focus-visible,
+  .chip:focus-visible,
+  .seg-btn:focus-visible,
+  .theme-card:focus-visible,
+  .tile-btn:focus-visible,
+  .kpi-card.is-link:focus-visible,
+  .fab-btn:focus-visible,
+  .banner:focus-visible,
+  details.m-fold > summary:focus-visible,
+  details.advanced-tools > summary:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
   .new-course-inline { display: none; align-items: center; gap: 4px; flex-shrink: 0; }
   #input-new-course { width: 142px; padding: 5px 10px; font-size: 12.5px; min-height: 32px; border-radius: 999px; }
 
@@ -404,7 +423,10 @@
   .capture-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; align-items: start; }
   .review-grid { display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.18fr); gap: 16px; align-items: start; }
   .glossary-grid { display: grid; grid-template-columns: minmax(260px, 0.75fr) minmax(0, 1.35fr); gap: 16px; align-items: start; }
-  .glossary-table { min-width: 420px; }
+  .glossary-table { min-width: 460px; }
+  .glossary-table th:nth-child(2),
+  .glossary-table td:nth-child(2) { white-space: nowrap; min-width: 5.5em; }
+  .glossary-table td:nth-child(4) { min-width: 140px; }
   .manage-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
   .manage-info { min-width: 0; flex: 1; }
   .manage-actions { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
@@ -621,6 +643,10 @@
   }
   .toast.error { background: #DC2626; }
   .toast.ok { background: #0D9488; }
+  .toast.warn { background: #B45309; color: #FFFFFF; }
+  html[data-theme="dark"] .toast.warn { background: #B45309; color: #FFFFFF; }
+  html[data-theme="sepia"] .toast.warn { background: #92400E; color: #FFFDF9; }
+  html[data-theme="high_contrast"] .toast.warn { background: #7A3B00; color: #FFFFFF; border: 2px solid #000000; }
   .bottom-nav { display: none; }
   .fab-btn { display: none; }
 

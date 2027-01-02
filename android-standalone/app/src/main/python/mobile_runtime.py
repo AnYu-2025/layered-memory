@@ -115,11 +115,18 @@ def _require_service() -> MemoryService:
 
 def runtime_status() -> dict[str, Any]:
     """Live banner payload for the native Android UI."""
-    db_path = _STATE["db_path"]
+    with _LOCK:
+        db_path = _STATE["db_path"]
+        port = _STATE["port"]
+        study_port = _STATE["study_port"]
+        host = _STATE["host"] or "127.0.0.1"
+        token = _STATE["token"]
+        study_ready = _STATE["study_server"] is not None
+        study_token = _STATE["study_token"]
+        last_point_id = _STATE["last_point_id"]
+        last_memory_id = _STATE["last_memory_id"]
+        last_version = _STATE["last_version"]
     schema = inspect_schema(db_path) if db_path and Path(db_path).is_file() else {}
-    port = _STATE["port"]
-    study_port = _STATE["study_port"]
-    host = _STATE["host"] or "127.0.0.1"
     return {
         "ok": bool(schema.get("ok")),
         "engine": "Standalone On-Device Python Engine (Schema v4)",
@@ -131,16 +138,16 @@ def runtime_status() -> dict[str, Any]:
         "application_id_hex": schema.get("application_id_hex"),
         "host": host,
         "port": port,
-        "token": _STATE["token"],
+        "token": token,
         "url": None if port is None else f"http://{host}:{int(port)}",
         "mobile_url": None if port is None else f"http://{host}:{int(port)}/mobile",
-        "study_ready": _STATE["study_server"] is not None,
+        "study_ready": study_ready,
         "study_port": study_port,
-        "study_token": _STATE["study_token"],
+        "study_token": study_token,
         "study_url": None if study_port is None else f"http://{host}:{int(study_port)}/",
-        "last_point_id": _STATE["last_point_id"],
-        "last_memory_id": _STATE["last_memory_id"],
-        "last_version": _STATE["last_version"],
+        "last_point_id": last_point_id,
+        "last_memory_id": last_memory_id,
+        "last_version": last_version,
     }
 
 
@@ -153,16 +160,27 @@ def stop_server() -> dict[str, Any]:
         ):
             server = _STATE[srv_key]
             thread = _STATE[thr_key]
-            if server is not None:
-                server.shutdown()
-                server.server_close()
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=2.0)
-            _STATE[srv_key] = None
-            _STATE[thr_key] = None
-            _STATE[app_key] = None
-            _STATE[port_key] = None
-            _STATE[tok_key] = None
+            try:
+                if server is not None:
+                    # Only call shutdown() while serve_forever() is running;
+                    # calling shutdown() on an exited thread deadlocks forever.
+                    if thread is not None and thread.is_alive():
+                        try:
+                            server.shutdown()
+                        except Exception:
+                            pass
+                    try:
+                        server.server_close()
+                    except Exception:
+                        pass
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=2.0)
+            finally:
+                _STATE[srv_key] = None
+                _STATE[thr_key] = None
+                _STATE[app_key] = None
+                _STATE[port_key] = None
+                _STATE[tok_key] = None
         return {"ok": True, "stopped": True}
 
 
@@ -198,12 +216,21 @@ def start_study_server(
             name="layered-memory-study-web",
             daemon=True,
         )
-        study_thread.start()
-        deadline = time.time() + 5.0
-        while time.time() < deadline:
-            if study_thread.is_alive():
-                break
-            time.sleep(0.05)
+        try:
+            study_thread.start()
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                if study_thread.is_alive():
+                    break
+                time.sleep(0.05)
+            if not study_thread.is_alive():
+                raise RuntimeError("StudyLedger HTTP server thread failed to start")
+        except Exception:
+            try:
+                study_server.server_close()
+            except Exception:
+                pass
+            raise
         _STATE.update(
             {
                 "study_app": study_app,
@@ -257,12 +284,21 @@ def ensure_workbench_server(
             name="layered-memory-web",
             daemon=True,
         )
-        thread.start()
-        deadline = time.time() + 5.0
-        while time.time() < deadline:
-            if thread.is_alive():
-                break
-            time.sleep(0.05)
+        try:
+            thread.start()
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                if thread.is_alive():
+                    break
+                time.sleep(0.05)
+            if not thread.is_alive():
+                raise RuntimeError("Workbench HTTP server thread failed to start")
+        except Exception:
+            try:
+                server.server_close()
+            except Exception:
+                pass
+            raise
         _STATE.update(
             {
                 "app": app,
@@ -315,6 +351,9 @@ def init_and_start_server(
                 "service": service,
                 "db_path": resolved,
                 "host": host,
+                "last_point_id": None,
+                "last_memory_id": None,
+                "last_version": None,
             }
         )
         if start_workbench:
@@ -344,7 +383,8 @@ def record_point(
     service = _require_service()
     key = (source_key or "").strip() or f"android-standalone-{uuid.uuid4().hex}"
     point_id = service.record_point(_access(), question, answer, source_key=key)
-    _STATE["last_point_id"] = int(point_id)
+    with _LOCK:
+        _STATE["last_point_id"] = int(point_id)
     return {
         "ok": True,
         "point_id": int(point_id),
@@ -364,7 +404,9 @@ def consolidate_memory(
 ) -> dict[str, Any]:
     """Consolidate a recorded point into a long-term memory."""
     service = _require_service()
-    pid = int(point_id if point_id is not None else (_STATE["last_point_id"] or 0))
+    with _LOCK:
+        fallback_pid = _STATE["last_point_id"] or 0
+    pid = int(point_id if point_id is not None else fallback_pid)
     if pid < 1:
         raise ValueError("point_id is required")
     text = (summary or "").strip()
@@ -391,8 +433,9 @@ def consolidate_memory(
         "fact_key": key,
     }
     if admission.memory_id:
-        _STATE["last_memory_id"] = admission.memory_id
-        _STATE["last_version"] = admission.version
+        with _LOCK:
+            _STATE["last_memory_id"] = admission.memory_id
+            _STATE["last_version"] = admission.version
     return payload
 
 
@@ -402,15 +445,19 @@ def confirm_memory(
 ) -> dict[str, Any]:
     """Confirm / pin a consolidated memory summary."""
     service = _require_service()
-    mid = (memory_id or _STATE["last_memory_id"] or "").strip()
-    ver = int(version if version is not None else (_STATE["last_version"] or 0))
+    with _LOCK:
+        fallback_mid = _STATE["last_memory_id"] or ""
+        fallback_ver = _STATE["last_version"] or 0
+    mid = (memory_id or fallback_mid).strip()
+    ver = int(version if version is not None else fallback_ver)
     if not mid or ver < 1:
         raise ValueError("memory_id and version are required")
     confirmed = service.confirm_memory(_access(), mid, ver, include_summary=True)
     if confirmed is None:
         return {"ok": False, "memory_id": mid, "version": ver, "confirmed_version": None}
-    _STATE["last_memory_id"] = mid
-    _STATE["last_version"] = int(confirmed)
+    with _LOCK:
+        _STATE["last_memory_id"] = mid
+        _STATE["last_version"] = int(confirmed)
     return {
         "ok": True,
         "memory_id": mid,

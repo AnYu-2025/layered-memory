@@ -64,10 +64,10 @@ final class SyncBundlePanel {
     private boolean busy;
     private String pending = PENDING_NONE;
     private String conflictPolicy = "skip";
-    private String previewSummary = "";
+    private volatile String previewSummary = "";
     private String statusText = "";
-    private boolean hasImport;
-    private boolean hasExport;
+    private volatile boolean hasImport;
+    private volatile boolean hasExport;
     private AlertDialog confirmDialog;
 
     SyncBundlePanel(Activity host, Bridge bridge, Bundle savedInstanceState) {
@@ -114,6 +114,10 @@ final class SyncBundlePanel {
         Uri uri = data == null ? null : data.getData();
         if (result != Activity.RESULT_OK) {
             pending = PENDING_NONE;
+            if (request == REQUEST_EXPORT) {
+                hasExport = false;
+                deleteQuietly(exportFile());
+            }
             setBusy(false, host.getString(R.string.sync_cancelled));
             return true;
         }
@@ -122,6 +126,10 @@ final class SyncBundlePanel {
                 || uri.getAuthority() == null
                 || uri.getAuthority().isEmpty()) {
             pending = PENDING_NONE;
+            if (request == REQUEST_EXPORT) {
+                hasExport = false;
+                deleteQuietly(exportFile());
+            }
             setBusy(false, host.getString(R.string.sync_picker_failed));
             return true;
         }
@@ -220,6 +228,10 @@ final class SyncBundlePanel {
     private void chooseExportDestination() {
         if (host.isFinishing() || host.isDestroyed()) {
             pending = PENDING_NONE;
+            if (!host.isChangingConfigurations()) {
+                hasExport = false;
+                deleteQuietly(exportFile());
+            }
             return;
         }
         pending = PENDING_EXPORT;
@@ -235,6 +247,8 @@ final class SyncBundlePanel {
             host.startActivityForResult(picker, REQUEST_EXPORT);
         } catch (RuntimeException failure) {
             pending = PENDING_NONE;
+            hasExport = false;
+            deleteQuietly(exportFile());
             setBusy(false, host.getString(R.string.sync_picker_failed));
         }
     }
@@ -273,9 +287,13 @@ final class SyncBundlePanel {
             host.runOnUiThread(() -> {
                 hasExport = false;
                 deleteQuietly(exportFile());
-                setBusy(false, message);
+                if (!host.isDestroyed() && !host.isFinishing()) {
+                    setBusy(false, message);
+                }
             });
         } catch (Exception failure) {
+            hasExport = false;
+            deleteQuietly(exportFile());
             report(R.string.sync_write_failed);
         }
     }
@@ -324,7 +342,7 @@ final class SyncBundlePanel {
     }
 
     private void confirmApply() {
-        if (busy || !ready || !hasImport || previewSummary.isEmpty()) {
+        if (busy || !ready || !bridge.engineReady() || !hasImport || previewSummary.isEmpty()) {
             return;
         }
         if (confirmDialog != null) {
@@ -356,15 +374,23 @@ final class SyncBundlePanel {
                 int writes = applied.optInt("writes");
                 int created = applied.optInt("created");
                 int protectedPermanent = applied.optInt("protected_permanent");
-                JSONObject preview = bridge.callJson("preview_sync_import", json);
-                int identical = preview.optInt("identical");
-                int remainingNew = preview.optInt("new");
-                int conflict = preview.optInt("conflict");
-                previewSummary = host.getString(
-                        R.string.sync_preview_counts, remainingNew, identical, conflict);
                 final String message = host.getString(
                         R.string.sync_apply_success, writes, created, protectedPermanent, policy);
-                host.runOnUiThread(() -> setBusy(false, message));
+                try {
+                    JSONObject preview = bridge.callJson("preview_sync_import", json);
+                    int identical = preview.optInt("identical");
+                    int remainingNew = preview.optInt("new");
+                    int conflict = preview.optInt("conflict");
+                    previewSummary = host.getString(
+                            R.string.sync_preview_counts, remainingNew, identical, conflict);
+                } catch (Exception ignored) {
+                    // Apply already committed; keep the success message even if refresh preview fails.
+                }
+                host.runOnUiThread(() -> {
+                    if (!host.isDestroyed() && !host.isFinishing()) {
+                        setBusy(false, message);
+                    }
+                });
             } catch (Exception failure) {
                 report(R.string.sync_apply_failed);
             }
@@ -445,17 +471,23 @@ final class SyncBundlePanel {
 
     private void writePrivate(File target, String json) throws IOException {
         File tmp = new File(root, target.getName() + ".tmp");
-        FileOutputStream out = new FileOutputStream(tmp);
         try {
-            SyncBundleIo.writeUtf8(out, json);
+            FileOutputStream out = new FileOutputStream(tmp);
+            try {
+                SyncBundleIo.writeUtf8(out, json);
+            } finally {
+                out.close();
+            }
+            if (target.exists() && !target.delete()) {
+                throw new IOException("could not replace private sync file");
+            }
+            if (!tmp.renameTo(target)) {
+                throw new IOException("could not publish private sync file");
+            }
         } finally {
-            out.close();
-        }
-        if (target.exists() && !target.delete()) {
-            throw new IOException("could not replace private sync file");
-        }
-        if (!tmp.renameTo(target)) {
-            throw new IOException("could not publish private sync file");
+            if (tmp.exists()) {
+                deleteQuietly(tmp);
+            }
         }
     }
 

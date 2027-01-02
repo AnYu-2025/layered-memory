@@ -164,6 +164,27 @@ class StudyIngestTest(unittest.TestCase):
         self.assertEqual(fb["provider_origin"], "local_heuristic")
         self.assertNotIn(secret_summary, fb["hint_text"])
 
+        # Core correct_summary on auto-concept card refreshes hints and skips stale pre-correction attempt
+        cap_auto = self.study.capture_note(
+            self.acc,
+            question="银行家算法用途是什么？",
+            raw_transcript="银行家算法旧文本",
+            source_key="hint-banker",
+            summary="旧概念α 旧概念β",
+            canonical_key="banker-auto",
+            now=self.t0,
+        )
+        self.study.submit_recall_attempt(self.acc, cap_auto["memory_id"], "完全不对", now=self.t0 + 1)
+        new_ver = self.svc.correct_summary(
+            self.acc, cap_auto["memory_id"], cap_auto["version"], "安全序列 死锁避免", now=self.t0 + 2
+        )
+        assert new_ver is not None
+        auto_hint = self.ingest.generate_socratic_hint(self.acc, cap_auto["memory_id"], hint_level=2, now=self.t0 + 3)
+        self.assertNotIn("旧概念", auto_hint["hint_text"])
+        self.assertNotIn("上次作答遗漏方向", auto_hint["hint_text"])
+        self.assertIn("安全…", auto_hint["hint_text"])
+        self.assertIn("死锁…", auto_hint["hint_text"])
+
         # Forgotten memory cannot generate hint
         self.study.forget_note(self.acc, mid, erase_text=False, now=self.t0 + 1)
         with self.assertRaises(ValueError):

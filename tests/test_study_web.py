@@ -144,6 +144,20 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIn("403", resp.splitlines()[0])
         self.assertIn("OriginError", resp)
 
+        for bad_origin in ("http://[::1", "http://127.0.0.1:abc", "http://127.0.0.1:99999"):
+            st_mal, _, b_mal = self._req(
+                port,
+                "GET",
+                "/api/study/state",
+                headers={
+                    "X-LM-Operator-Token": app.operator_token,
+                    "Origin": bad_origin,
+                },
+            )
+            self.assertEqual(st_mal, 403, msg=f"malformed Origin {bad_origin!r} must return 403")
+            self.assertIsInstance(b_mal, dict)
+            self.assertEqual(b_mal["type"], "OriginError")
+
     def test_state_requires_token_rejects_non_ascii_and_is_read_only(self) -> None:
         app, port = self._start_server()
         st_missing, _, _ = self._req(port, "GET", "/api/study/state")
@@ -688,6 +702,11 @@ class StudyWebServerTest(unittest.TestCase):
             ("/api/study/pilot/quiz", {"participant_hash": "deadbeef", "memory_id": pf["memory_id"], "response_text": "x", "study_ts": True}),
             ("/api/study/correct", {"memory_id": pf["memory_id"], "version": True, "new_summary": "x"}),
             ("/api/study/clock", {"advance_days": True}),
+            ("/api/study/forget", {"memory_id": pf["memory_id"], "erase_text": "false"}),
+            ("/api/study/capture", {"question": "q", "raw_transcript": "r", "summary": "s", "canonical_key": "k-bool", "is_demo": "false"}),
+            ("/api/study/errata", {"canonical_key": "k-bool", "question": "q", "raw_errata_text": "r", "new_summary": "s", "is_demo": "false"}),
+            ("/api/study/relay/markdown", {"permanent_only": "false"}),
+            ("/api/study/relay/delta-export", {"use_cursor": "false"}),
         ):
             st, _, _ = self._req(port, "POST", path, headers=h, body=json.dumps(body_obj).encode("utf-8"))
             self.assertEqual(st, 400, msg=f"{path} should reject bool")

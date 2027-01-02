@@ -204,6 +204,12 @@ class SyncBundleExportVerifyTests(SyncBundleTestCase):
             any("schema_version must be 4" in error for error in schema_result["errors"])
         )
 
+        for field, bad_val in (("format_version", True), ("format_version", 1.0), ("schema_version", 4.0)):
+            bad_ver = json.loads(json.dumps(bundle))
+            bad_ver[field] = bad_val
+            ver_res = verify_sync_bundle(bad_ver)
+            self.assertFalse(ver_res["valid"], msg=f"{field}={bad_val!r} must be rejected")
+
         with self.assertRaises(ValueError):
             preview_sync_import(self.svc, self.access, tampered)
 

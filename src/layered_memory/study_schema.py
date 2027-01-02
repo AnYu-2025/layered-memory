@@ -199,13 +199,17 @@ def init_study_db(
     if not any(pending_migrations(conn)):
         return
     conn.execute("BEGIN IMMEDIATE")
-    upgrade_attempts, upgrade_cards, upgrade_thumbnail = pending_migrations(conn)
-    if upgrade_attempts:
-        # Historical attempts still count, but are not proof for any particular version.
-        conn.execute("ALTER TABLE review_attempts ADD COLUMN memory_version INTEGER")
-    if upgrade_cards:
-        conn.execute("ALTER TABLE study_cards ADD COLUMN concepts_auto INTEGER NOT NULL DEFAULT 1")
-        infer_legacy_concepts(conn, read_memory_rows_fn)
-    if upgrade_thumbnail:
-        conn.execute("ALTER TABLE study_cards ADD COLUMN thumbnail_data_url TEXT NOT NULL DEFAULT ''")
-    conn.commit()
+    try:
+        upgrade_attempts, upgrade_cards, upgrade_thumbnail = pending_migrations(conn)
+        if upgrade_attempts:
+            # Historical attempts still count, but are not proof for any particular version.
+            conn.execute("ALTER TABLE review_attempts ADD COLUMN memory_version INTEGER")
+        if upgrade_cards:
+            conn.execute("ALTER TABLE study_cards ADD COLUMN concepts_auto INTEGER NOT NULL DEFAULT 1")
+            infer_legacy_concepts(conn, read_memory_rows_fn)
+        if upgrade_thumbnail:
+            conn.execute("ALTER TABLE study_cards ADD COLUMN thumbnail_data_url TEXT NOT NULL DEFAULT ''")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise

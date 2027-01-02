@@ -83,6 +83,36 @@ class StudyPilotTest(unittest.TestCase):
             self.pilot.record_event(self.acc, ph, "invalid_event", now=self.t0)
         with self.assertRaises(ValueError):
             self.pilot.record_event(self.acc, ph, "correction_completed", duration_sec=-1.0, now=self.t0)
+        with self.assertRaises(ValueError):
+            self.pilot.record_event(self.acc, ph, "correction_completed", metadata={"bad": float("nan")}, now=self.t0)
+
+        # Core correct_summary on auto-concept card must update pilot quiz scoring concepts
+        # (scoped to a separate course so the main report counts below stay exact)
+        auto_acc = _acc(project="CS-OS-AUTO")
+        auto_enr = self.pilot.enroll_participant(auto_acc, "STU-AUTO", arm=PILOT_ARMS[1], now=self.t0)
+        cap_auto = self.study.capture_note(
+            auto_acc,
+            question="调度公平性",
+            raw_transcript="旧调度文本",
+            source_key="p-sched-auto",
+            summary="旧词甲 旧词乙",
+            canonical_key="sched-auto",
+            now=self.t0,
+        )
+        new_v = self.svc.correct_summary(
+            auto_acc, cap_auto["memory_id"], cap_auto["version"], "多级反馈 响应时间", now=self.t0 + 1
+        )
+        assert new_v is not None
+        q_auto = self.pilot.record_closed_book_quiz(
+            auto_acc,
+            auto_enr["participant_hash"],
+            cap_auto["memory_id"],
+            "多级反馈",
+            study_ts=self.t0,
+            quiz_ts=self.t0 + 49 * 3600.0,
+        )
+        self.assertEqual(q_auto["matched_count"], 1)
+        self.assertEqual(q_auto["total_concepts"], 2)
 
         self.pilot.record_event(self.acc, ph, "correction_completed", duration_sec=18.5, now=self.t0 + 30)
         self.pilot.record_event(self.acc, ph, "quiz_confirmed", now=self.t0 + 60)

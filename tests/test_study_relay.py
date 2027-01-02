@@ -116,6 +116,17 @@ class StudyRelayTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.relay.apply_delta_packet(self.acc, malicious, now=self.t0 + 20)
 
+        for bad_ts in (True, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                self.relay.export_delta_packet(self.acc, since_ts=bad_ts, now=self.t0 + 20)
+            bad_pkt = copy.deepcopy(packet)
+            bad_pkt["packet_id"] = "bad-ts-001"
+            bad_pkt["since_ts"] = bad_ts
+            if isinstance(bad_ts, bool):
+                bad_pkt["sha256"] = compute_packet_sha256(bad_pkt)
+            with self.assertRaises(ValueError):
+                self.relay.apply_delta_packet(self.acc, bad_pkt, now=self.t0 + 20)
+
     def test_apply_delta_is_idempotent_on_duplicate_packet_id(self) -> None:
         self.study.capture_note(
             self.acc,
