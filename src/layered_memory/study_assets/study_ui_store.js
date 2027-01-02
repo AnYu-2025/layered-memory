@@ -231,6 +231,11 @@
     cardFilter: "all",
     cardSearch: "",
     editingTerm: null,
+    reviewSession: { active: false, queue: [], missed: [], cursor: 0, completed: 0, passed: 0, newlyConfirmable: [], round: 1, gradedKey: "" },
+    analytics: null,
+    analyticsCourse: "",
+    analyticsError: false,
+    analyticsSeq: 0,
     refreshSeq: 0,
     ticketReqSeq: 0,
     prefPatchSeq: 0,
@@ -238,6 +243,37 @@
     listeners: [],
     subscribe(fn) { this.listeners.push(fn); },
     notify() { this.listeners.forEach((fn) => fn()); },
+    resetReviewSession() {
+      this.reviewSession = { active: false, queue: [], missed: [], cursor: 0, completed: 0, passed: 0, newlyConfirmable: [], round: 1, gradedKey: "" };
+    },
+    clearAnalyticsState() {
+      this.analytics = null;
+      this.analyticsCourse = "";
+      this.analyticsError = false;
+      this.analyticsSeq += 1;
+    },
+    async loadAnalytics(days = 84) {
+      const seq = ++this.analyticsSeq;
+      const courseAtStart = this.course;
+      try {
+        const qs = new URLSearchParams();
+        if (courseAtStart) qs.set("course", courseAtStart);
+        qs.set("days", String(days));
+        const r = await StudyApi.fetchJson("/api/study/analytics?" + qs.toString(), { headers: StudyApi.headers() }, 15000);
+        if (seq !== this.analyticsSeq || this.course !== courseAtStart) return null;
+        this.analytics = r.result || null;
+        this.analyticsCourse = courseAtStart;
+        this.analyticsError = false;
+        if (typeof refreshAnalyticsSlots === "function") refreshAnalyticsSlots();
+        return this.analytics;
+      } catch (_e) {
+        if (seq === this.analyticsSeq && this.course === courseAtStart) {
+          this.analyticsError = true;
+          if (typeof refreshAnalyticsSlots === "function") refreshAnalyticsSlots();
+        }
+        return null;
+      }
+    },
     async refresh() {
       const seq = ++this.refreshSeq;
       const reqCourse = this.course;
@@ -265,6 +301,9 @@
         this.clearTicket();
       }
       this.notify();
+      if (this.route === "ledger" || this.route === "review") {
+        this.loadAnalytics(84);
+      }
     },
     clearTicket() {
       this.ticketReqSeq += 1;
@@ -323,6 +362,9 @@
         window.scrollTo({ top: 0, behavior: "auto" });
       }
       StudyStore.notify();
+      if (StudyStore.state && (route === "ledger" || route === "review")) {
+        StudyStore.loadAnalytics(84);
+      }
     },
     init() {
       StudyStore.route = parseRouteHash(window.location.hash) || "capture";
@@ -338,6 +380,9 @@
             window.scrollTo({ top: 0, behavior: "auto" });
           }
           StudyStore.notify();
+          if (StudyStore.state && (r === "ledger" || r === "review")) {
+            StudyStore.loadAnalytics(84);
+          }
         }
       });
     },
@@ -471,6 +516,8 @@
     StudyStore.captureFormOpen = false;
     StudyStore.showNewCourse = false;
     StudyStore.thumbSeq += 1;
+    StudyStore.resetReviewSession();
+    StudyStore.clearAnalyticsState();
     clearGroundingState();
     clearSyncState();
     StudyStore.refresh().then(() => showToast("已切换课程作用域：" + clean)).catch((e) => showToast(e.message, "error"));

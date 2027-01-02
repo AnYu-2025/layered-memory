@@ -357,7 +357,106 @@
       } catch (e) { showToast(e.message, "error"); }
     });
 
-    // View 3 quiz submit + Ctrl/Cmd+Enter
+    // View 3 continuous review session controls & quiz submit + Ctrl/Cmd+Enter
+    const startSessionWith = async (ids, round = 1) => {
+      const courseAtStart = StudyStore.course;
+      const aliveIds = (StudyStore.state ? StudyStore.state.cards : [])
+        .filter((c) => !c.forgotten && c.summary)
+        .map((c) => c.memory_id);
+      const cleanQueue = ids.filter((id, idx) => aliveIds.includes(id) && ids.indexOf(id) === idx);
+      if (!cleanQueue.length) {
+        showToast("当前没有可连续复习的知识卡", "warn");
+        return;
+      }
+      const r = await StudyApi.post("/api/study/quiz/start", { memory_id: cleanQueue[0] });
+      if (StudyStore.course !== courseAtStart) return;
+      StudyStore.reviewSession = {
+        active: true,
+        queue: cleanQueue,
+        missed: [],
+        cursor: 0,
+        completed: 0,
+        passed: 0,
+        newlyConfirmable: [],
+        round,
+        gradedKey: "",
+      };
+      StudyStore.activeQuiz = r.result;
+      StudyStore.lastQuizResult = null;
+      StudyStore.activeHints = [];
+      if (StudyStore.route === "review") render();
+      else StudyRouter.go("review");
+      scrollQuizIntoViewMobile();
+    };
+    const advanceReviewSession = async () => {
+      const rs = StudyStore.reviewSession;
+      if (!rs || !rs.active) return;
+      const courseAtStart = StudyStore.course;
+      const aliveIds = new Set(
+        (StudyStore.state ? StudyStore.state.cards : [])
+          .filter((c) => !c.forgotten && c.summary)
+          .map((c) => c.memory_id)
+      );
+      let nextCursor = rs.cursor + 1;
+      while (nextCursor < rs.queue.length && !aliveIds.has(rs.queue[nextCursor])) {
+        nextCursor += 1;
+      }
+      rs.cursor = nextCursor;
+      StudyStore.lastQuizResult = null;
+      StudyStore.activeHints = [];
+      if (nextCursor >= rs.queue.length) {
+        StudyStore.activeQuiz = null;
+        if (StudyStore.route === "review") render();
+        return;
+      }
+      const r = await StudyApi.post("/api/study/quiz/start", { memory_id: rs.queue[nextCursor] });
+      if (StudyStore.course !== courseAtStart || !StudyStore.reviewSession.active) return;
+      StudyStore.activeQuiz = r.result;
+      if (StudyStore.route === "review") render();
+      scrollQuizIntoViewMobile();
+    };
+
+    const btnStartSession = document.getElementById("btn-start-review-session");
+    if (btnStartSession) btnStartSession.onclick = () => runWithButtonLock(btnStartSession, async () => {
+      try {
+        const st = StudyStore.state;
+        if (!st) return;
+        const alive = st.cards.filter((c) => !c.forgotten && c.summary);
+        const dueIds = st.due_reviews
+          .map((d) => d.memory_id)
+          .filter((id) => alive.some((c) => c.memory_id === id));
+        const ids = dueIds.length ? dueIds : alive.filter((c) => !c.permanent).map((c) => c.memory_id);
+        await startSessionWith(ids, 1);
+      } catch (e) { showToast(e.message, "error"); }
+    });
+    const btnSessionSkip = document.getElementById("btn-session-skip");
+    if (btnSessionSkip) btnSessionSkip.onclick = () => runWithButtonLock(btnSessionSkip, async () => {
+      try { await advanceReviewSession(); }
+      catch (e) { showToast(e.message, "error"); }
+    });
+    const btnSessionNext = document.getElementById("btn-session-next");
+    if (btnSessionNext) btnSessionNext.onclick = () => runWithButtonLock(btnSessionNext, async () => {
+      try { await advanceReviewSession(); }
+      catch (e) { showToast(e.message, "error"); }
+    });
+    const btnSessionStop = document.getElementById("btn-session-stop");
+    if (btnSessionStop) btnSessionStop.onclick = () => {
+      StudyStore.resetReviewSession();
+      StudyStore.activeQuiz = null;
+      StudyStore.lastQuizResult = null;
+      StudyStore.activeHints = [];
+      if (StudyStore.route === "review") render();
+    };
+    const btnSessionRetry = document.getElementById("btn-session-retry-missed");
+    if (btnSessionRetry) btnSessionRetry.onclick = () => runWithButtonLock(btnSessionRetry, async () => {
+      try {
+        const rs = StudyStore.reviewSession;
+        const missedIds = (rs && Array.isArray(rs.missed)) ? rs.missed.slice() : [];
+        const nextRound = (rs && rs.round ? rs.round : 1) + 1;
+        await startSessionWith(missedIds, nextRound);
+      } catch (e) { showToast(e.message, "error"); }
+    });
+
     const fQuiz = document.getElementById("form-quiz-submit");
     guardFormSubmit(fQuiz, async () => {
       const courseAtStart = StudyStore.course;
@@ -371,10 +470,34 @@
           auto_confirm: Boolean(StudyStore.prefs.auto_confirm_on_pass),
         });
         if (StudyStore.course !== courseAtStart) return;
-        StudyStore.lastQuizResult = r.result;
+        const res = r.result;
+        StudyStore.lastQuizResult = res;
         StudyStore.activeQuiz = null;
-        showToast(r.result.passed
-          ? (r.result.confirmed ? "主动回忆检验通过，已自动钉为永久记忆！" : "主动回忆检验通过！")
+        const rs = StudyStore.reviewSession;
+        if (rs && rs.active && rs.cursor < rs.queue.length) {
+          const gKey = `${res.memory_id}:${res.version}:${rs.cursor}`;
+          if (rs.gradedKey !== gKey) {
+            rs.gradedKey = gKey;
+            rs.completed += 1;
+            if (res.passed) {
+              rs.passed += 1;
+              if (!res.confirmed && !rs.newlyConfirmable.some((x) => x.memory_id === res.memory_id)) {
+                const live = StudyStore.state && StudyStore.state.cards.find((c) => c.memory_id === res.memory_id);
+                if (!live || !live.permanent) {
+                  rs.newlyConfirmable.push({
+                    memory_id: res.memory_id,
+                    version: res.version,
+                    canonical_key: live ? live.canonical_key : res.memory_id,
+                  });
+                }
+              }
+            } else if (!rs.missed.includes(res.memory_id)) {
+              rs.missed.push(res.memory_id);
+            }
+          }
+        }
+        showToast(res.passed
+          ? (res.confirmed ? "主动回忆检验通过，已自动钉为永久记忆！" : "主动回忆检验通过！")
           : "未达标，已拦截钉永久并安排复测");
         await StudyStore.refresh();
       } catch (e) { showToast(e.message, "error"); }
@@ -547,6 +670,71 @@
         showToast(`已导出 Markdown（${r.result.note_count} 条${permOnly ? "永久" : "可见"}笔记，已排除敏感反思）`);
       } catch (e) { showToast(e.message, "error"); }
     });
+
+    const btnAnki = document.getElementById("btn-export-anki-tsv");
+    if (btnAnki) btnAnki.onclick = () => runWithButtonLock(btnAnki, async () => {
+      const courseAtStart = StudyStore.course;
+      try {
+        const chk = document.getElementById("chk-md-perm-only");
+        const permOnly = chk ? chk.checked : Boolean(StudyStore.prefs.markdown_permanent_only);
+        const r = await StudyApi.post("/api/study/export/anki-tsv", { permanent_only: permOnly });
+        if (StudyStore.course !== courseAtStart) return;
+        const res = r.result || {};
+        const tsv = String(res.tsv || "");
+        StudyStore.relayExportText = tsv;
+        if (StudyStore.route === "ledger") render();
+        const blob = new Blob(["\uFEFF" + tsv], { type: "text/tab-separated-values;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `studyledger-${courseAtStart}-anki.tsv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`已导出 Anki 卡片 TSV（${res.card_count || 0} 张，UTF-8 BOM，已排除敏感反思）`);
+      } catch (e) { showToast(e.message, "error"); }
+    });
+
+    const btnPrint = document.getElementById("btn-print-cheatsheet");
+    if (btnPrint) btnPrint.onclick = () => {
+      const printRoot = document.getElementById("print-sheet-root");
+      const st = StudyStore.state;
+      if (!printRoot || !st) return;
+      const chk = document.getElementById("chk-md-perm-only");
+      const permOnly = chk ? chk.checked : Boolean(StudyStore.prefs.markdown_permanent_only);
+      const cards = st.cards.filter((c) => !c.forgotten && c.summary && (!permOnly || c.permanent));
+      if (!cards.length) {
+        showToast(permOnly ? "当前无已永久知识卡可打印，可取消「仅已永久」后重试" : "当前无可打印的知识卡", "warn");
+        return;
+      }
+      const cardsHtml = cards.map((c) => {
+        const concepts = Array.isArray(c.key_concepts) && c.key_concepts.length && !c.text_erased
+          ? `要点：${c.key_concepts.map(esc).join(" / ")}`
+          : "";
+        const ref = c.source_ref ? `出处：${esc(c.source_ref)}` : "";
+        const flags = [
+          c.permanent ? "已永久" : "待巩固",
+          c.is_demo ? "演示数据" : "",
+        ].filter(Boolean).join(" · ");
+        return `
+          <div class="print-card">
+            <div class="print-card-head">
+              <span>${esc(c.canonical_key)} <span class="print-card-tag">· ${esc(c.lecture_id)}</span></span>
+              <span class="print-card-tag">${esc(flags)}</span>
+            </div>
+            <div class="print-card-body">${esc(c.summary)}</div>
+            ${(concepts || ref) ? `<div class="print-card-foot">${[concepts, ref].filter(Boolean).join(" ｜ ")}</div>` : ""}
+          </div>`;
+      }).join("");
+      printRoot.innerHTML = `
+        <div class="print-header">
+          <h1>学迹 StudyLedger · 考前速查表（${esc(st.active_course)}）</h1>
+          <div class="print-meta">范围：${permOnly ? "仅已永久卡片" : "全部活跃卡片"}（共 ${cards.length} 张） · 时钟：${esc(fmtDay(st.server_clock_now))} · 隐私声明：已严格排除个人敏感反思</div>
+        </div>
+        ${cardsHtml}`;
+      if (typeof window.print === "function") window.print();
+    };
 
     const btnCopyRelay = document.getElementById("btn-copy-relay");
     if (btnCopyRelay) btnCopyRelay.onclick = async () => {
@@ -783,9 +971,10 @@
           if (act === "pick-correct") {
             StudyStore.selectedCardId = id;
             StudyRouter.go("correct");
-          } else if (act === "pick-quiz" || act === "start-quiz") {
+          } else if (act === "pick-quiz" || act === "start-quiz" || act === "practice-weak") {
             const r = await StudyApi.post("/api/study/quiz/start", { memory_id: id });
             if (StudyStore.course !== courseAtStart) return;
+            StudyStore.resetReviewSession();
             StudyStore.activeQuiz = r.result;
             StudyStore.lastQuizResult = null;
             StudyStore.activeHints = [];

@@ -512,6 +512,21 @@ class StudyWebApp:
             snap["preferences"] = self.study.get_preferences(self.owner)
             return snap
 
+    def get_analytics(
+        self,
+        *,
+        course: str | None = None,
+        lecture: str | None = None,
+        now: float | None = None,
+        days: int = 84,
+    ) -> dict[str, Any]:
+        """Strictly read-only study analytics payload."""
+        with self._lock:
+            eff_now = self.current_now if now is None else float(now)
+            acc = self.build_access(course=course, lecture=lecture)
+            analytics = self.study.get_study_analytics(acc, now=eff_now, days=days)
+            return {"ok": True, "read_only": True, "result": analytics}
+
     def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         # Run synthetic smoke evaluation outside the global lock; it uses an
         # isolated TemporaryDirectory and never touches self.svc/self.study/self.relay.
@@ -931,6 +946,14 @@ class StudyWebApp:
                 )
                 return {"ok": True, "result": res}
 
+            if path == "/api/study/export/anki-tsv":
+                res = self.relay.export_anki_tsv(
+                    acc,
+                    permanent_only=_req_bool(payload.get("permanent_only", True), "permanent_only"),
+                    now=eff_now,
+                )
+                return {"ok": True, "read_only": True, "result": res}
+
             if path == "/api/study/ingest/draft":
                 res = self.ingest.extract_note_draft(
                     acc,
@@ -1239,6 +1262,37 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                     if now_val is not None and not math.isfinite(now_val):
                         raise ValueError("query parameter 'now' must be a finite number")
                     self._send_json(HTTPStatus.OK, app.get_state(course=course, lecture=lecture, now=now_val))
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            if parsed.path == "/api/study/analytics":
+                if not self._authorize_ui(bootstrap=False):
+                    return
+                qs = parse_qs(parsed.query)
+                course = qs.get("course", [None])[0]
+                lecture = qs.get("lecture", [None])[0]
+                now_q = qs.get("now", [None])[0]
+                days_q = qs.get("days", [None])[0]
+                try:
+                    now_val = float(now_q) if now_q not in (None, "") else None
+                    if now_val is not None and not math.isfinite(now_val):
+                        raise ValueError("query parameter 'now' must be a finite number")
+                    if days_q in (None, ""):
+                        days_val = 84
+                    else:
+                        raw_days = days_q.strip()
+                        if not _DIGITS_RE.fullmatch(raw_days):
+                            raise ValueError("query parameter 'days' must be an integer within [7, 365]")
+                        days_val = int(raw_days)
+                        if days_val < 7 or days_val > 365:
+                            raise ValueError(f"query parameter 'days' must be within [7, 365]; got {days_val}")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        app.get_analytics(course=course, lecture=lecture, now=now_val, days=days_val),
+                    )
                 except Exception as exc:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,

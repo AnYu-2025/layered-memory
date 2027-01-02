@@ -521,3 +521,196 @@ def forecast_decay_impl(
     with closing(_audit_connect(svc.path)) as db:
         db.execute("BEGIN")
         return forecast_decay_on(db, access, eff_now)
+
+
+def _table_exists(db: sqlite3.Connection, schema_prefix: str, table_name: str) -> bool:
+    row = db.execute(
+        f"SELECT 1 FROM {schema_prefix}sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def get_study_analytics(
+    conn: sqlite3.Connection,
+    owner: str,
+    course_id: str,
+    eff_now: float,
+    *,
+    days: int = 84,
+) -> dict[str, Any]:
+    """Strictly read-only study activity, streak, weak-concept, and lecture analytics.
+
+    Works on either a ``paired_reader`` connection (with ``study`` attached) or
+    a standalone sidecar connection. Never reads ``response_text`` or
+    ``reflection``, and never mutates the database.
+    """
+    if isinstance(days, bool) or type(days) is not int or days < 7 or days > 365:
+        raise ValueError(f"days must be an integer within [7, 365]; got {days!r}")
+    if isinstance(eff_now, bool) or not isinstance(eff_now, (int, float)) or not math.isfinite(float(eff_now)):
+        raise ValueError("eff_now must be a finite number")
+    now_ts = float(eff_now)
+    today_day = int(math.floor(now_ts / DAY))
+    start_day = today_day - (days - 1)
+
+    attached = any(row[1] == "study" for row in conn.execute("PRAGMA database_list").fetchall())
+    p = "study." if attached else ""
+    has_cards = _table_exists(conn, p, "study_cards")
+    has_sched = _table_exists(conn, p, "review_schedule")
+    has_attempts = _table_exists(conn, p, "review_attempts")
+
+    day_buckets: dict[int, list[int]] = {
+        offset: [0, 0] for offset in range(-(days - 1), 1)
+    }
+    weak_counts: dict[str, int] = {}
+    weak_samples: dict[str, tuple[str, str]] = {}
+    lecture_stats: dict[str, list[int]] = {}
+    total_attempts = 0
+    passed_attempts = 0
+
+    if has_cards:
+        card_rows = conn.execute(
+            f"""SELECT memory_id, lecture_id, canonical_key
+                FROM {p}study_cards
+                WHERE owner = ? AND course_id = ? AND forgotten = 0 AND text_erased = 0""",
+            (owner, course_id),
+        ).fetchall()
+        card_ids = [str(r["memory_id"]) for r in card_rows]
+
+        mem_map: dict[str, tuple[bool, bool, bool]] = {}
+        if attached and card_ids and _table_exists(conn, "main.", "memories"):
+            for start in range(0, len(card_ids), 500):
+                chunk = card_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for mrow in conn.execute(
+                    f"""SELECT id, permanent, forgotten, summary FROM main.memories
+                        WHERE owner = ? AND id IN ({placeholders})""",
+                    (owner, *chunk),
+                ).fetchall():
+                    mem_map[str(mrow["id"])] = (
+                        bool(mrow["permanent"]),
+                        bool(mrow["forgotten"]),
+                        bool(mrow["summary"]),
+                    )
+
+        sched_map: dict[str, float] = {}
+        if has_sched and card_ids:
+            for start in range(0, len(card_ids), 500):
+                chunk = card_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for srow in conn.execute(
+                    f"""SELECT memory_id, next_review_at FROM {p}review_schedule
+                        WHERE owner = ? AND course_id = ? AND memory_id IN ({placeholders})""",
+                    (owner, course_id, *chunk),
+                ).fetchall():
+                    sched_map[str(srow["memory_id"])] = float(srow["next_review_at"])
+
+        live_card_ck: dict[str, str] = {}
+        for crow in card_rows:
+            mid = str(crow["memory_id"])
+            if attached and mem_map:
+                m_info = mem_map.get(mid)
+                if m_info is None or m_info[1]:
+                    continue
+                is_perm, _is_fgt, has_summary = m_info
+            elif attached:
+                continue
+            else:
+                is_perm = False
+                has_summary = True
+            live_card_ck[mid] = str(crow["canonical_key"] or "")
+            lec = str(crow["lecture_id"] or "").strip() or "-"
+            bucket = lecture_stats.setdefault(lec, [0, 0, 0])
+            bucket[0] += 1
+            if is_perm:
+                bucket[1] += 1
+            next_due = sched_map.get(mid)
+            if has_summary and next_due is not None and next_due <= now_ts:
+                bucket[2] += 1
+
+        if has_attempts and live_card_ck:
+            attempt_rows = conn.execute(
+                f"""SELECT a.memory_id, a.passed, a.missing_concepts_json, a.created_at
+                    FROM {p}review_attempts a
+                    JOIN {p}study_cards c
+                      ON c.owner = a.owner AND c.memory_id = a.memory_id
+                    WHERE a.owner = ? AND c.course_id = ?
+                      AND c.forgotten = 0 AND c.text_erased = 0
+                    ORDER BY a.id DESC""",
+                (owner, course_id),
+            ).fetchall()
+            for arow in attempt_rows:
+                mid = str(arow["memory_id"])
+                if mid not in live_card_ck:
+                    continue
+                att_day = int(math.floor(float(arow["created_at"]) / DAY))
+                if att_day < start_day or att_day > today_day:
+                    continue
+                offset = att_day - today_day
+                passed = bool(arow["passed"])
+                day_buckets[offset][0] += 1
+                total_attempts += 1
+                if passed:
+                    day_buckets[offset][1] += 1
+                    passed_attempts += 1
+                try:
+                    missing_raw = json.loads(arow["missing_concepts_json"])
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    missing_raw = []
+                if isinstance(missing_raw, list):
+                    for item in missing_raw:
+                        concept = str(item).strip()
+                        if not concept:
+                            continue
+                        weak_counts[concept] = weak_counts.get(concept, 0) + 1
+                        if concept not in weak_samples:
+                            weak_samples[concept] = (mid, live_card_ck[mid])
+
+    daily_counts = [
+        {
+            "day_offset": offset,
+            "day_label": f"D+{today_day + offset}",
+            "attempts": day_buckets[offset][0],
+            "passed": day_buckets[offset][1],
+        }
+        for offset in range(-(days - 1), 1)
+    ]
+
+    streak_days = 0
+    for offset in range(0, -days, -1):
+        if day_buckets[offset][0] > 0:
+            streak_days += 1
+        else:
+            break
+
+    weak_concepts = [
+        {
+            "concept": concept,
+            "miss_count": count,
+            "sample_memory_id": weak_samples[concept][0],
+            "sample_canonical_key": weak_samples[concept][1],
+        }
+        for concept, count in sorted(weak_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    ]
+
+    lecture_breakdown = [
+        {
+            "lecture_id": lec,
+            "total": vals[0],
+            "permanent": vals[1],
+            "due": vals[2],
+        }
+        for lec, vals in sorted(lecture_stats.items(), key=lambda kv: kv[0])
+    ]
+
+    return {
+        "course_id": course_id,
+        "days": days,
+        "streak_days": streak_days,
+        "total_attempts": total_attempts,
+        "passed_attempts": passed_attempts,
+        "pass_rate": round(passed_attempts / total_attempts, 4) if total_attempts > 0 else None,
+        "daily_counts": daily_counts,
+        "weak_concepts": weak_concepts,
+        "lecture_breakdown": lecture_breakdown,
+    }

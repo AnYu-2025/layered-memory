@@ -143,4 +143,21 @@
     <string name="ocr_image_missing">未找到拍摄图片</string>
     <string name="ocr_no_image_selected">未选择图片</string>
     <string name="study_file_picker_unavailable">当前设备无法打开文件选择器</string>
+    <string name="verify_backup">校验备份文件（.lmb）</string>
+    <string name="backup_verify_password_title">校验加密备份</string>
+    <string name="backup_verify_password_msg">请输入该备份的口令。口令不会被保存或记录，且不会修改本地数据。</string>
+    <string name="backup_verify_action">开始校验</string>
+    <string name="backup_verify_reading">正在将所选备份读入私有临时区…</string>
+    <string name="backup_verify_checking">正在解密并校验完整性…请保持页面开启。</string>
+    <string name="backup_verify_cancelled">已取消备份校验。</string>
+    <string name="backup_verify_picker_failed">无法打开所选备份文件。</string>
+    <string name="backup_verify_too_large">备份文件超出端侧校验大小上限。</string>
+    <string name="backup_verify_unknown_format">无法识别的备份格式（需为加密 .lmb 或标准备份 ZIP）。</string>
+    <string name="backup_verify_auth_failed">认证失败：口令错误或加密备份已损坏。</string>
+    <string name="backup_verify_invalid_archive">备份校验失败：%1$s</string>
+    <string name="backup_verify_ok_paired">校验通过（%1$s）：主库/旁路库一致 · Schema v%2$d · 记忆 %3$d · 卡片 %4$d</string>
+    <string name="backup_verify_ok_primary">校验通过（%1$s）：仅主库 · Schema v%2$d · 记忆 %3$d</string>
+    <string name="backup_verify_mode_encrypted">加密</string>
+    <string name="backup_verify_mode_plaintext">未加密</string>
+    <string name="backup_verify_cleanup_failed">可能残留私有校验临时文件，请重启应用以清理临时区。</string>
 </resources>

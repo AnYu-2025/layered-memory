@@ -78,6 +78,22 @@ def _escape_md_cell(value: str) -> str:
     return value.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", r"\|")
 
 
+def _escape_tsv_cell(value: str) -> str:
+    """Escape TSV delimiters/newlines and neutralize spreadsheet formula injection."""
+    if value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        value = "'" + value
+    return (
+        value.replace("\t", "\\t")
+        .replace("\r\n", "\\n")
+        .replace("\r", "\\n")
+        .replace("\n", "\\n")
+    )
+
+
+def _sanitize_anki_tag(value: str) -> str:
+    return re.sub(r"[\s\t\r\n]+", "_", value.strip()) or "default"
+
+
 def compute_packet_sha256(packet: dict[str, Any]) -> str:
     """Compute canonical SHA-256 digest over a delta packet's integrity-covered fields."""
     covered = {
@@ -651,4 +667,67 @@ class StudyRelayService:
             "note_count": note_count,
             "term_count": len(terms),
             "markdown": "\n".join(lines),
+        }
+
+    def export_anki_tsv(
+        self,
+        access: Access,
+        *,
+        permanent_only: bool = True,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Export course notes as strictly read-only 3-column Anki TSV (never leaks reflections)."""
+        if not isinstance(permanent_only, bool):
+            raise ValueError("permanent_only must be a boolean")
+        eff_now = _finite_ts(now, "now") if now is not None else float(time.time())
+        cid = _course_key(access.project)
+        course_ids = _list_course_memory_ids(self.svc.path, access.owner, access.project)
+        meta_map = self._card_meta_map(access.owner, cid)
+        candidate_ids = [
+            mid for mid in course_ids
+            if not ((meta := meta_map.get(mid)) is not None and (meta["forgotten"] or meta["text_erased"]))
+        ]
+        field_keys_map = _public_field_keys_batch(self.svc.path, candidate_ids, now=eff_now)
+        rows: list[str] = []
+        safe_course_tag = _sanitize_anki_tag(cid)
+        for mid in candidate_ids:
+            meta = meta_map.get(mid)
+            hit = self.svc.get_memory(access, mid, now=eff_now)
+            if hit is None or not hit.summary:
+                continue
+            if permanent_only and not hit.permanent:
+                continue
+            raw_q = str(meta["raw_question"] or "").strip() if meta is not None else ""
+            ck = str(meta["canonical_key"] or "").strip() if meta is not None else ""
+            front_raw = raw_q or ck or mid[:8]
+            back_parts = [str(hit.summary)]
+            perm_vals, _soft_vals = self._read_unrestricted_fields(
+                access,
+                mid,
+                hit.version,
+                now=eff_now,
+                preloaded_keys=(field_keys_map[mid][0], []),
+            )
+            for fk, fv in perm_vals.items():
+                back_parts.append(f"{fk}: {fv}")
+            back_raw = "\n".join(back_parts)
+            lecture = str(meta["lecture_id"] or "").strip() if meta is not None else ""
+            tags = [f"course::{safe_course_tag}", f"lecture::{_sanitize_anki_tag(lecture or 'default')}"]
+            if hit.permanent:
+                tags.append("permanent")
+            if meta is not None and meta["is_demo"]:
+                tags.append("demo")
+            rows.append(
+                "\t".join((
+                    _escape_tsv_cell(front_raw),
+                    _escape_tsv_cell(back_raw),
+                    _escape_tsv_cell(" ".join(tags)),
+                ))
+            )
+        return {
+            "format": "studyledger.anki_tsv.v1",
+            "course_id": cid,
+            "permanent_only": permanent_only,
+            "card_count": len(rows),
+            "tsv": ("\n".join(rows) + "\n") if rows else "",
         }

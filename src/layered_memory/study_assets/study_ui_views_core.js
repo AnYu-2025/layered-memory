@@ -93,6 +93,7 @@
           } else if (act === "pick-quiz") {
             const r = await StudyApi.post("/api/study/quiz/start", { memory_id: id });
             if (StudyStore.course !== courseAtStart) return;
+            StudyStore.resetReviewSession();
             StudyStore.activeQuiz = r.result;
             StudyStore.lastQuizResult = null;
             StudyStore.activeHints = [];
@@ -464,14 +465,58 @@
     const q = StudyStore.activeQuiz;
     const qr = StudyStore.lastQuizResult;
     const t = StudyStore.ticketState;
-    const hasActiveStage = Boolean(q || qr || t);
+    const rs = StudyStore.reviewSession;
+    const inSession = Boolean(rs && rs.active);
+    const inSessionSummary = inSession && rs.cursor >= rs.queue.length;
+    const hasActiveStage = Boolean(q || qr || t || inSession);
+    const reviewableIds = s.due_reviews
+      .map((d) => d.memory_id)
+      .filter((id) => alive.some((c) => c.memory_id === id));
+    const fallbackIds = alive.filter((c) => !c.permanent).map((c) => c.memory_id);
+    const sessionSeedCount = reviewableIds.length || fallbackIds.length;
+    const sessionBarHtml = (inSession && !inSessionSummary) ? `
+      <div class="session-bar" id="review-session-bar">
+        <span class="session-bar-meta">第 ${rs.cursor + 1}/${rs.queue.length} 张 · 通过 ${rs.passed} · 错题 ${rs.missed.length}${rs.round > 1 ? ` · 第 ${rs.round} 轮重练` : ""}</span>
+        <div class="session-bar-actions">
+          <button type="button" class="btn secondary sm" id="btn-session-skip">跳过</button>
+          <button type="button" class="btn ghost sm" id="btn-session-stop">结束</button>
+        </div>
+      </div>` : "";
 
-    let quizPanel = '<div class="raw-box muted" style="text-align:center;padding:28px 14px;">从复习队列选择一张知识卡，开启护栏式主动回忆练习（作答前不剧透标准摘要）。</div>';
-    if (q) {
+    let quizPanel = '<div class="raw-box muted" style="text-align:center;padding:28px 14px;">从复习队列选择一张知识卡，或点击上方「开始连续刷卡」，开启护栏式主动回忆练习（作答前不剧透标准摘要）。</div>';
+    if (inSessionSummary) {
+      const confirmRows = (rs.newlyConfirmable || []).map((item) => {
+        const live = s.cards.find((c) => c.memory_id === item.memory_id);
+        if (!live || live.forgotten) return "";
+        const isPerm = Boolean(live.permanent);
+        return `
+          <div class="note-item ${isPerm ? "is-permanent" : "errata-win"}" style="margin:6px 0;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="note-title" style="font-size:13px;">${esc(live.canonical_key)} <span class="muted">v${esc(live.version)}</span></span>
+            <button type="button" class="btn ${isPerm ? "secondary" : "teal"} sm" data-action="confirm-after-recall" data-id="${esc(live.memory_id)}" data-ver="${esc(live.version)}" ${isPerm ? "disabled" : ""}>${isPerm ? "已钉永久 ✓" : "钉为永久"}</button>
+          </div>`;
+      }).join("");
+      quizPanel = `
+        <div class="session-summary" id="review-session-summary">
+          <div class="card-head" style="margin-bottom:6px;">
+            <h3 style="margin:0;">本轮刷卡完成（第 ${rs.round} 轮）</h3>
+            <span class="pill ok">完成 ${rs.completed} / ${rs.queue.length}</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+            <span class="pill ok">通过 ${rs.passed} 张</span>
+            <span class="pill ${rs.missed.length ? "demo" : "ok"}">错题 ${rs.missed.length} 张</span>
+            <span class="pill info">可钉永久 ${rs.newlyConfirmable.length} 张</span>
+          </div>
+          ${confirmRows ? `<div style="margin-bottom:10px;"><div class="note-sub" style="font-weight:700;margin-bottom:4px;">本轮达标可确认永久卡片：</div>${confirmRows}</div>` : ""}
+          <div class="btn-row" style="margin-top:8px;">
+            ${rs.missed.length ? `<button type="button" class="btn teal" id="btn-session-retry-missed">重练错题（${rs.missed.length} 张）</button>` : ""}
+            <button type="button" class="btn secondary" id="btn-session-stop">返回队列</button>
+          </div>
+        </div>`;
+    } else if (q) {
       const hintsHtml = (StudyStore.activeHints || []).map((h) =>
         `<div class="note-item is-permanent" style="margin:6px 0;padding:9px 11px;"><span class="pill ok">L${esc(h.hint_level)}</span> ${esc(h.hint_text)}</div>`
       ).join("");
-      quizPanel = `
+      quizPanel = sessionBarHtml + `
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
           <span class="pill ok">教学护栏已开启（answer_hidden=true）</span>
           <span class="pill info">及格线 ${thrPct}%</span>
@@ -495,7 +540,8 @@
           </div>
         </form>`;
     }
-    if (qr) {
+    if (qr && !inSessionSummary) {
+      if (!q && inSession) quizPanel = sessionBarHtml;
       const pct = Math.max(0, Math.min(100, Math.round(qr.score * 100)));
       const hitTags = qr.matched_concepts.length
         ? qr.matched_concepts.map((x) => `<span class="concept-tag hit">✓ ${esc(x)}</span>`).join("")
@@ -506,6 +552,7 @@
       const aliasTags = (Array.isArray(qr.glossary_matches) && qr.glossary_matches.length)
         ? qr.glossary_matches.map((g) => `<span class="concept-tag alias">${esc(g.concept)} ← ${esc(g.matched_alias)}</span>`).join("")
         : "";
+      const isLastInSession = inSession && (rs.cursor + 1 >= rs.queue.length);
       quizPanel += `
         <div class="note-item ${qr.passed ? "errata-win" : "is-demo"}" style="margin-top:12px;">
           <div class="note-head">
@@ -522,6 +569,7 @@
             <button type="button" class="btn ${qr.passed ? "teal" : "secondary"}" data-action="confirm-after-recall" data-id="${esc(qr.memory_id)}" data-ver="${esc(qr.version)}" ${qr.passed && !qr.confirmed ? "" : "disabled"}>
               ${qr.confirmed ? "已确认钉为永久 ✓" : (qr.passed ? "检验通过：钉为永久记忆" : "未通过检验，已拦截钉永久")}
             </button>
+            ${inSession ? `<button type="button" class="btn" id="btn-session-next">${isLastInSession ? "查看本轮总结 ›" : "下一张 ›"}</button>` : ""}
             <span class="muted">下次复习间隔：+${esc(qr.schedule.next_interval_days)} 天</span>
           </div>
         </div>`;
@@ -544,13 +592,15 @@
             <div class="note-sub" style="font-weight:700;">课程掌握进度（1d / 3d / 7d 独立间隔调度）</div>
             <div style="margin-top:2px;font-size:13.5px;">已钉永久 <strong>${permCnt}</strong> / ${alive.length} 张 · 当前到期 <strong>${s.due_reviews.length}</strong> 张</div>
           </div>
-          <div style="display:flex;align-items:baseline;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="pill info">及格线 ${thrPct}%</span>
             <span class="hero-pct">${masteryPct}%</span>
+            <button type="button" class="btn teal sm" id="btn-start-review-session" ${sessionSeedCount ? "" : "disabled"}>开始连续刷卡${sessionSeedCount ? `（${sessionSeedCount} 张）` : ""}</button>
           </div>
         </div>
         <div class="meter" style="margin:0;"><div style="width:${masteryPct}%"></div></div>
       </div>
+      <div id="analytics-review-slot">${typeof renderReviewAnalyticsStrip === "function" ? renderReviewAnalyticsStrip() : ""}</div>
 
       <div class="review-grid${hasActiveStage ? " has-active-quiz" : ""}">
         <div class="card">

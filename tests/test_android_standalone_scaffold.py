@@ -275,6 +275,49 @@ class AndroidStandaloneScaffoldTests(unittest.TestCase):
         self.assertIn("bcprov-jdk15to18", _read(GRADLE_APP))
         self.assertIn(":app:checkBackupInterop", _read(WORKFLOW))
 
+        with self.subTest("f5_on_device_lmb_verify_invariants"):
+            verify_java = _read(package / "BackupVerifyJob.java")
+            crypto_java = _read(package / "BackupEncryption.java")
+            layout_xml = _read(APP / "src/main/res/layout/activity_main.xml")
+            en_xml = _read(APP / "src/main/res/values/strings.xml")
+            zh_xml = _read(APP / "src/main/res/values-zh-rCN/strings.xml")
+            self.assertIn("SPDX-License-Identifier: MIT", verify_java)
+            self.assertNotIn("Log.", verify_java)
+            self.assertNotIn("Log.", crypto_java)
+            self.assertIn("REQUEST = 1702", verify_java)
+            self.assertIn("FLAG_SECURE", verify_java)
+            self.assertIn("setSaveEnabled(false)", verify_java)
+            self.assertIn("Intent.ACTION_OPEN_DOCUMENT", verify_java)
+            self.assertIn("getNoBackupFilesDir()", verify_java)
+            self.assertIn("BackupEncryption.decrypt", verify_java)
+            self.assertIn("memory_pair_state", verify_java)
+            self.assertIn("Arrays.fill(password, '\\0')", verify_java)
+            self.assertIn("backupVerify.onActivityResult", activity)
+            self.assertIn("backupVerify.destroy()", activity)
+            self.assertIn("btn_verify_backup", layout_xml)
+            self.assertIn("backup_verify_status", layout_xml)
+            for key in (
+                "verify_backup",
+                "backup_verify_password_title",
+                "backup_verify_password_msg",
+                "backup_verify_action",
+                "backup_verify_reading",
+                "backup_verify_checking",
+                "backup_verify_cancelled",
+                "backup_verify_picker_failed",
+                "backup_verify_too_large",
+                "backup_verify_unknown_format",
+                "backup_verify_auth_failed",
+                "backup_verify_invalid_archive",
+                "backup_verify_ok_paired",
+                "backup_verify_ok_primary",
+                "backup_verify_mode_encrypted",
+                "backup_verify_mode_plaintext",
+                "backup_verify_cleanup_failed",
+            ):
+                self.assertIn(f'name="{key}"', en_xml)
+                self.assertIn(f'name="{key}"', zh_xml)
+
     def test_readme_gitignore_and_companion_remain_intact(self) -> None:
         gitignore = _read(ROOT / ".gitignore")
         for token in (

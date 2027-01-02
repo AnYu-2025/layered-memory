@@ -228,6 +228,58 @@ class StudyLedgerModulesTest(unittest.TestCase):
             no_pin_acc, cap["memory_id"], cap["version"], now=self.t0
         )
         self.assertFalse(denied["issued"])
+
+        with self.subTest("F2 offline study analytics streak, weak concepts, and privacy"):
+            c2 = self.study.capture_note(
+                self.acc,
+                question="缺页中断流程",
+                raw_transcript="raw",
+                source_key="ana-pf",
+                summary="从磁盘调入页面并更新页表恢复执行",
+                canonical_key="page-fault",
+                key_concepts=["磁盘调入", "更新页表", "恢复执行"],
+                now=self.t0,
+            )
+            secret_resp = "绝对不能泄漏的学生自由作答文本"
+            self.study.submit_recall_attempt(
+                self.acc, c2["memory_id"], secret_resp, now=self.t0 + DAY
+            )
+            self.study.submit_recall_attempt(
+                self.acc, c2["memory_id"], "磁盘调入 更新页表 恢复执行", now=self.t0 + 2 * DAY
+            )
+            analytics = self.study.get_study_analytics(self.acc, now=self.t0 + 2 * DAY, days=7)
+            self.assertEqual(analytics["course_id"], "CS-OS")
+            self.assertEqual(analytics["days"], 7)
+            self.assertEqual(len(analytics["daily_counts"]), 7)
+            self.assertEqual(analytics["daily_counts"][-1]["day_offset"], 0)
+            self.assertEqual(analytics["streak_days"], 2)
+            self.assertEqual(analytics["total_attempts"], 2)
+            self.assertEqual(analytics["passed_attempts"], 1)
+            self.assertEqual(analytics["pass_rate"], 0.5)
+            self.assertTrue(len(analytics["weak_concepts"]) >= 1)
+            self.assertEqual(analytics["weak_concepts"][0]["sample_memory_id"], c2["memory_id"])
+            self.assertEqual(analytics["weak_concepts"][0]["sample_canonical_key"], "page-fault")
+            self.assertEqual(analytics["lecture_breakdown"], [
+                {"lecture_id": "Lec08", "total": 2, "permanent": 0, "due": 1}
+            ])
+            import json
+
+            blob = json.dumps(analytics, ensure_ascii=False)
+            self.assertNotIn(secret_resp, blob)
+            self.assertNotIn("考试容易漏掉多级页表访存次数", blob)
+            # Standalone sidecar connection works too
+            sidecar_conn = sqlite3.connect(str(self.study.sidecar_path))
+            sidecar_conn.row_factory = sqlite3.Row
+            try:
+                from layered_memory.study_recall import get_study_analytics
+                direct = get_study_analytics(sidecar_conn, "stu", "CS-OS", self.t0 + 2 * DAY, days=7)
+                self.assertEqual(direct["streak_days"], 2)
+                self.assertEqual(direct["total_attempts"], 2)
+            finally:
+                sidecar_conn.close()
+            for bad_days in (6, 366, True, 14.0):
+                with self.assertRaises(ValueError):
+                    self.study.get_study_analytics(self.acc, now=self.t0, days=bad_days)  # type: ignore[arg-type]
         self.assertIn("permission_denied", denied["reason"])
 
     def test_forget_erase_text_scrubs_both_primary_and_sidecar_and_blocks_replay(self) -> None:

@@ -127,6 +127,134 @@
       </div>`;
   }
 
+  function heatmapLevel(attempts) {
+    const n = Number(attempts || 0);
+    if (n <= 0) return 0;
+    if (n === 1) return 1;
+    if (n <= 3) return 2;
+    if (n <= 5) return 3;
+    return 4;
+  }
+
+  function currentAnalytics() {
+    if (!StudyStore.analytics || StudyStore.analyticsCourse !== StudyStore.course) return null;
+    return StudyStore.analytics;
+  }
+
+  function renderAnalyticsCard() {
+    const a = currentAnalytics();
+    if (!a) {
+      if (StudyStore.analyticsError) return "";
+      return `
+        <div class="card" id="card-analytics-heatmap">
+          <div class="card-head">
+            <h2>12 周学习热力图与薄弱要点</h2>
+            <span class="pill">只读统计</span>
+          </div>
+          <p class="muted" style="margin:0;">正在读取当前课程离线复习统计…</p>
+        </div>`;
+    }
+    const passRateText = (a.pass_rate === null || a.pass_rate === undefined)
+      ? "暂无"
+      : `${Math.round(Number(a.pass_rate) * 100)}%`;
+    const daily = Array.isArray(a.daily_counts) ? a.daily_counts : [];
+    const cellsHtml = daily.map((d) => {
+      const lvl = heatmapLevel(d.attempts);
+      const label = `${d.day_label}：${d.attempts} 次练习（通过 ${d.passed} 次）`;
+      return `<span class="heatmap-cell hm-lvl-${lvl}" title="${esc(label)}" aria-label="${esc(label)}"></span>`;
+    }).join("");
+    const weak = Array.isArray(a.weak_concepts) ? a.weak_concepts : [];
+    const weakHtml = weak.length
+      ? `<div class="chip-row" style="margin:6px 0 0;">${weak.map((w) =>
+          `<button type="button" class="chip chip-weak" data-action="practice-weak" data-id="${esc(w.sample_memory_id)}" title="前往复习 ${esc(w.sample_canonical_key || "")}">${esc(w.concept)} ×${esc(w.miss_count)}</button>`
+        ).join("")}</div>`
+      : '<p class="muted" style="margin:4px 0 0;">暂无高频遗漏要点，继续保持！</p>';
+    const lectures = Array.isArray(a.lecture_breakdown) ? a.lecture_breakdown : [];
+    const lectureHtml = lectures.length
+      ? `<div class="section-sub">课次掌握分布</div>
+         <div class="table-wrap"><table><thead><tr><th>课次</th><th>卡片数</th><th>已永久</th><th>待复习</th></tr></thead><tbody>
+         ${lectures.map((lc) => `<tr><td class="mono">${esc(lc.lecture_id)}</td><td>${esc(lc.total)}</td><td>${esc(lc.permanent)}</td><td>${esc(lc.due)}</td></tr>`).join("")}
+         </tbody></table></div>`
+      : "";
+    return `
+      <div class="card" id="card-analytics-heatmap">
+        <div class="card-head">
+          <h2>12 周学习热力图与薄弱要点</h2>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="pill ok">连续 ${esc(a.streak_days)} 天</span>
+            <span class="pill info">通过率 ${esc(passRateText)}</span>
+            <span class="pill">共 ${esc(a.total_attempts)} 次</span>
+          </div>
+        </div>
+        <div class="heatmap-scroll" role="img" aria-label="近 ${esc(a.days)} 天学习活跃度热力图">
+          <div class="heatmap-grid">${cellsHtml}</div>
+        </div>
+        <div class="heatmap-legend">
+          <span>少</span>
+          <span class="heatmap-cell"></span>
+          <span class="heatmap-cell hm-lvl-1"></span>
+          <span class="heatmap-cell hm-lvl-2"></span>
+          <span class="heatmap-cell hm-lvl-3"></span>
+          <span class="heatmap-cell hm-lvl-4"></span>
+          <span>多</span>
+        </div>
+        <div class="section-sub">Top-5 高频遗漏要点（点击直接重练）</div>
+        ${weakHtml}
+        ${lectureHtml}
+      </div>`;
+  }
+
+  function renderReviewAnalyticsStrip() {
+    const a = currentAnalytics();
+    if (!a) return "";
+    const weak = Array.isArray(a.weak_concepts) ? a.weak_concepts : [];
+    if (!a.total_attempts && !weak.length) return "";
+    const passRateText = (a.pass_rate === null || a.pass_rate === undefined)
+      ? "暂无"
+      : `${Math.round(Number(a.pass_rate) * 100)}%`;
+    return `
+      <div class="review-analytics-strip" id="review-analytics-strip">
+        <span class="pill ok">连续 ${esc(a.streak_days)} 天</span>
+        <span class="pill info">通过率 ${esc(passRateText)}</span>
+        ${weak.length ? `<span class="muted" style="font-weight:600;">薄弱要点：</span>${weak.slice(0, 5).map((w) =>
+          `<button type="button" class="chip chip-weak" data-action="practice-weak" data-id="${esc(w.sample_memory_id)}" title="前往复习 ${esc(w.sample_canonical_key || "")}">${esc(w.concept)} ×${esc(w.miss_count)}</button>`
+        ).join("")}` : ""}
+      </div>`;
+  }
+
+  function bindPracticeWeakButtons(scopeEl) {
+    (scopeEl || document).querySelectorAll("[data-action='practice-weak']").forEach((btn) => {
+      btn.onclick = () => runWithButtonLock(btn, async () => {
+        const id = btn.getAttribute("data-id");
+        if (!id) return;
+        const courseAtStart = StudyStore.course;
+        try {
+          const r = await StudyApi.post("/api/study/quiz/start", { memory_id: id });
+          if (StudyStore.course !== courseAtStart) return;
+          StudyStore.resetReviewSession();
+          StudyStore.activeQuiz = r.result;
+          StudyStore.lastQuizResult = null;
+          StudyStore.activeHints = [];
+          StudyRouter.go("review");
+          scrollQuizIntoViewMobile();
+        } catch (e) { showToast(e.message, "error"); }
+      });
+    });
+  }
+
+  function refreshAnalyticsSlots() {
+    const ledgerSlot = document.getElementById("analytics-ledger-slot");
+    if (ledgerSlot) {
+      ledgerSlot.innerHTML = renderAnalyticsCard();
+      bindPracticeWeakButtons(ledgerSlot);
+    }
+    const reviewSlot = document.getElementById("analytics-review-slot");
+    if (reviewSlot) {
+      reviewSlot.innerHTML = renderReviewAnalyticsStrip();
+      bindPracticeWeakButtons(reviewSlot);
+    }
+  }
+
   function renderLedger(s) {
     const forecastRows = s.decay_forecasts.map((f) => {
       const pct = Math.min(100, Math.round((f.age_days / 90) * 100));
@@ -162,6 +290,7 @@
       : '<option value="" disabled selected>暂无可用知识卡</option>';
 
     return `
+      <div id="analytics-ledger-slot">${renderAnalyticsCard()}</div>
       <div class="card">
         <div class="card-head">
           <h2>模拟业务时钟与分阶段衰减控制</h2>
@@ -212,6 +341,8 @@
           <div class="btn-group-label">Markdown 讲义与文件操作</div>
           <div class="btn-row" style="margin-top:0;">
             <button type="button" class="btn secondary sm" id="btn-export-md">导出 Markdown 课程笔记</button>
+            <button type="button" class="btn teal sm" id="btn-export-anki-tsv">导出 Anki 卡片 (.tsv)</button>
+            <button type="button" class="btn secondary sm" id="btn-print-cheatsheet">打印 A4 考前速查</button>
             <label class="inline-chk"><input type="checkbox" id="chk-md-perm-only" ${StudyStore.prefs.markdown_permanent_only ? "checked" : ""}> 仅已永久</label>
             <button type="button" class="btn secondary sm" id="btn-copy-relay">复制内容</button>
             <button type="button" class="btn secondary sm" id="btn-download-relay">下载文件</button>

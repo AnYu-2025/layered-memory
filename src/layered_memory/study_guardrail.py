@@ -47,6 +47,7 @@ from layered_memory.study_recall import (
     forecast_decay_impl,
     forecast_decay_on,
     get_recall_quiz_impl,
+    get_study_analytics as get_study_analytics_impl,
     reveal_reflection_ticket_impl,
     submit_recall_attempt_impl,
 )
@@ -825,6 +826,19 @@ class StudyLedgerService:
             "erase_text": erase_text,
             "sidecar_erased": bool(erase_text),
         }
+
+    def get_study_analytics(
+        self,
+        access: Access,
+        *,
+        now: float | None = None,
+        days: int = 84,
+    ) -> dict[str, Any]:
+        """Strictly read-only study activity, streak, weak-concept, and lecture analytics."""
+        eff_now = stamp(now)
+        cid = _course_key(access.project)
+        with paired_reader(self.svc, self.sidecar_path) as conn:
+            return get_study_analytics_impl(conn, access.owner, cid, eff_now, days=days)
 
     def get_workspace_snapshot(
         self,

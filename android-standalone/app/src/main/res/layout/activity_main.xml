@@ -695,6 +695,28 @@
                     android:paddingTop="8dp"
                     android:textColor="@color/muted"
                     android:textSize="12.5sp" />
+
+                <Button
+                    android:id="@+id/btn_verify_backup"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:stateListAnimator="@null"
+                    android:text="@string/verify_backup"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/backup_verify_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:paddingTop="8dp"
+                    android:textColor="@color/muted"
+                    android:textSize="12.5sp" />
             </LinearLayout>
 
             <!-- Collapsed developer diagnostics section -->

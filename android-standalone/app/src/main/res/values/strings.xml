@@ -143,4 +143,21 @@
     <string name="ocr_image_missing">Camera image missing</string>
     <string name="ocr_no_image_selected">No image selected</string>
     <string name="study_file_picker_unavailable">File picker unavailable on this device</string>
+    <string name="verify_backup">Verify backup file (.lmb)</string>
+    <string name="backup_verify_password_title">Verify encrypted backup</string>
+    <string name="backup_verify_password_msg">Enter the backup password. It is never stored or logged, and live data is not modified.</string>
+    <string name="backup_verify_action">Verify</string>
+    <string name="backup_verify_reading">Reading selected backup into private scratch space…</string>
+    <string name="backup_verify_checking">Decrypting and checking integrity… Keep this screen open.</string>
+    <string name="backup_verify_cancelled">Backup verification cancelled.</string>
+    <string name="backup_verify_picker_failed">Could not open the selected backup file.</string>
+    <string name="backup_verify_too_large">Backup file exceeds the on-device verification size limit.</string>
+    <string name="backup_verify_unknown_format">Unrecognized backup format (expected encrypted .lmb or backup ZIP).</string>
+    <string name="backup_verify_auth_failed">Authentication failed: wrong password or damaged encrypted backup.</string>
+    <string name="backup_verify_invalid_archive">Backup verification failed: %1$s</string>
+    <string name="backup_verify_ok_paired">Verified OK (%1$s): paired dual-DB consistent · schema v%2$d · memories %3$d · study cards %4$d</string>
+    <string name="backup_verify_ok_primary">Verified OK (%1$s): primary DB only · schema v%2$d · memories %3$d</string>
+    <string name="backup_verify_mode_encrypted">AES-256-GCM</string>
+    <string name="backup_verify_mode_plaintext">unencrypted</string>
+    <string name="backup_verify_cleanup_failed">Temporary verification files may remain. Restart the app to clear scratch space.</string>
 </resources>

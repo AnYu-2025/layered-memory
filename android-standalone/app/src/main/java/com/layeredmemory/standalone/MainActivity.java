@@ -76,6 +76,7 @@ public final class MainActivity extends Activity {
     private volatile boolean engineStarting;
     private volatile boolean workbenchStarting;
     private BackupExport backupExport;
+    private BackupVerifyJob backupVerify;
     private SyncBundlePanel syncPanel;
     private OcrCaptureHelper ocrHelper;
     private ValueCallback<Uri[]> studyFileChooserCallback;
@@ -364,6 +365,7 @@ public final class MainActivity extends Activity {
             if (!result.getBoolean("ok")) throw new IllegalStateException("Backup failed");
             return result.getLong("size_bytes");
         });
+        backupVerify = new BackupVerifyJob(this);
         syncPanel = new SyncBundlePanel(
                 this,
                 new SyncBundlePanel.Bridge() {
@@ -417,6 +419,10 @@ public final class MainActivity extends Activity {
         if (request == BackupExport.REQUEST) {
             showTab(TAB_RECALL);
             backupExport.onResult(result, data);
+            return;
+        }
+        if (backupVerify != null && backupVerify.onActivityResult(request, result, data)) {
+            showTab(TAB_RECALL);
             return;
         }
         if (syncPanel != null && syncPanel.onActivityResult(request, result, data)) {
@@ -1457,6 +1463,9 @@ public final class MainActivity extends Activity {
             ocrHelper.cleanup();
         }
         backupExport.destroy();
+        if (backupVerify != null) {
+            backupVerify.destroy();
+        }
         if (syncPanel != null) {
             syncPanel.destroy();
         }

@@ -25,10 +25,29 @@ import java.util.Arrays;
 /** Writer for the v1 envelope in layered_memory.backup_crypto. */
 final class BackupEncryption {
     private static final byte[] MAGIC = {'L', 'M', 'B', 'E', 'N', 'C', 1, '\n'};
+    private static final byte[] ZIP_MAGIC = {'P', 'K', 3, 4};
+    static final int HEADER_BYTES = MAGIC.length + 16 + 12;
+    static final int TAG_BYTES = 16;
     private static final int MAX_PASSWORD_BYTES = 4096;
     private static final long MAX_PLAINTEXT = (1L << 36) - 32;
 
     private BackupEncryption() {}
+
+    static boolean isEncryptedHeader(byte[] head) {
+        if (head == null || head.length < MAGIC.length) return false;
+        for (int i = 0; i < MAGIC.length; i++) {
+            if (head[i] != MAGIC[i]) return false;
+        }
+        return true;
+    }
+
+    static boolean isZipHeader(byte[] head) {
+        if (head == null || head.length < ZIP_MAGIC.length) return false;
+        for (int i = 0; i < ZIP_MAGIC.length; i++) {
+            if (head[i] != ZIP_MAGIC[i]) return false;
+        }
+        return true;
+    }
 
     static boolean isValidPassword(char[] password) {
         byte[] encoded = passwordBytes(password);
@@ -82,7 +101,7 @@ final class BackupEncryption {
                 random.nextBytes(nonce);
                 byte[] header = ByteBuffer.allocate(MAGIC.length + salt.length + nonce.length)
                         .put(MAGIC).put(salt).put(nonce).array();
-                GCMModeCipher cipher = newCipher(encoded, salt, nonce, header);
+                GCMModeCipher cipher = newCipher(true, encoded, salt, nonce, header);
                 out.write(header);
                 writePayload(in, out, size, cipher);
             }
@@ -97,7 +116,60 @@ final class BackupEncryption {
         }
     }
 
-    private static GCMModeCipher newCipher(byte[] password, byte[] salt, byte[] nonce, byte[] header)
+    /**
+     * Authenticate and decrypt a v1 .lmb archive into a private temp file.
+     * The caller owns both files and clears password. Deletes plaintext on any error.
+     */
+    static void decrypt(File encrypted, File plaintext, char[] password)
+            throws IOException, GeneralSecurityException {
+        long fileSize = encrypted.length();
+        if (!encrypted.isFile() || fileSize <= HEADER_BYTES + TAG_BYTES) {
+            throw new GeneralSecurityException("Invalid encrypted backup size");
+        }
+        long expectedPlain = fileSize - HEADER_BYTES - TAG_BYTES;
+        if (expectedPlain <= 0 || expectedPlain > MAX_PLAINTEXT) {
+            throw new GeneralSecurityException("Invalid encrypted backup size");
+        }
+        byte[] encoded = passwordBytes(password);
+        if (encoded == null) throw new GeneralSecurityException("Invalid backup password");
+        byte[] header = new byte[HEADER_BYTES];
+        byte[] salt = new byte[16];
+        byte[] nonce = new byte[12];
+        boolean created = false;
+        boolean complete = false;
+        try {
+            created = plaintext.createNewFile();
+            if (!created) throw new IOException("Plaintext staging file already exists");
+            try (FileInputStream in = new FileInputStream(encrypted);
+                 FileOutputStream out = new FileOutputStream(plaintext)) {
+                int read = 0;
+                while (read < header.length) {
+                    int n = in.read(header, read, header.length - read);
+                    if (n < 0) throw new GeneralSecurityException("Incomplete backup header");
+                    read += n;
+                }
+                if (!isEncryptedHeader(header)) {
+                    throw new GeneralSecurityException("Unknown encrypted backup header");
+                }
+                System.arraycopy(header, MAGIC.length, salt, 0, salt.length);
+                System.arraycopy(header, MAGIC.length + salt.length, nonce, 0, nonce.length);
+                GCMModeCipher cipher = newCipher(false, encoded, salt, nonce, header);
+                readPayload(in, out, fileSize - HEADER_BYTES, expectedPlain, cipher);
+            }
+            complete = true;
+        } catch (OutOfMemoryError insufficientHeap) {
+            throw new GeneralSecurityException("Insufficient memory for backup verification", insufficientHeap);
+        } finally {
+            Arrays.fill(encoded, (byte) 0);
+            Arrays.fill(header, (byte) 0);
+            Arrays.fill(salt, (byte) 0);
+            Arrays.fill(nonce, (byte) 0);
+            if (created && !complete) plaintext.delete();
+        }
+    }
+
+    private static GCMModeCipher newCipher(boolean forEncryption, byte[] password, byte[] salt,
+                                           byte[] nonce, byte[] header)
             throws GeneralSecurityException {
         Argon2Parameters params = new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
                 .withVersion(Argon2Parameters.ARGON2_VERSION_13)
@@ -113,7 +185,7 @@ final class BackupEncryption {
             GCMModeCipher cipher = GCMBlockCipher.newInstance(AESEngine.newInstance());
             KeyParameter secret = new KeyParameter(key);
             try {
-                cipher.init(true, new AEADParameters(secret, 128, nonce, header));
+                cipher.init(forEncryption, new AEADParameters(secret, 128, nonce, header));
                 return cipher;
             } finally {
                 Arrays.fill(secret.getKey(), (byte) 0);
@@ -122,6 +194,48 @@ final class BackupEncryption {
             Arrays.fill(key, (byte) 0);
             Arrays.fill(password, (byte) 0);
             params.clear();
+        }
+    }
+
+    private static void readPayload(FileInputStream in, FileOutputStream out,
+                                    long expectedCipherWithTag, long expectedPlain,
+                                    GCMModeCipher cipher)
+            throws IOException, GeneralSecurityException {
+        byte[] buf = new byte[64 * 1024];
+        byte[] plain = new byte[Math.max(cipher.getOutputSize(buf.length), buf.length + 64)];
+        long remaining = expectedCipherWithTag;
+        long written = 0;
+        try {
+            int count;
+            while ((count = in.read(buf)) != -1) {
+                remaining -= count;
+                if (remaining < 0) throw new GeneralSecurityException("Backup grew during verification");
+                int n = cipher.processBytes(buf, 0, count, plain, 0);
+                if (n > 0) {
+                    written += n;
+                    if (written > expectedPlain) {
+                        throw new GeneralSecurityException("Decrypted backup exceeded expected size");
+                    }
+                    out.write(plain, 0, n);
+                }
+            }
+            if (remaining != 0) throw new GeneralSecurityException("Incomplete encrypted backup");
+            int finalBytes = cipher.doFinal(plain, 0);
+            if (finalBytes > 0) {
+                written += finalBytes;
+                if (written > expectedPlain) {
+                    throw new GeneralSecurityException("Decrypted backup exceeded expected size");
+                }
+                out.write(plain, 0, finalBytes);
+            }
+            if (written != expectedPlain) {
+                throw new GeneralSecurityException("Decrypted backup length mismatch");
+            }
+        } catch (InvalidCipherTextException failure) {
+            throw new GeneralSecurityException("Backup authentication failed", failure);
+        } finally {
+            Arrays.fill(buf, (byte) 0);
+            Arrays.fill(plain, (byte) 0);
         }
     }
 

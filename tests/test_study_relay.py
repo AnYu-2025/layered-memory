@@ -239,6 +239,45 @@ class StudyRelayTest(unittest.TestCase):
         self.assertNotIn("临时未确认课堂随记", md_perm["markdown"])
         self.assertNotIn("绝不应出现在 Markdown", md_perm["markdown"])
 
+        with self.subTest("F3 anki-tsv escaping, formula neutralization, tags, and redaction"):
+            tsv_perm = self.relay.export_anki_tsv(self.acc, permanent_only=True, now=self.t0)
+            self.assertEqual(tsv_perm["format"], "studyledger.anki_tsv.v1")
+            self.assertEqual(tsv_perm["card_count"], 1)
+            self.assertIn("VA = VPN + Offset", tsv_perm["tsv"])
+            self.assertIn("permanent", tsv_perm["tsv"])
+            self.assertIn("demo", tsv_perm["tsv"])
+            self.assertNotIn("临时未确认课堂随记", tsv_perm["tsv"])
+            self.assertNotIn("绝不应出现在 Markdown", tsv_perm["tsv"])
+
+            inj_acc = Access("stu", "Lec 09 VM", "CS-OS", frozenset(DEFAULT_PERMS))
+            self.study.capture_note(
+                inj_acc,
+                question="=CMD|' /C calc'!A0\nline2\ttab",
+                raw_transcript="raw",
+                source_key="tsv-inj",
+                summary="+1+1\r\nsecond",
+                canonical_key="inj-ck",
+                reflection="绝密反思不能进入TSV",
+                now=self.t0,
+            )
+            tsv_all = self.relay.export_anki_tsv(inj_acc, permanent_only=False, now=self.t0)
+            self.assertEqual(tsv_all["card_count"], 3)
+            self.assertNotIn("绝密反思不能进入TSV", tsv_all["tsv"])
+            lines = tsv_all["tsv"].splitlines()
+            self.assertEqual(len(lines), 3)
+            for line in lines:
+                cols = line.split("\t")
+                self.assertEqual(len(cols), 3)
+            inj_row = [line.split("\t") for line in lines if "inj" in line or "CMD" in line][0]
+            self.assertTrue(inj_row[0].startswith("'=CMD"))
+            self.assertIn("\\n", inj_row[0])
+            self.assertIn("\\t", inj_row[0])
+            self.assertTrue(inj_row[1].startswith("'+1+1"))
+            self.assertIn("course::CS-OS", inj_row[2])
+            self.assertIn("lecture::Lec_09_VM", inj_row[2])
+            with self.assertRaises(ValueError):
+                self.relay.export_anki_tsv(self.acc, permanent_only="false")  # type: ignore[arg-type]
+
     def test_export_course_markdown_excludes_erased_notes(self) -> None:
         cap = self.study.capture_note(
             self.acc,
@@ -253,6 +292,10 @@ class StudyRelayTest(unittest.TestCase):
         md = self.relay.export_course_markdown(self.acc, permanent_only=False, now=self.t0 + 2)
         self.assertEqual(md["note_count"], 0)
         self.assertNotIn("已擦除敏感课程笔记", md["markdown"])
+        with self.subTest("F3 anki-tsv excludes erased notes"):
+            tsv = self.relay.export_anki_tsv(self.acc, permanent_only=False, now=self.t0 + 2)
+            self.assertEqual(tsv["card_count"], 0)
+            self.assertEqual(tsv["tsv"], "")
 
     def test_sha256_covers_packet_id_and_source_device(self) -> None:
         self.study.capture_note(

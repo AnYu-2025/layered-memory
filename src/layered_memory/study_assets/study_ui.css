@@ -49,6 +49,11 @@
     --btn-primary-bg: #2563EB;
     --btn-primary-text: #FFFFFF;
     --code-bg: #F1F5F9;
+    --hm-0: #E2E8F0;
+    --hm-1: #99F6E4;
+    --hm-2: #5EEAD4;
+    --hm-3: #14B8A6;
+    --hm-4: #0F766E;
     --radius: 16px;
     --radius-sm: 12px;
     --shadow: 0 2px 12px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.03);
@@ -108,6 +113,11 @@
     --btn-primary-bg: #3B82F6;
     --btn-primary-text: #FFFFFF;
     --code-bg: #0F172A;
+    --hm-0: #1E293B;
+    --hm-1: #134E4A;
+    --hm-2: #115E59;
+    --hm-3: #0D9488;
+    --hm-4: #2DD4BF;
     --shadow: 0 4px 18px rgba(0, 0, 0, 0.32);
     --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.48);
     --toggle-off: #334155;
@@ -164,6 +174,11 @@
     --btn-primary-bg: #4A3520;
     --btn-primary-text: #FFFDF9;
     --code-bg: #EFE6D5;
+    --hm-0: #E5DAC6;
+    --hm-1: #B8DEC9;
+    --hm-2: #76B89A;
+    --hm-3: #2E8B6E;
+    --hm-4: #115E59;
     --shadow: 0 2px 12px rgba(61, 46, 30, 0.065);
     --shadow-lg: 0 10px 26px rgba(61, 46, 30, 0.12);
     --toggle-off: #CFC1A9;
@@ -220,6 +235,11 @@
     --btn-primary-bg: #003380;
     --btn-primary-text: #FFFFFF;
     --code-bg: #E5E7EB;
+    --hm-0: #E5E7EB;
+    --hm-1: #93C5FD;
+    --hm-2: #3B82F6;
+    --hm-3: #1D4ED8;
+    --hm-4: #002255;
     --shadow: none;
     --shadow-lg: none;
     --toggle-off: #666666;
@@ -813,4 +833,90 @@
     .fab-btn:active { transform: scale(0.92); }
     .fab-btn[hidden] { display: none; }
     .toast { right: 12px; left: 12px; bottom: calc(134px + env(safe-area-inset-bottom, 0px)); text-align: center; }
+  }
+
+  /* F1 Review Session Bar */
+  .session-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    background: var(--bnav-active-bg); border: 1px solid rgba(37, 99, 235, 0.25);
+    border-radius: 12px; padding: 9px 12px; margin-bottom: 12px;
+  }
+  .session-bar-meta { font-size: 12.5px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+  .session-bar-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .session-summary {
+    border: 1px solid var(--ok-bdr); background: var(--ok-bg);
+    border-radius: 14px; padding: 14px 16px;
+  }
+
+  /* F2 12-Week Study Heatmap & Weak Concepts */
+  .heatmap-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 4px 0; }
+  .heatmap-grid {
+    display: grid;
+    grid-template-rows: repeat(7, 14px);
+    grid-auto-flow: column;
+    grid-auto-columns: 14px;
+    gap: 4px;
+    width: max-content;
+  }
+  .heatmap-cell {
+    width: 14px; height: 14px; border-radius: 3px;
+    background: var(--hm-0);
+    border: 1px solid rgba(15, 23, 42, 0.06);
+  }
+  html[data-theme="high_contrast"] .heatmap-cell { border-color: #000000; }
+  .heatmap-cell.hm-lvl-1 { background: var(--hm-1); }
+  .heatmap-cell.hm-lvl-2 { background: var(--hm-2); }
+  .heatmap-cell.hm-lvl-3 { background: var(--hm-3); }
+  .heatmap-cell.hm-lvl-4 { background: var(--hm-4); }
+  .heatmap-legend {
+    display: flex; align-items: center; gap: 5px; margin-top: 8px;
+    font-size: 11.5px; color: var(--muted);
+  }
+  .heatmap-legend .heatmap-cell { width: 11px; height: 11px; }
+  .chip-weak {
+    background: var(--danger-bg); border-color: var(--danger-bdr); color: var(--danger-text);
+  }
+  .chip-weak:hover { opacity: 0.9; color: var(--danger-text); border-color: var(--red); }
+  .review-analytics-strip {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 14px; padding: 10px 14px; margin-bottom: 14px; box-shadow: var(--shadow);
+  }
+
+  /* F3 Printable A4 Exam Cheat-Sheet */
+  #print-sheet-root { display: none; }
+  @media print {
+    @page { size: A4; margin: 14mm; }
+    html, body { background: #FFFFFF !important; color: #000000 !important; font-size: 11pt; line-height: 1.45; }
+    .shell, .sidebar, .topbar, .bottom-nav, .fab-btn, .banner, .meta-ribbon, .toast, #view-root {
+      display: none !important;
+    }
+    #print-sheet-root {
+      display: block !important;
+      color: #000000;
+      background: #FFFFFF;
+      width: 100%;
+    }
+    .print-header {
+      border-bottom: 2px solid #000000;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
+    }
+    .print-header h1 { font-size: 16pt; margin: 0 0 4px; color: #000000; }
+    .print-meta { font-size: 9pt; color: #333333; }
+    .print-card {
+      border: 1px solid #999999;
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .print-card-head {
+      display: flex; justify-content: space-between; gap: 8px;
+      font-weight: 700; font-size: 10.5pt; margin-bottom: 3px;
+    }
+    .print-card-tag { font-size: 8.5pt; font-weight: 400; color: #333333; }
+    .print-card-body { font-size: 10pt; margin: 2px 0 4px; }
+    .print-card-foot { font-size: 8.5pt; color: #444444; }
   }
